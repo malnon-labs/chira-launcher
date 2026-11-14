@@ -1,0 +1,3 @@
+# Chira Launcher — Python 3.12+ (tarfile filter="data", Path.parents slicing)
+PySide6>=6.6
+# Run-time tools it calls when present: wine/Proton, winetricks, gamescope, grep, stat, locale, xdg-open, opencode

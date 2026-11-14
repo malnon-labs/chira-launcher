@@ -1,0 +1,705 @@
+"""Pure launch logic of Chira Launcher (no Qt): command/env building, prefix rules,
+runtime/prefix compatibility, Unity mod-loader install/restore and checked downloads.
+
+Everything here takes its inputs as arguments so it can be unit-tested (tests/).
+"""
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import sys
+import time
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+# The launcher sets QT_QPA_PLATFORM=xcb for itself (main()); games and helpers get the user's own value.
+ORIGINAL_QT_QPA = os.environ.get("QT_QPA_PLATFORM")
+
+
+def restore_library_path(environ, frozen):
+    """The AppImage (PyInstaller) starts the launcher with LD_LIBRARY_PATH on its bundled libraries and keeps
+    the user's own value in LD_LIBRARY_PATH_ORIG. Everything the launcher starts (games, Proton, xdg-open,
+    the browser) must not get the bundled libstdc++/GLib: they are older than the system's (LibreOffice and
+    Brave failed to start on Mint, and GPU drivers need the system's). The loader read the variable when
+    the launcher started, so changing it now does not affect the launcher itself."""
+    if not frozen:
+        return
+    original = environ.pop("LD_LIBRARY_PATH_ORIG", None)
+    if original is None:
+        environ.pop("LD_LIBRARY_PATH", None)
+    else:
+        environ["LD_LIBRARY_PATH"] = original
+
+
+restore_library_path(os.environ, getattr(sys, "frozen", False))
+
+VR_BLOCK = {"VR_OVERRIDE": "/nonexistent/openvr", "XR_RUNTIME_JSON": "/nonexistent/openxr_runtime.json"}
+TOOL_ENV = re.compile(r"^(WINE|PROTON_|DXVK_|VKD3D_|STEAM_COMPAT_DATA_PATH$|LANG$|LC_ALL$)")
+ENV_TOKEN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+# ----------------------------------------------------------
+# Launch options
+# ----------------------------------------------------------
+
+def parse_launch_options(text):
+    """Steam-style options -> (env, proton_override, wrapper_cmd, game_args). Raises ValueError."""
+    env, rest = {}, []
+    for token in shlex.split(text or ""):
+        if not rest and ENV_TOKEN.match(token):
+            key, value = token.split("=", 1)
+            env[key] = os.path.expanduser(value)
+        else:
+            rest.append(token)
+
+    proton_override = None
+    for i, token in enumerate(rest):
+        if os.path.basename(token) == "proton" and rest[i + 1:i + 2] == ["run"]:
+            proton_override = Path(os.path.expanduser(token))
+            del rest[i:i + 2]
+            break
+
+    if "%command%" in rest:
+        i = rest.index("%command%")
+        return env, proton_override, rest[:i], rest[i + 1:]
+    return env, proton_override, [], rest
+
+
+def expand_template(template, values):
+    """Split `template` like a shell would, then replace {name} inside each word.
+
+    Quoting the placeholder ("{game}") works, and a path with spaces or quotes stays one argument.
+    Raises ValueError on unbalanced quotes in the template itself."""
+    out = []
+    for token in shlex.split(template or ""):
+        for key, value in values.items():
+            token = token.replace("{" + key + "}", value)
+        out.append(token)
+    return out
+
+
+def windows_path(path):
+    """Linux path -> the Z:\\ path Wine maps it to."""
+    return "Z:" + str(path).replace("/", "\\")
+
+
+# ----------------------------------------------------------
+# Prefixes
+# ----------------------------------------------------------
+
+def wine_dir(prefix):
+    """The folder Wine uses (WINEPREFIX) for a launcher prefix.
+
+    Normally <prefix>/pfx (Proton layout). A plain Wine prefix given directly (it holds system.reg or
+    drive_c and no pfx/) is used as it is."""
+    prefix = Path(prefix)
+    if not (prefix / "pfx").exists() and ((prefix / "system.reg").is_file() or (prefix / "drive_c").is_dir()):
+        return prefix
+    return prefix / "pfx"
+
+
+TOOL_PREFIXES = ("game", "shared")     # where a tool button's .exe runs: the selected game's prefix, or the shared one
+
+
+def clean_tool(tool):
+    """One tool button as {name, path, args, prefix}; None when it has no program."""
+    if not isinstance(tool, dict):
+        return None
+    path = str(tool.get("path") or "").strip()
+    if not path:
+        return None
+    prefix = tool.get("prefix") if tool.get("prefix") in TOOL_PREFIXES else "game"
+    return {"name": str(tool.get("name") or "").strip() or Path(path).stem, "path": path,
+            "args": str(tool.get("args") or "").strip(), "prefix": prefix}
+
+
+def migrate_tools(ui):
+    """ui["tools"] (list of tool buttons) from the old single ui["translator"] button, once. True if changed."""
+    if "tools" in ui and isinstance(ui["tools"], list):
+        tools = [t for t in map(clean_tool, ui["tools"]) if t]
+        changed = tools != ui["tools"]
+    else:
+        old = clean_tool(ui.get("translator"))
+        tools, changed = ([old] if old else []), True
+    changed = ui.pop("translator", None) is not None or changed
+    ui["tools"] = tools
+    return changed
+
+
+def effective_prefix(mode, exe, options_text, backend, *, shared, dedicated, auto_prefix=None):
+    """(prefix folder, overridden_by_launch_options).
+
+    mode: "shared", "auto" or a folder. Launch options win: STEAM_COMPAT_DATA_PATH for Proton,
+    WINEPREFIX for System Wine (a trailing /pfx is stripped)."""
+    try:
+        env = parse_launch_options(options_text)[0]
+    except ValueError:
+        env = {}
+    if backend == "wine":
+        if env.get("WINEPREFIX"):
+            p = Path(env["WINEPREFIX"]).expanduser()
+            return (p.parent if p.name == "pfx" else p), True
+    elif env.get("STEAM_COMPAT_DATA_PATH"):
+        return Path(env["STEAM_COMPAT_DATA_PATH"]).expanduser(), True
+    if mode == "shared":
+        return Path(shared), False
+    if mode == "auto":
+        if auto_prefix:
+            return Path(auto_prefix), False
+        return (dedicated(exe) if exe else None), False
+    if not mode:
+        return None, False
+    return Path(mode), False
+
+
+def check_prefix_folder(path):
+    """Problem text for a folder chosen with "Other folder…", or None when it is usable.
+
+    The folder must be the one that holds pfx/ (or will). Returns (message, suggested folder or None)."""
+    path = Path(path)
+    if (path / "system.reg").is_file() or (path / "drive_c").is_dir():
+        if path.name == "pfx":
+            return ("This is the inner pfx folder of a prefix. Pick the folder that contains it.", path.parent)
+        return ("This folder is itself a Wine prefix (Wine, Lutris, Bottles…). Proton would create a new "
+                "empty prefix inside it, and System Wine would use it directly.", None)
+    if not path.parent.is_dir():
+        return (f"The folder above it does not exist (unmounted drive?):\n{path.parent}", None)
+    return None
+
+
+def prefix_version(prefix):
+    """The Proton build that last ran in the prefix (Proton's `version` file), or None."""
+    try:
+        return (Path(prefix) / "version").read_text(errors="ignore").strip() or None
+    except OSError:
+        return None
+
+
+def runtime_version(proton_dir):
+    """The version string a Proton build writes into prefixes ("GE-Proton11-11")."""
+    try:
+        parts = (Path(proton_dir) / "version").read_text(errors="ignore").split()
+        return parts[-1] if parts else None
+    except OSError:
+        return None
+
+
+def version_key(text):
+    """(wine major, family, minor) from a Proton version string, or None if it can't be read.
+
+    GE-Proton11-11 -> (11, 'ge', 11); UMU-Proton-10.0-4 -> (10, 'umu', 0);
+    proton-11.0-2e / experimental-11.0-… -> (11, 'valve', 0)."""
+    if not text:
+        return None
+    t = text.lower()
+    m = re.search(r"ge-proton(\d+)-(\d+)", t)
+    if m:
+        return int(m.group(1)), "ge", int(m.group(2))
+    m = re.search(r"umu-proton-(\d+)\.(\d+)", t)
+    if m:
+        return int(m.group(1)), "umu", int(m.group(2))
+    m = re.search(r"(?:^|[^a-z])(?:proton|experimental)-(\d+)\.(\d+)", t)
+    if m:
+        return int(m.group(1)), "valve", int(m.group(2))
+    return None
+
+
+def is_older(runtime, prefix_ver):
+    """True when `runtime` is an older build than the one that last updated the prefix."""
+    a, b = version_key(runtime), version_key(prefix_ver)
+    if not a or not b:
+        return False
+    if a[0] != b[0]:
+        return a[0] < b[0]
+    return a[1] == b[1] and a[2] < b[2]
+
+
+def wineserver_owner(wineserver_exe, protons):
+    """Name of the Proton build a running wineserver belongs to, "wine" for system Wine, or None."""
+    if not wineserver_exe:
+        return None
+    exe = str(wineserver_exe)
+    for name, d in protons.items():
+        try:
+            root = str(Path(d).resolve()) + "/"
+        except OSError:
+            continue
+        if exe.startswith(root):
+            return name
+    if "/files/bin/" in exe or "/dist/bin/" in exe:
+        return "unknown Proton"
+    return "wine"
+
+
+def latest_ge(protons):
+    """Newest real GE-Proton build ("GE-Proton11-11[-x86_64]"); ignores -rc, .bak and other copies."""
+    pat = re.compile(r"^GE-Proton(\d+)-(\d+)(-x86_64)?$")
+    ge = [(tuple(int(x) for x in m.groups()[:2]), n) for n in protons if (m := pat.match(n))]
+    return max(ge)[1] if ge else None
+
+
+def locale_installed(name, listing):
+    """Is locale `name` ("ja_JP.UTF-8") in the output of `locale -a`? (ja_JP.utf8 / ja_JP.UTF-8 spellings)"""
+    norm = lambda s: s.strip().lower().replace("-", "")      # noqa: E731
+    return norm(name) in {norm(x) for x in listing.splitlines()}
+
+
+def os_release_ids(path="/etc/os-release"):
+    """ID and ID_LIKE of /etc/os-release, lowercase ("linuxmint ubuntu debian")."""
+    try:
+        text = Path(path).read_text(errors="ignore")
+    except OSError:
+        return set()
+    ids = set()
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key in ("ID", "ID_LIKE"):
+            ids.update(value.strip().strip("\"'").lower().split())
+    return ids
+
+
+def install_hint(ids, package):
+    """The command that installs `package` on this distro (ids from os_release_ids)."""
+    if ids & {"debian", "ubuntu"}:
+        return f"sudo apt install {package}"
+    if ids & {"fedora", "rhel", "centos"}:
+        return f"sudo dnf install {package}"
+    if ids & {"arch"}:
+        return f"sudo pacman -S {package}"
+    if ids & {"suse", "opensuse"}:
+        return f"sudo zypper install {package}"
+    return f"install {package} with your distro's package manager"
+
+
+def jp_locale_hint(ids):
+    """How to add ja_JP.UTF-8 on this distro."""
+    if ids & {"debian", "ubuntu"}:
+        return "enable ja_JP.UTF-8 in /etc/locale.gen, then: sudo locale-gen"
+    if ids & {"fedora", "rhel", "centos"}:
+        return "sudo dnf install glibc-langpack-ja"
+    if ids & {"arch"}:
+        return "uncomment ja_JP.UTF-8 in /etc/locale.gen, then: sudo locale-gen"
+    if ids & {"suse", "opensuse"}:
+        return "sudo zypper install glibc-locale"
+    return "add it with your distro's locale tools"
+
+
+# ----------------------------------------------------------
+# Building the command
+# ----------------------------------------------------------
+
+def build_launch(exe, s, backend, protons, prefix, environ, *, is_tool=False, tool_args=(),
+                 steam_dir, openvr_runtime, openxr_json, proton_log_dir, gamescope_args=None,
+                 screen_size=None, which=shutil.which):
+    """Everything needed to start `exe`, without starting it.
+
+    s: the game's settings (runtime, launch_options, gamescope, nvapi_off, jp_locale, proton_log,
+    vr_mode, vr_wow64). For tools (is_tool) the game's wrapper, arguments, Gamescope, VR, locale and
+    Proton log are left out, but its Proton override, WoW64 mode and WINE*/PROTON* options are kept so
+    the tool runs with the same Wine as the game in the same prefix.
+
+    Returns a dict: command, env, cwd, runtime_label, notes (list), error (str or None).
+    Raises ValueError for unparsable launch options."""
+    exe = Path(exe)
+    prefix = Path(prefix)
+    opt_env, proton_override, wrapper, game_args = parse_launch_options(s.get("launch_options", ""))
+    notes = []
+    vr_mode = s.get("vr_mode") or "off"
+    wow64 = vr_mode not in ("off", "session") and s.get("vr_wow64")
+    if is_tool:
+        wrapper, game_args = [], []
+        opt_env = {k: v for k, v in opt_env.items() if TOOL_ENV.match(k)}
+        s = {**s, "gamescope": False, "jp_locale": False, "proton_log": False}
+        vr_mode = "session"
+
+    env = dict(environ)
+    if ORIGINAL_QT_QPA is None:
+        env.pop("QT_QPA_PLATFORM", None)
+    else:
+        env["QT_QPA_PLATFORM"] = ORIGINAL_QT_QPA
+
+    env.pop("PROTON_DISABLE_NVAPI", None)
+    if s.get("nvapi_off"):
+        env["PROTON_DISABLE_NVAPI"] = "1"
+    if s.get("jp_locale"):
+        env["LANG"] = env["LC_ALL"] = "ja_JP.UTF-8"
+    if s.get("proton_log"):
+        env["PROTON_LOG"] = "1"
+
+    if wow64:
+        env["PROTON_USE_WOW64"] = "1"
+    if vr_mode == "off":
+        env.update(VR_BLOCK)                 # the desktop session's VR setup stays out of the game
+    elif vr_mode == "xrizer" and not openvr_runtime or vr_mode in ("openxr", "openxr_oculus") and not openxr_json:
+        notes.append("VR runtime not set up (Settings → Folders): the desktop VR setup is used")
+    elif vr_mode == "xrizer":
+        env["VR_OVERRIDE"] = str(openvr_runtime)
+    elif vr_mode in ("openxr", "openxr_oculus"):
+        env["XR_RUNTIME_JSON"] = str(openxr_json)
+        if vr_mode == "openxr_oculus":
+            env["XR_SPOOF_RUNTIME_NAME"] = "Oculus"
+
+    if backend == "wine":
+        wine = which("wine")
+        if not wine:
+            return {"error": "'wine' is not in PATH."}
+        if vr_mode not in ("off", "session"):
+            notes.append("VR modes need Proton (System Wine has no VR bridge)")
+        command = [wine, str(exe)]
+        runtime_label = "System Wine"
+    else:
+        proton = proton_override or (Path(protons[backend]) / "proton" if backend in protons else None)
+        if proton is None or not Path(proton).is_file():
+            return {"error": f"Missing Proton: {proton or backend}"}
+        command = [str(proton), "run", str(exe)]
+        runtime_label = Path(proton).parent.name
+
+    env.update(opt_env)                      # launch options win over the checkboxes
+
+    if backend == "wine":
+        for key in ("STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH"):
+            env.pop(key, None)
+        if "WINEPREFIX" not in opt_env:
+            env["WINEPREFIX"] = str(wine_dir(prefix))
+        # Proton prefixes keep their saves under users/steamuser; System Wine would use users/$USER.
+        if (Path(env["WINEPREFIX"]) / "drive_c" / "users" / "steamuser").is_dir():
+            env.setdefault("WINEUSERNAME", "steamuser")
+    else:
+        env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(steam_dir)
+        env.setdefault("STEAM_COMPAT_DATA_PATH", str(prefix))
+        env.pop("WINEPREFIX", None)
+
+    # Proton writes no log without SteamGameId; also when PROTON_LOG came from the launch options.
+    if env.get("PROTON_LOG") not in (None, "", "0") and backend != "wine":
+        env.setdefault("PROTON_LOG_DIR", str(proton_log_dir))
+        env.setdefault("SteamGameId", "0")
+
+    # Mod loaders next to the game: Wine's builtin DLL would hide the proxy DLL (Doorstop, MelonLoader).
+    game_dir = exe.parent
+    proxies = []
+    if (game_dir / "doorstop_config.ini").is_file() or (game_dir / ".doorstop_version").is_file():
+        proxies += [n for n in ("winhttp", "version", "winmm") if (game_dir / f"{n}.dll").is_file()]
+    if (game_dir / "MelonLoader").is_dir() and (game_dir / "version.dll").is_file():
+        proxies.append("version")
+    if proxies and not is_tool:
+        overrides = env.get("WINEDLLOVERRIDES", "")
+        names = {n.strip().lower() for part in overrides.split(";") for n in part.split("=")[0].split(",")}
+        add = [f"{n}=n,b" for n in dict.fromkeys(proxies) if n not in names]
+        if add:
+            env["WINEDLLOVERRIDES"] = ";".join(x for x in [overrides, *add] if x)
+
+    command = wrapper + command + game_args + list(tool_args)
+
+    if s.get("gamescope"):
+        if any(os.path.basename(t) == "gamescope" for t in wrapper):
+            notes.append("Gamescope checkbox skipped: the launch options already start gamescope")
+        elif not which("gamescope"):
+            return {"error": "'gamescope' is not in PATH."}
+        else:
+            if gamescope_args:
+                args = list(gamescope_args)
+            else:
+                w, h = screen_size or (1920, 1080)
+                args = ["-f", "-W", str(w), "-H", str(h)]
+            command = ["gamescope", *args, "--"] + command
+
+    return {"command": command, "env": env, "cwd": str(game_dir), "runtime_label": runtime_label,
+            "notes": notes, "error": None}
+
+
+# ----------------------------------------------------------
+# Unity mod loaders (BepInEx + XUnity AutoTranslator)
+# ----------------------------------------------------------
+
+def pe_file_version(path):
+    """FileVersion string from a Windows DLL's version resource, or None."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    key = "FileVersion".encode("utf-16-le") + b"\0\0"
+    i = data.find(key)
+    if i < 0:
+        return None
+    i += len(key)
+    while i < len(data) - 1 and data[i:i + 2] == b"\0\0":
+        i += 2
+    end = i
+    while end < len(data) - 1 and data[end:end + 2] != b"\0\0":
+        end += 2
+    try:
+        text = data[i:end].decode("utf-16-le").strip()
+    except UnicodeDecodeError:
+        return None
+    return text or None
+
+
+def version_tuple(text):
+    return tuple(int(x) for x in re.findall(r"\d+", text or "")[:4]) or None
+
+
+def package_kind(root):
+    """What a BepInEx or XUnity package folder contains: 'bepinex5', 'bepinex6-il2cpp', 'bepinex6-mono',
+    'xunity-mono', 'xunity-il2cpp' or None."""
+    root = Path(root)
+    core = root / "BepInEx" / "core"
+    if (core / "BepInEx.Unity.IL2CPP.dll").is_file():
+        return "bepinex6-il2cpp"
+    if (core / "BepInEx.Unity.Mono.dll").is_file():
+        return "bepinex6-mono"
+    if (core / "BepInEx.Preloader.dll").is_file() and (core / "BepInEx.dll").is_file():
+        return "bepinex5"
+    plug = root / "BepInEx" / "plugins" / "XUnity.AutoTranslator"
+    if (plug / "XUnity.AutoTranslator.Plugin.BepInEx-IL2CPP.dll").is_file():
+        return "xunity-il2cpp"
+    if (plug / "XUnity.AutoTranslator.Plugin.BepInEx.dll").is_file():
+        return "xunity-mono"
+    return None
+
+
+def loader_info(game_dir):
+    """What is already installed in a game folder."""
+    game_dir = Path(game_dir)
+    kind = package_kind(game_dir) if (game_dir / "BepInEx" / "core").is_dir() else None
+    core = game_dir / "BepInEx" / "core"
+    dll = {"bepinex5": "BepInEx.dll", "bepinex6-il2cpp": "BepInEx.Core.dll",
+           "bepinex6-mono": "BepInEx.Core.dll"}.get(kind)
+    plug = game_dir / "BepInEx" / "plugins" / "XUnity.AutoTranslator" / "XUnity.AutoTranslator.Plugin.Core.dll"
+    return {
+        "bepinex": kind,
+        "bepinex_version": pe_file_version(core / dll) if dll else None,
+        "melonloader": (game_dir / "MelonLoader").is_dir(),
+        "xunity_version": pe_file_version(plug) if plug.is_file() else None,
+    }
+
+
+PACKAGE_VERSION_DLL = {"bepinex5": "BepInEx/core/BepInEx.dll", "bepinex6-il2cpp": "BepInEx/core/BepInEx.Core.dll",
+                       "bepinex6-mono": "BepInEx/core/BepInEx.Core.dll"}
+XUNITY_CORE = "BepInEx/plugins/XUnity.AutoTranslator/XUnity.AutoTranslator.Plugin.Core.dll"
+
+
+def plan_unity_install(game_dir, unity_type, bepinex_pkg, xunity_pkg):
+    """Decide what to copy. Returns {"error": str} or {"copy": [package dirs], "skipped": [notes]}."""
+    want_bie = "bepinex6-il2cpp" if unity_type == "il2cpp" else "bepinex5"
+    want_xu = "xunity-il2cpp" if unity_type == "il2cpp" else "xunity-mono"
+    got_bie, got_xu = package_kind(bepinex_pkg), package_kind(xunity_pkg)
+    if got_bie != want_bie:
+        return {"error": f"The BepInEx package for {unity_type.upper()} games is wrong or missing.\n\n"
+                         f"{bepinex_pkg}\ncontains: {got_bie or 'no BepInEx'}; needed: {want_bie}."}
+    if got_xu != want_xu:
+        return {"error": f"The XUnity package for {unity_type.upper()} games is wrong or missing.\n\n"
+                         f"{xunity_pkg}\ncontains: {got_xu or 'no XUnity'}; needed: {want_xu}."}
+    have = loader_info(game_dir)
+    if have["melonloader"]:
+        return {"error": "This game already uses MelonLoader. BepInEx next to it would load a second mod "
+                         "loader, so nothing was installed."}
+    copy, skipped = [], []
+    if have["bepinex"] and have["bepinex"] != want_bie:
+        return {"error": f"This game already has a different BepInEx ({have['bepinex']}, "
+                         f"{have['bepinex_version'] or 'unknown version'}); the package is {want_bie}. "
+                         "Nothing was installed."}
+    pkg_v = pe_file_version(Path(bepinex_pkg) / PACKAGE_VERSION_DLL[want_bie])
+    if have["bepinex"] and version_tuple(have["bepinex_version"]) and version_tuple(pkg_v) \
+            and version_tuple(have["bepinex_version"]) >= version_tuple(pkg_v):
+        skipped.append(f"BepInEx {have['bepinex_version']} already installed (package: {pkg_v}), kept")
+    else:
+        copy.append(Path(bepinex_pkg))
+    xu_v = pe_file_version(Path(xunity_pkg) / XUNITY_CORE)
+    if have["xunity_version"] and version_tuple(xu_v) and \
+            version_tuple(have["xunity_version"]) >= version_tuple(xu_v):
+        skipped.append(f"XUnity {have['xunity_version']} already installed (package: {xu_v}), kept")
+    else:
+        copy.append(Path(xunity_pkg))
+    return {"copy": copy, "skipped": skipped, "have": have, "versions": (pkg_v, xu_v)}
+
+
+# Official packages for the Unity Translator, checked by SHA-256 (2026-11-11). Folder names inside the
+# Unity tools folder: BepInEx/<key> and XUnity / XUnity-IL2CPP.
+UNITY_PACKAGES = {
+    "mono-x64": ("BepInEx 5.4.23.6 (Mono, 64-bit)", "BepInEx/mono-x64",
+                 "https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.6/BepInEx_win_x64_5.4.23.6.zip",
+                 "6c57a714a892efb4e9e1fef63d608a3391f30ec984031c465404e4ee381a0755", "bepinex5"),
+    "mono-x86": ("BepInEx 5.4.23.6 (Mono, 32-bit)", "BepInEx/mono-x86",
+                 "https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.6/BepInEx_win_x86_5.4.23.6.zip",
+                 "a4024dafaca5d3784097e34b3c2921415030c0b461e52f30053ed8914be9622d", "bepinex5"),
+    "il2cpp-x64": ("BepInEx 6.0.0-be.752 (IL2CPP, 64-bit)", "BepInEx/il2cpp-x64",
+                   "https://builds.bepinex.dev/projects/bepinex_be/752/"
+                   "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.752%2Bdd0655f.zip",
+                   "f9d128e162269579b67e91a4923764f3d54fa8c8162a238ce6657d704084334c", "bepinex6-il2cpp"),
+    "xunity-mono": ("XUnity AutoTranslator 5.6.3.1 (BepInEx 5)", "XUnity",
+                    "https://github.com/bbepis/XUnity.AutoTranslator/releases/download/v5.6.3.1/"
+                    "XUnity.AutoTranslator-BepInEx-5.6.3.1.zip",
+                    "6c3ff03aafe9708f25c2115c0c04c255b6a9d88e716896ae7bacb590a8777609", "xunity-mono"),
+    "xunity-il2cpp": ("XUnity AutoTranslator 5.6.3.1 (BepInEx 6 IL2CPP)", "XUnity-IL2CPP",
+                      "https://github.com/bbepis/XUnity.AutoTranslator/releases/download/v5.6.3.1/"
+                      "XUnity.AutoTranslator-BepInEx-IL2CPP-5.6.3.1.zip",
+                      "f1d4d3151a061edfcda815e4472fe1f1de8756bdc23708c9b5ebb9bfe736fb1f", "xunity-il2cpp"),
+}
+
+
+def fetch_unity_package(key, tools_dir, cache_dir, opener=None):
+    """Download one official package (checked), unpack it into tools_dir and check what it contains.
+    Returns the package folder. An existing folder is left alone (it may be the user's own)."""
+    label, sub, url, sha, kind = UNITY_PACKAGES[key]
+    target = Path(tools_dir) / sub
+    if target.is_dir():
+        return target
+    Path(cache_dir).mkdir(parents=True, exist_ok=True)
+    archive = download_checked(url, Path(cache_dir) / url.rsplit("/", 1)[1].replace("%2B", "+"), sha256=sha,
+                               opener=opener, timeout=120)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(tmp)
+        if package_kind(tmp) != kind:
+            raise RuntimeError(f"{label}: the download does not contain the expected files")
+        (tmp / "SOURCE.txt").write_text(f"{label}\n{url}\nsha256 {sha}\n")
+        tmp.rename(target)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+    return target
+
+
+BACKUP_DIR_NAME = ".chira-unity-backup"
+
+
+def install_packages(game_dir, packages, now=None):
+    """Copy package folders into the game folder. Every file that gets overwritten is backed up first
+    and a manifest lists all copied files, so `restore_install` can undo it. Returns the backup folder."""
+    game_dir = Path(game_dir)
+    stamp = datetime.fromtimestamp(now or time.time()).strftime("%Y%m%d-%H%M%S")
+    backup = game_dir / BACKUP_DIR_NAME / stamp
+    n = 1
+    while backup.exists():
+        backup = game_dir / BACKUP_DIR_NAME / f"{stamp}-{n}"
+        n += 1
+    files = []
+    for pkg in packages:
+        pkg = Path(pkg)
+        for src in sorted(pkg.rglob("*")):
+            if src.is_dir() or src.name == "SOURCE.txt":
+                continue
+            rel = src.relative_to(pkg)
+            files.append((src, rel))
+    manifest = {"created": [], "replaced": [], "dirs": [], "packages": [str(p) for p in packages]}
+    backup.mkdir(parents=True)
+    # Back up everything first; copy only when all backups exist.
+    for src, rel in files:
+        target = game_dir / rel
+        if target.is_file():
+            dst = backup / "files" / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target, dst)
+            manifest["replaced"].append(str(rel))
+        elif not target.exists():
+            manifest["created"].append(str(rel))
+    for src, rel in files:
+        target = game_dir / rel
+        for parent in reversed(rel.parents[:-1]):
+            d = game_dir / parent
+            if not d.exists():
+                manifest["dirs"].append(str(parent))
+                d.mkdir()
+        if target.is_dir():
+            raise OSError(f"A folder is in the way of {rel}")
+        shutil.copy2(src, target)
+    (backup / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    return backup
+
+
+def list_backups(game_dir):
+    root = Path(game_dir) / BACKUP_DIR_NAME
+    try:
+        return sorted((d for d in root.iterdir()
+                       if (d / "manifest.json").is_file() and not d.name.endswith(".restored")), reverse=True)
+    except OSError:
+        return []
+
+
+def restore_install(game_dir, backup):
+    """Undo one install: delete the files it created, put back the files it replaced."""
+    game_dir, backup = Path(game_dir), Path(backup)
+    manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+    for rel in manifest["created"]:
+        (game_dir / rel).unlink(missing_ok=True)
+    for rel in manifest["replaced"]:
+        src = backup / "files" / rel
+        dst = game_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    for rel in sorted(manifest["dirs"], key=lambda r: -len(Path(r).parts)):
+        try:
+            (game_dir / rel).rmdir()          # only if empty: files the game made since stay
+        except OSError:
+            pass
+    shutil.move(str(backup), str(backup.with_name(backup.name + ".restored")))
+    return manifest
+
+
+# ----------------------------------------------------------
+# Checked downloads
+# ----------------------------------------------------------
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def download_checked(url, file, sha256=None, size=None, opener=None, timeout=60):
+    """Download url to file (atomically) and check its size and SHA-256. A cached file that fails the
+    check is deleted and downloaded again. Raises RuntimeError when the download is incomplete or wrong."""
+    file = Path(file)
+    if file.is_file():
+        if (size is None or file.stat().st_size == size) and (sha256 is None or sha256_file(file) == sha256):
+            return file
+        file.unlink()
+    import urllib.request
+    opener = opener or urllib.request.urlopen
+    tmp = file.with_name(f".{file.name}.part-{os.getpid()}")
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"})
+    try:
+        with opener(request, timeout=timeout) as r, open(tmp, "wb") as out:
+            expected = r.headers.get("Content-Length") if hasattr(r, "headers") else None
+            shutil.copyfileobj(r, out)
+        got = tmp.stat().st_size
+        if expected and expected.isdigit() and got != int(expected):
+            raise RuntimeError(f"Download incomplete ({got} of {expected} bytes)")
+        if size is not None and got != size:
+            raise RuntimeError(f"Unexpected size ({got} bytes, expected {size})")
+        if sha256 is not None and sha256_file(tmp) != sha256:
+            raise RuntimeError("Checksum mismatch: the file on the server changed or is damaged")
+        tmp.replace(file)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return file
+
+
+def extract_once(archive, target):
+    """Unzip into target atomically: a half-finished extraction is never reused."""
+    target = Path(target)
+    if target.is_dir() and (target / ".complete").is_file():
+        return target
+    if target.exists():
+        shutil.rmtree(target)
+    tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(tmp)
+        (tmp / ".complete").write_text("ok")
+        tmp.rename(target)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+    return target

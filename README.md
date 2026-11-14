@@ -1,0 +1,157 @@
+<p align="center">
+  <img src="packaging/chira.png" alt="Chira Launcher" width="112">
+</p>
+
+<h1 align="center">Chira Launcher</h1>
+
+<p align="center">
+  A light launcher for indie and doujin games that live as plain folders on your disk.<br>
+  It turns your game folders into a visual library, runs each game with Proton or Wine, and helps when one won't start.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="Licence: GPL-3.0-or-later" src="https://img.shields.io/github/license/malnon-labs/chira-launcher"></a>
+  <a href="https://github.com/malnon-labs/chira-launcher/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/malnon-labs/chira-launcher"></a>
+</p>
+
+<p align="center"><img src="screenshots/library.png" alt="The library" width="780"></p>
+
+Chira is made for games that are just a folder with an `.exe` inside: indie, doujin and jam games, the kind
+no store keeps track of. Point it at your game folders and you get a library you can browse by cover, with
+proper titles, filters and sorting. Your folders stay where they are; Chira doesn't move or copy your games.
+
+- **A visual library of your folders.** Covers and titles are fetched for you. Search, tags, filters, and
+  sorting by name, date, rating or play time. Handy if you already have a big folder of games and want to
+  see and organise what is in it.
+- **Covers, titles and saves.** Pick the right cover and title from Steam, GOG, itch.io, VNDB and more, and
+  find full (100 %) saves for a game on save-sharing sites.
+- **Runs them with Proton or Wine,** each game with its own settings. If you have no Proton, Chira can
+  download GE-Proton or UMU-Proton for you.
+- **Helps when a game won't run.** Diagnose reads the logs, shows the first real error and the known fix,
+  and can search the web for it. An optional Ask AI can help too.
+- **Bring your own tools.** Add Translator++, MTool, Textractor or any program as a button
+  (Settings → Tool buttons → Add), and run it in the game's prefix.
+- **Light.** The download is about 60 MB. With a small library it used about 100 MB of memory and
+  under 1 % of one CPU core while idle (measured on Fedora). No account, no telemetry.
+
+Linux first. A Windows version is planned.
+
+> **Status:** early release (0.1). It works day to day, but expect rough edges. Bug reports are welcome.
+
+## Download
+
+Get `Chira_Launcher-<version>-x86_64.AppImage` from the [Releases page](https://github.com/malnon-labs/chira-launcher/releases/latest), then:
+
+```sh
+chmod +x Chira_Launcher-*-x86_64.AppImage
+./Chira_Launcher-*-x86_64.AppImage
+```
+
+To check the download, get the `.sha256` file from the same release and run
+`sha256sum -c Chira_Launcher-*.AppImage.sha256` in the folder that holds both.
+
+Python and Qt are bundled; nothing else has to be installed.
+
+**Will it run on my system?** It has been tested on Fedora (KDE) and Linux Mint 22.3 (Cinnamon, X11). In
+theory it should run on other 64-bit Intel/AMD Linux distributions that have glibc 2.35 or newer, which
+is most releases from about 2022 on (for example Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch). Expected
+exceptions:
+- Older systems (Ubuntu 20.04, Debian 11, CentOS/RHEL 8) stop with an error like
+  `version 'GLIBC_2.35' not found`. You can run it from source there (see "Run from source instead" below).
+- Systems that don't use glibc, such as Alpine, can't run the AppImage.
+- If the AppImage complains about FUSE, run it with `./Chira_Launcher-*-x86_64.AppImage --appimage-extract-and-run`.
+
+A short setup runs the first time: pick a look, your game folders, and a Proton. If you have no Proton yet,
+Chira can download **GE-Proton** or **UMU-Proton** for you (about 500 MB, into
+`~/.local/share/Steam/compatibilitytools.d`, no admin rights).
+
+**Your first game**
+1. Add your game folder: the setup asks for it, or use **Add folder…** on the Library tab. Chira scans it and
+   fetches covers and titles.
+2. Pick a Proton for the game on the Game tab. New games start with the newest GE-Proton you have.
+3. Select the game in the Library and press **Launch Game**. If it doesn't start, press **Diagnose**.
+
+<details>
+<summary>Run from source instead</summary>
+
+Needs Python 3.12+ and PySide6.
+
+```sh
+git clone https://github.com/malnon-labs/chira-launcher.git
+cd chira-launcher
+pip install --user -r requirements.txt     # or: sudo dnf install python3-pyside6
+python3 launcher.py
+```
+</details>
+
+## Covers and titles, without the busywork
+
+Add a folder and Chira does the rest:
+
+- Finds each game's real exe (it skips setup, redist and crash-handler exes) and detects the engine: Unity,
+  Unreal, RPG Maker, KiriKiri, Wolf RPG, Godot, Ren'Py and more.
+- Fetches a cover, a proper title and tags from Steam, GOG, Epic, itch.io, Lutris and VNDB. Japanese titles
+  can be translated to English.
+- Got the wrong match? Open the cover picker: pick another result, paste an image, or choose a file.
+- Rate games with stars, keep notes, and export your reviews as Markdown, JSON, CSV or HTML.
+
+<p align="center"><img src="screenshots/covers.png" alt="Picking a cover and a title" width="520"></p>
+
+## When a game won't start
+
+Most launchers just say "it crashed". Chira's **Diagnose** tells you why:
+
+- Reads the game's and Proton's logs, drops the thousands of harmless lines, and shows the **first fatal
+  error** with what led up to it.
+- Matches it against a table of known problems and shows the fix: a missing runtime, the wrong locale, a
+  graphics or VR setting, and more.
+- Searches the web for the error lines in one click (Google, Bing, Yandex, ProtonDB), or relaunches the game
+  with a full Proton log.
+- **Ask AI** is optional and off by default. It reads the report and searches the web for a fix. See
+  [Privacy](docs/PRIVACY.md) for exactly what it sends.
+
+<p align="center"><img src="screenshots/diagnose.png" alt="Diagnose with Ask AI" width="600"></p>
+
+## A look around
+
+<table>
+  <tr>
+    <td align="center"><img src="screenshots/game.png" alt="The Game tab" width="380"><br>Per-game Proton, prefix and options</td>
+    <td align="center"><img src="screenshots/saves.png" alt="Find save game" width="380"><br>Find full saves on save-sharing sites</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/tools.png" alt="The Tools tab" width="380"><br>Tools: Unity translator, saves, runtimes</td>
+    <td align="center"><img src="screenshots/add-tool.png" alt="Adding a tool button" width="380"><br>Add your own tools, like Translator++ or MTool</td>
+  </tr>
+</table>
+
+The full list of features is in [docs/FEATURES.md](docs/FEATURES.md).
+
+<sub>Game names and cover art in the screenshots belong to their owners and are shown only to illustrate the launcher.</sub>
+
+## Good to know
+
+- **18+ games.** Many doujin games carry an 18+ rating. Chira can find them on the sites that list them, but
+  this is **off by default**: the setup asks once, and Settings has the switch. While it is off, those sites
+  are never contacted. Details in [docs/PRIVACY.md](docs/PRIVACY.md).
+- **Online and anti-cheat games** may not run under Proton at all. A launcher can't fix that.
+- **Planned:** a Windows version, installing a game from its setup `.exe`, and a build for older systems.
+
+## Reporting problems
+
+Found a bug? [Open an issue](https://github.com/malnon-labs/chira-launcher/issues/new/choose) and tell us
+your Linux distribution, the Chira version (About tab), and the game's log from
+`~/.cache/chira/logs/`. See [CONTRIBUTING.md](CONTRIBUTING.md) for more, and [SECURITY.md](SECURITY.md) for
+security problems.
+
+## More
+
+- [Features](docs/FEATURES.md): everything Chira does.
+- [Privacy, 18+ sites and your data](docs/PRIVACY.md): what goes online and what stays on your computer.
+  Chira has no account, no telemetry and no update check. Sites for 18+ games are off by default.
+- [Third-party software](docs/THIRD-PARTY.md): what Chira downloads or bundles, and its licences. Chira is not
+  affiliated with or endorsed by any of those projects.
+
+## Licence
+
+[GPL-3.0-or-later](LICENSE).

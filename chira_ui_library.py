@@ -1,0 +1,1525 @@
+"""Library tab: list/cards, filters, sticky headers, reviews, names, tags and cover fetching."""
+from chira_common import *  # noqa: F401,F403
+from chira_dialogs import *  # noqa: F401,F403
+
+
+
+class LibraryMixin:
+    """Methods of Launcher (mixed in; self is the Launcher window)."""
+
+    # ------------------------------------------------------
+    # Library tab
+    # ------------------------------------------------------
+
+    def all_tags(self):
+        return sorted({t for e in self.library.games.values() for t in e.get("tags", [])},
+                      key=str.lower)
+
+    def cover_size(self):
+        height = self.size_slider.value()
+        return QSize(height * 16 // 9, height)
+
+    def library_item_args(self):
+        cards = self.view_group.checkedButton().property("view") == "cards"
+        return cards, self.sort_combo.currentData(), self.cover_size()
+
+    def header_width(self):
+        v = self.library_list
+        return max(100, v.viewport().width() - 2 * v.spacing() - 2)
+
+    def fit_card_headers(self):
+        """Card view: group headers span the viewport width (called when the list is resized)."""
+        v = self.library_list
+        if v.viewMode() != QListWidget.IconMode:
+            return
+        changed = False
+        for i in range(v.count()):
+            it = v.item(i)
+            if not it.data(Qt.UserRole) and it.sizeHint().width() != self.header_width():
+                it.setSizeHint(QSize(self.header_width(), 28))
+                changed = True
+        if changed:
+            v.doItemsLayout()
+
+    def fill_library_item(self, item, entry, cards, sort, size):
+        """Text, icon, colours and tooltip of one library row / card."""
+        missing = "  ⚠ exe missing" if not Path(entry["path"]).is_file() else ""
+        tags = " ".join(f"#{t}" for t in entry.get("tags", []))
+        liked, disliked = self.tag_marks(entry)
+        rating = int(entry.get("rating") or 0)
+        hidden = "  (hidden)" if entry.get("hidden") else ""
+        if cards:
+            label = entry["name"] + missing + hidden + (f"\n{'★' * rating}" if rating else "")
+            item.setSizeHint(getattr(self, "card_size", QSize(size.width() + 16, size.height() + 46)))
+        else:
+            details = [entry.get("engine", "?"), lib.ago(entry.get("last_played"))]
+            if entry.get("play_count"):
+                details.append(play_stats(entry))
+            if rating:
+                details.insert(0, "★" * rating)
+            if entry.get("notes", "").strip():
+                details.append("📝")
+            if liked:
+                details.append("♥ " + ", ".join(liked[:3]))
+            if disliked:
+                details.append("✕ " + ", ".join(disliked[:3]))
+            if sort != "folder":
+                details.insert(0, entry.get("group", ""))
+            label = f"{entry['name']}{missing}{hidden}\n" + " · ".join(details) + (f"   {tags}" if tags else "")
+        item.setText(label)
+        item.setIcon(self.icon_for(entry, size))
+        item.setData(Qt.UserRole, entry["path"])
+        fg = QColor(theme.color('danger_text')) if missing else self.palette().text().color()
+        if entry.get("hidden") or disliked:
+            fg = QColor(fg)
+            fg.setAlphaF(0.6)
+        item.setForeground(fg)
+        if disliked or liked:
+            tint = QColor(theme.color("danger" if disliked else "success"))
+            tint.setAlpha(55)
+            item.setBackground(tint)
+        else:
+            item.setBackground(QColor(0, 0, 0, 0))
+        origin = ""
+        if entry.get("site_name") and not entry.get("custom_name"):
+            origin = f"\nName from {entry.get('site_name_source', 'site')}"
+            if entry.get("name_original"):
+                origin += f" · original: {entry['name_original']}"
+        stats = f" · {play_stats(entry, long=True)}" if entry.get("play_count") else ""
+        if self.play_now.get(entry["path"]):
+            stats += " · ● running"
+        notes = (entry.get("notes") or "").strip()
+        if len(notes) > 300:
+            notes = notes[:300] + "…"
+        item.setToolTip(f"{entry['name']}{origin}\n{entry.get('engine', '?')} · "
+                        f"{lib.ago(entry.get('last_played'))}{stats}"
+                        + (f"\n{'★' * rating}{'☆' * (5 - rating)}" if rating else "")
+                        + (f"\n{tags}" if tags else "")
+                        + (f"\n\n{notes}\n" if notes else "") + f"\n{entry['path']}")
+
+    def update_library_entry(self, entry, changed=()):
+        """Refresh one game's row in place. Falls back to a full rebuild only when the change can move the
+        game (rating sort, rated/notes filters) or the row is not shown."""
+        f = self.filters()
+        sort = self.sort_combo.currentData()
+        if ("rating" in changed and (sort == "rating" or "rated" in f["only"])) or \
+                ("notes" in changed and "notes" in f["only"]):
+            self.refresh_library()
+            return
+        v = self.library_list
+        for i in range(v.count()):
+            it = v.item(i)
+            if it.data(Qt.UserRole) == entry["path"]:
+                self.fill_library_item(it, entry, *self.library_item_args())
+                return
+
+    ICON_CACHE_MAX = 2000
+
+    def icon_for(self, entry, size):
+        cover = self.library.cover(entry["path"])
+        try:
+            mtime = cover.stat().st_mtime if cover else None
+        except OSError:
+            mtime = None
+        if getattr(self, "icons_size", None) != (size.width(), size.height()):
+            self.icons.clear()                  # icons of other sizes are never shown again
+            self.icons_size = (size.width(), size.height())
+        key = (entry["path"], mtime, entry["name"] if not cover else "")
+        icon = self.icons.pop(key, None)
+        if icon is None:
+            icon = (cover_icon(cover, size) if cover else None) or placeholder_icon(entry["name"], size)
+            while len(self.icons) >= self.ICON_CACHE_MAX:
+                self.icons.pop(next(iter(self.icons)))
+        self.icons[key] = icon                   # most recently used last
+        return icon
+
+    def on_view_changed(self, *_):
+        if self.loading_view:
+            return
+        if self.sender() is getattr(self, "size_slider", None) and self.size_slider.isSliderDown():
+            # dragging: rebuild once it rests for a moment, not on every step
+            if not hasattr(self, "size_timer"):
+                self.size_timer = QTimer(self)
+                self.size_timer.setSingleShot(True)
+                self.size_timer.setInterval(150)
+                self.size_timer.timeout.connect(self.on_view_changed)
+            self.size_timer.start()
+            return
+        ui = self.profiles.setdefault("ui", {})
+        ui["view"] = self.view_group.checkedButton().property("view")
+        ui["size"] = self.size_slider.value()
+        ui["sort"] = self.sort_combo.currentData()
+        ui["tag"] = self.tag_combo.currentData()
+        write_json(PROFILES_FILE, self.profiles)
+        self.refresh_library()
+
+    def fill_tag_combo(self):
+        wanted = self.profiles.get("ui", {}).get("tag")
+        self.loading_view = True
+        self.tag_combo.clear()
+        self.tag_combo.addItem("All tags", None)
+        self.tag_combo.addItem("Untagged", "__none__")
+        for tag in self.all_tags():
+            self.tag_combo.addItem(f"#{tag}", tag)
+        self.tag_combo.setCurrentIndex(max(self.tag_combo.findData(wanted), 0))
+        self.loading_view = False
+
+    def refresh_library(self, *_):
+        if hasattr(self, "tabs"):
+            self.update_game_cover()       # covers change through the library (fetch, picker, remove)
+        if not hasattr(self, "tag_combo"):
+            return
+        if self.tag_combo.count() != len(self.all_tags()) + 2:
+            self.fill_tag_combo()
+        text = self.search_edit.text().strip().lower()
+        tag_filter = self.tag_combo.currentData()
+        sort = self.sort_combo.currentData()
+        cards = self.view_group.checkedButton().property("view") == "cards"
+        size = self.cover_size()
+
+        view = self.library_list
+        # Same search/tag/sort/view as last time (a cover, name or play-time update): keep where the user
+        # was scrolled to and what they had selected. A new view starts at the current game instead.
+        state = (text, tag_filter, sort, cards, size.width(), size.height(), json.dumps(self.filters()),
+                 self.show_hidden)
+        same_view = state == getattr(self, "library_state", None)
+        self.library_state = state
+        keep_scroll = view.verticalScrollBar().value() if same_view else None
+        keep_selected = {it.data(Qt.UserRole) for it in view.selectedItems()} if same_view else set()
+        view.setUpdatesEnabled(False)
+        view.clear()
+        if cards:
+            view.setViewMode(QListWidget.IconMode)
+            view.setResizeMode(QListWidget.Adjust)
+            view.setMovement(QListWidget.Static)
+            view.setWordWrap(True)
+            view.setSpacing(4)
+            view.setGridSize(QSize())             # cards set their own size, so group headers can span a row
+        else:
+            view.setViewMode(QListWidget.ListMode)
+            view.setWordWrap(False)
+            view.setSpacing(1)
+            view.setGridSize(QSize())
+        view.setIconSize(size)
+        # Smooth wheel: one notch (3 steps) moves about half a row, not 3 rows.
+        view.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        row_h = size.height() + (46 if cards else 8)
+        view.verticalScrollBar().setSingleStep(max(6, row_h // 6))
+
+        entries = []
+        for entry in self.library.games.values():
+            tags = entry.get("tags", [])
+            site = " ".join(t for ts in visible_site_tags(entry).values() for t in ts)
+            haystack = f"{entry['name']} {entry['path']} {entry.get('engine', '')} {' '.join(tags)} {site}".lower()
+            if text and not all(word in haystack for word in text.split()):
+                continue
+            if tag_filter == "__none__" and tags or tag_filter not in (None, "__none__") \
+                    and tag_filter not in tags:
+                continue
+            if not self.passes_filters(entry):
+                continue
+            entries.append(entry)
+
+        played = lambda e: -(e.get("last_played") or 0)     # noqa: E731
+        if sort == "folder":
+            groups = {}
+            for e in entries:
+                groups.setdefault(e.get("group", "?"), []).append(e)
+            ordered = [(g, sorted(groups[g], key=lambda e: (played(e), e["name"].lower())))
+                       for g in sorted(groups, key=lib.group_sort_key)]
+        elif sort == "engine":
+            groups = {}
+            for e in entries:
+                groups.setdefault(e.get("engine", "?").split(" · ")[0], []).append(e)
+            ordered = [(g, sorted(groups[g], key=lambda e: e["name"].lower()))
+                       for g in sorted(groups, key=str.lower)]
+        elif sort == "tag":
+            groups = {}
+            for e in entries:
+                for t in e.get("tags") or ["(untagged)"]:
+                    groups.setdefault(t, []).append(e)
+            ordered = [(g, sorted(groups[g], key=lambda e: e["name"].lower()))
+                       for g in sorted(groups, key=lambda g: (g == "(untagged)", g.lower()))]
+        elif sort == "added":
+            self.fill_folder_dates(entries)
+            when = lambda e: e.get("folder_date") or e.get("added") or 0        # noqa: E731
+            groups = {}
+            for e in entries:
+                day = datetime.fromtimestamp(when(e)).strftime("%Y-%m-%d · %a") if when(e) else "Unknown"
+                groups.setdefault(day, []).append(e)
+            ordered = [(g, sorted(groups[g], key=lambda e: -when(e)))
+                       for g in sorted(groups, reverse=True)]
+        elif sort == "rating":
+            groups = {}
+            for e in entries:
+                n = int(e.get("rating") or 0)
+                groups.setdefault(n, []).append(e)
+            ordered = [("★" * n + "☆" * (5 - n) if n else "Not rated", sorted(groups[n], key=lambda e: e["name"].lower()))
+                       for n in sorted(groups, reverse=True)]
+        else:
+            key = {"played": lambda e: (played(e), e["name"].lower()),
+                   "time": lambda e: (-(e.get("play_seconds") or 0), played(e)),
+                   "name": lambda e: e["name"].lower()}[sort]
+            ordered = [(None, sorted(entries, key=key))]
+
+        bold = QFont()
+        bold.setBold(True)
+        current = None
+        reselect = []
+        self.card_size = QSize(size.width() + 16, size.height() + 46)
+        for group, members in ordered:
+            if group is not None:
+                header = QListWidgetItem(f"{group}   ({len(members)})")
+                header.setFlags(Qt.NoItemFlags)
+                header.setFont(bold)
+                header.setForeground(self.palette().highlight())
+                if cards:                                  # a full-width row between the card rows
+                    header.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                    header.setSizeHint(QSize(self.header_width(), 28))
+                view.addItem(header)
+            for entry in members:
+                item = QListWidgetItem()
+                self.fill_library_item(item, entry, cards, sort, size)
+                view.addItem(item)
+                if current is None and self.game and entry["path"] == str(self.game):
+                    current = item
+                if entry["path"] in keep_selected:
+                    reselect.append(item)
+        if keep_scroll is None:
+            if current is not None:
+                view.setCurrentItem(current)          # scrolls to the current game
+        else:
+            view.setAutoScroll(False)                 # setting the current item must not scroll
+            if reselect:
+                for item in reselect:
+                    item.setSelected(True)
+                if current is not None:
+                    view.setCurrentItem(current, QItemSelectionModel.NoUpdate)
+            elif current is not None:
+                view.setCurrentItem(current)
+            view.setAutoScroll(True)
+            view.doItemsLayout()                      # scroll range must be known before restoring
+            bar = view.verticalScrollBar()
+            bar.setValue(keep_scroll)
+            QTimer.singleShot(0, lambda: bar.setValue(keep_scroll) if bar.value() != keep_scroll else None)
+        view.setUpdatesEnabled(True)
+        n_active = self.active_filter_count()
+        self.filter_button.setText(f"Filter ● {n_active}" if n_active else "Filter")
+        QTimer.singleShot(0, self.update_sticky_header)
+        total = len(self.library.games)
+        shown = len(entries)
+        self.tabs.setTabText(self.tabs.indexOf(self.library_page),
+                             f"Library ({shown}/{total})" if shown != total else f"Library ({total})")
+
+    # ------------------------------------------------------
+    # Reviews: rating + notes + play info (Game tab)
+    # ------------------------------------------------------
+
+    def review_entry(self, create=False):
+        if not self.game:
+            return None
+        entry = self.library.get(self.game)
+        if entry is None and create and self.game.is_file():
+            self.add_to_library(self.game)
+            entry = self.library.get(self.game)
+        return entry
+
+    def load_review(self):
+        if not hasattr(self, "notes_edit"):
+            return
+        self.save_notes()                       # pending text belongs to the previous game
+        entry = self.review_entry()
+        self.notes_game = self.game
+        self.stars.setEnabled(self.game is not None)
+        self.notes_edit.setEnabled(self.game is not None)
+        self.stars.set_value(entry.get("rating") if entry else 0)
+        self.notes_edit.blockSignals(True)
+        self.notes_edit.setPlainText(entry.get("notes", "") if entry else "")
+        self.notes_edit.blockSignals(False)
+        self.update_play_info()
+
+    def update_play_info(self):
+        entry = self.review_entry()
+        if not entry:
+            self.play_info.setText("")
+            return
+        parts = []
+        if entry.get("first_played"):
+            parts.append(f"First {date_text(entry['first_played'])}")
+        elif entry.get("last_played"):
+            parts.append("First: before tracking")
+        if entry.get("last_played"):
+            parts.append(f"last {date_text(entry['last_played'])}")
+        if entry.get("play_count"):
+            parts.append(play_stats(entry))
+        self.play_info.setText(" · ".join(parts) if parts else "Never played")
+
+    def set_rating(self, n, entry=None):
+        entry = entry or self.review_entry(create=True)
+        if entry is None:
+            return
+        if n:
+            entry["rating"] = int(n)
+        else:
+            entry.pop("rating", None)
+        self.library.save()
+        if self.game and entry["path"] == str(self.game):
+            self.stars.set_value(n)
+        self.update_library_entry(entry, ("rating",))
+
+    def notes_changed(self):
+        self.notes_timer.start()
+
+    def save_notes(self):
+        if not hasattr(self, "notes_edit") or getattr(self, "notes_game", None) is None:
+            return
+        self.notes_timer.stop()
+        entry = self.library.get(self.notes_game)
+        text = self.notes_edit.toPlainText()
+        if entry is None:
+            if (not text.strip() or not Path(self.notes_game).is_file()
+                    or str(self.notes_game) in self.library.removed):
+                return
+            self.add_to_library(self.notes_game)
+            entry = self.library.get(self.notes_game)
+        if (entry.get("notes") or "") == text:
+            return
+        if text.strip():
+            entry["notes"] = text
+        else:
+            entry.pop("notes", None)
+        self.library.save()
+        self.update_library_entry(entry, ("notes",))
+
+    def edit_play_time(self, entry):
+        dialog = PlayTimeDialog(self, entry)
+        if dialog.exec() == QDialog.Accepted:
+            entry["play_seconds"] = dialog.seconds()
+            entry["play_count"] = dialog.sessions.value()
+            self.library.save()
+            self.refresh_library()
+            self.update_play_info()
+            self.set_status(f"Play time of {entry['name']} set to {duration_text(entry['play_seconds'])}", "ok")
+        dialog.deleteLater()
+
+    def export_reviews_dialog(self):
+        games = list(self.library.games.values())
+        reviewed = [e for e in games if e.get("rating") or (e.get("notes") or "").strip()]
+        if not reviewed:
+            QMessageBox.information(self, "Export reviews", "No game has a rating or notes yet.\n"
+                                    "Rate a game with the stars on the Game tab, or right-click → Rating.")
+            return
+        box = QMessageBox(QMessageBox.Question, "Export reviews",
+                          f"{len(reviewed)} {'game has' if len(reviewed) == 1 else 'games have'} a rating or "
+                          f"notes. Export only those, or every game in the library ({len(games)})?", parent=self)
+        only = set_role(box.addButton(f"Reviewed ({len(reviewed)})", QMessageBox.AcceptRole), "primary")
+        every = box.addButton(f"All games ({len(games)})", QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() not in (only, every):
+            return
+        chosen = reviewed if box.clickedButton() is only else games
+        filters = ("Markdown (*.md);;Plain text (*.txt);;JSON (*.json);;CSV spreadsheet (*.csv);;"
+                   "XML (*.xml);;Web page (*.html)")
+        ui = self.profiles.setdefault("ui", {})
+        start = ui.get("export_path") or str(HOME / f"game-reviews-{datetime.now():%Y-%m-%d}.md")
+        path, chosen_filter = QFileDialog.getSaveFileName(self, "Export reviews", start, filters)
+        if not path:
+            return
+        ext = re.search(r"\*(\.\w+)", chosen_filter or "")
+        if not Path(path).suffix and ext:
+            path += ext.group(1)
+        try:
+            n = export_reviews(path, chosen)
+        except OSError as error:
+            QMessageBox.warning(self, "Export failed", str(error))
+            return
+        ui["export_path"] = str(Path(path).with_name(f"game-reviews-{datetime.now():%Y-%m-%d}{Path(path).suffix}"))
+        write_json(PROFILES_FILE, self.profiles)
+        self.set_status(f"Exported {n} game{'s' * (n != 1)} to {short_path(path)}", "ok")
+
+    def play_report(self):
+        dialog = PlayReportDialog(self, list(self.library.games.values()))
+        dialog.exec()
+        dialog.deleteLater()
+
+    # ------------------------------------------------------
+    # Hidden games, filters, random pick, tag preferences
+    # ------------------------------------------------------
+
+    def set_hidden(self, entries, hide):
+        for e in entries:
+            if hide:
+                e["hidden"] = True
+            else:
+                e.pop("hidden", None)
+        self.library.save()
+        self.refresh_library()
+        n = len(entries)
+        self.set_status((f"Hid {n} game{'s' * (n > 1)} (Filter → Show hidden games)" if hide
+                         else f"{n} game{'s' * (n > 1)} visible again"), "ok")
+
+    def filters(self):
+        f = self.profiles.setdefault("ui", {}).setdefault("filters", {})
+        f.setdefault("played", "")           # "", "played", "unplayed"
+        f.setdefault("only", [])             # rated, notes, missing, liked
+        f.setdefault("engines", [])
+        f.setdefault("hide_disliked", False)
+        return f
+
+    def active_filter_count(self):
+        f = self.filters()
+        return (bool(f["played"]) + len(f["only"]) + bool(f["engines"]) + bool(f["hide_disliked"])
+                + bool(self.show_hidden))
+
+    @staticmethod
+    def engine_family(entry):
+        return (entry.get("engine") or "?").split(" · ")[0]
+
+    def passes_filters(self, e):
+        f = self.filters()
+        if e.get("hidden") and not self.show_hidden:
+            return False
+        if f["played"] == "played" and not (e.get("play_count") or e.get("last_played")):
+            return False
+        if f["played"] == "unplayed" and (e.get("play_count") or e.get("last_played")):
+            return False
+        only = f["only"]
+        if "rated" in only and not e.get("rating"):
+            return False
+        if "notes" in only and not (e.get("notes") or "").strip():
+            return False
+        if "missing" in only and Path(e["path"]).is_file():
+            return False
+        liked, disliked = self.tag_marks(e)
+        if "liked" in only and not liked:
+            return False
+        if f["hide_disliked"] and disliked:
+            return False
+        if f["engines"] and self.engine_family(e) not in f["engines"]:
+            return False
+        return True
+
+    def build_filter_menu(self):
+        m = self.filter_menu
+        m.clear()
+        f = self.filters()
+        games = list(self.library.games.values())
+
+        def toggle(text, checked, slot, count=None):
+            act = m.addAction(text + (f"   ({count})" if count is not None else ""))
+            act.setCheckable(True)
+            act.setChecked(checked)
+            act.toggled.connect(slot)
+            return act
+
+        def changed():
+            write_json(PROFILES_FILE, self.profiles)
+            self.refresh_library()
+
+        def set_played(value, on):
+            f["played"] = value if on else ""
+            changed()
+
+        def set_only(key, on):
+            f["only"] = [k for k in f["only"] if k != key] + ([key] if on else [])
+            changed()
+
+        def set_engine(name, on):
+            f["engines"] = [k for k in f["engines"] if k != name] + ([name] if on else [])
+            changed()
+
+        def set_flag(key, on):
+            f[key] = on
+            changed()
+
+        def set_show_hidden(on):
+            self.show_hidden = on
+            self.refresh_library()
+
+        played = sum(1 for e in games if e.get("play_count") or e.get("last_played"))
+        m.addSection("Show only")
+        toggle("Unplayed", f["played"] == "unplayed", lambda on: set_played("unplayed", on), len(games) - played)
+        toggle("Played", f["played"] == "played", lambda on: set_played("played", on), played)
+        toggle("Rated ★", "rated" in f["only"], lambda on: set_only("rated", on),
+               sum(1 for e in games if e.get("rating")))
+        toggle("With notes 📝", "notes" in f["only"], lambda on: set_only("notes", on),
+               sum(1 for e in games if (e.get("notes") or "").strip()))
+        toggle("With a liked tag ♥", "liked" in f["only"], lambda on: set_only("liked", on))
+        toggle("Exe missing ⚠", "missing" in f["only"], lambda on: set_only("missing", on),
+               sum(1 for e in games if not Path(e["path"]).is_file()))
+        m.addSection("Engine")
+        counts = {}
+        for e in games:
+            counts[self.engine_family(e)] = counts.get(self.engine_family(e), 0) + 1
+        for name in sorted(counts, key=lambda n: (-counts[n], n.lower())):
+            toggle(name, name in f["engines"], lambda on, name=name: set_engine(name, on), counts[name])
+        m.addSection("More")
+        toggle("Hide games with a disliked tag ✕", f["hide_disliked"], lambda on: set_flag("hide_disliked", on))
+        toggle("Show hidden games", self.show_hidden, set_show_hidden,
+               sum(1 for e in games if e.get("hidden")))
+        hidden = [e for e in games if e.get("hidden")]
+        if hidden:
+            m.addAction(f"Unhide all {len(hidden)} hidden games", lambda: self.set_hidden(hidden, False))
+        m.addSeparator()
+        clear = m.addAction("Clear all filters")
+        clear.setEnabled(self.active_filter_count() > 0)
+        clear.triggered.connect(self.clear_filters)
+
+    def clear_filters(self):
+        self.profiles.setdefault("ui", {})["filters"] = {}
+        self.show_hidden = False
+        write_json(PROFILES_FILE, self.profiles)
+        self.refresh_library()
+
+    def random_game(self):
+        view = self.library_list
+        items = [view.item(i) for i in range(view.count()) if view.item(i).data(Qt.UserRole)
+                 and Path(view.item(i).data(Qt.UserRole)).is_file()]
+        if not items:
+            self.set_status("No games shown to pick from", "warn")
+            return
+        current = view.currentItem()
+        pool = [i for i in items if i is not current] or items
+        item = random.choice(pool)
+        view.clearSelection()
+        view.setCurrentItem(item)
+        view.scrollToItem(item, QAbstractItemView.PositionAtCenter)
+        self.select_game(item.data(Qt.UserRole), bump=False)
+        entry = self.library.get(item.data(Qt.UserRole))
+        self.set_status(f"🎲 {entry['name'] if entry else 'Picked'} — press Launch to play", "ok")
+
+    def tag_prefs(self):
+        tp = self.profiles.setdefault("ui", {}).setdefault("tag_prefs", {})
+        return ({t.lower() for t in tp.get("liked", [])}, {t.lower() for t in tp.get("disliked", [])})
+
+    def tag_marks(self, entry):
+        liked, disliked = self.tag_prefs()
+        if not liked and not disliked:
+            return [], []
+        tags = game_tags(entry)
+        return [t for t in tags if t.lower() in liked], [t for t in tags if t.lower() in disliked]
+
+    def edit_tag_prefs(self):
+        counts = {}
+        for e in self.library.games.values():
+            for t in game_tags(e):
+                key = next((k for k in counts if k.lower() == t.lower()), t)
+                counts[key] = counts.get(key, 0) + 1
+        if not counts:
+            QMessageBox.information(self, "Tag preferences", "No tags yet: add tags (right-click → Tags…) or let "
+                                    "the library fetch site tags first.")
+            return
+        tp = self.profiles.setdefault("ui", {}).setdefault("tag_prefs", {})
+        dialog = TagPrefsDialog(self, counts, tp.get("liked", []), tp.get("disliked", []))
+        if dialog.exec() == QDialog.Accepted:
+            tp["liked"], tp["disliked"] = dialog.result_lists()
+            write_json(PROFILES_FILE, self.profiles)
+            self.refresh_library()
+            self.set_status(f"Tag preferences saved: {len(tp['liked'])} liked, {len(tp['disliked'])} disliked", "ok")
+        dialog.deleteLater()
+
+    # ------------------------------------------------------
+    # Name cleanup rules
+    # ------------------------------------------------------
+
+    def derive_name(self, entry, rules):
+        saved = list(lib.NAME_RULES)
+        lib.NAME_RULES[:] = rules
+        try:
+            return lib.entry_name(entry, self.group_dir(entry))
+        finally:
+            lib.NAME_RULES[:] = saved
+
+    def rederive_names(self):
+        changed = False
+        for entry in self.library.games.values():
+            if not entry.get("custom_name"):
+                name = lib.entry_name(entry, self.group_dir(entry))
+                if name != entry["name"]:
+                    entry["name"] = name
+                    changed = True
+        return changed
+
+    def edit_name_rules(self):
+        entries = [e for e in self.library.games.values() if not e.get("custom_name")]
+        dialog = NameRulesDialog(self, self.profiles.get("ui", {}).get("name_rules", []), entries, self.derive_name)
+        if dialog.exec() == QDialog.Accepted:
+            rules = dialog.rules()
+            self.profiles.setdefault("ui", {})["name_rules"] = rules
+            write_json(PROFILES_FILE, self.profiles)
+            lib.NAME_RULES[:] = rules
+            before = {e["path"]: e["name"] for e in self.library.games.values()}
+            if self.rederive_names():
+                self.library.save()
+            n = sum(1 for e in self.library.games.values() if before.get(e["path"]) != e["name"])
+            self.refresh_library()
+            self.fill_game_combo_keep()
+            self.set_status(f"Name rules saved · {n} games renamed", "ok")
+        dialog.deleteLater()
+
+    # ------------------------------------------------------
+    # Sticky group header (library list view)
+    # ------------------------------------------------------
+
+    @staticmethod
+    def group_dir(entry):
+        """The dated folder a game was found in (None when it no longer exists)."""
+        return lib.group_path(entry.get("group", ""))
+
+    def game_folder(self, entry):
+        """The game's own top folder: the first folder under its dated group folder, else the exe's folder."""
+        exe = Path(entry["path"])
+        group_dir = lib.group_path(entry.get("group", ""))
+        try:
+            rel = exe.relative_to(group_dir) if group_dir else Path()
+            if group_dir and len(rel.parts) > 1:
+                return group_dir / rel.parts[0]
+        except ValueError:
+            pass
+        return exe.parent
+
+    def fill_folder_dates(self, entries):
+        """entry["folder_date"] = creation time of the game's folder (stat %W; modified time if unknown).
+        One `stat` call in a worker thread for every game that has no date yet; kept in the library, and the
+        list is sorted again when the dates arrive."""
+        todo = [e for e in entries if not e.get("folder_date") and not e.get("folder_date_tried")]
+        if not todo or getattr(self, "dates_busy", False):
+            return
+        self.dates_busy = True
+        folders = {e["path"]: self.game_folder(e) for e in todo}
+
+        def work():
+            existing = sorted({str(f) for f in folders.values() if f.is_dir()})
+            born = {}
+            if existing:
+                try:
+                    out = subprocess.run(["stat", "--printf", "%W %Y %n\\0", "--", *existing],
+                                         capture_output=True, text=True, timeout=20).stdout
+                    for record in out.split("\0"):          # a folder name may contain a newline
+                        try:
+                            w, y, name = record.split(" ", 2)
+                            born[name] = int(w) if int(w) > 0 else int(y)
+                        except ValueError:
+                            continue
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            return born
+
+        def done(born):
+            self.dates_busy = False
+            if isinstance(born, Exception):
+                born = {}
+            now = time.time()
+            for e in todo:
+                date = born.get(str(folders[e["path"]]))
+                if date:
+                    e["folder_date"] = date
+                else:
+                    e["folder_date_tried"] = now        # no date: don't ask again on every refresh
+            self.library.save()
+            if self.sort_combo.currentData() == "added":
+                self.refresh_library()
+
+        bridge().run(work, done)
+
+    def update_sticky_header(self, *_):
+        view = self.library_list
+        label = self.sticky
+        if view.viewMode() != QListWidget.ListMode or view.count() == 0:
+            label.hide()
+            return
+        index = view.indexAt(QPoint(6, 2))
+        row = index.row() if index.isValid() else -1
+        if row <= 0:
+            label.hide()
+            return
+        header = None
+        for r in range(row, -1, -1):
+            it = view.item(r)
+            if not it.data(Qt.UserRole) and not (it.flags() & Qt.ItemIsSelectable):
+                header = it
+                break
+        if header is None or view.visualItemRect(header).top() >= 0:
+            label.hide()
+            return
+        win = QColor(self.palette().window().color())
+        win.setAlphaF(0.94)
+        sheet = (f"background: rgba({win.red()},{win.green()},{win.blue()},{win.alphaF():.2f});"
+                 f"color: {self.palette().highlight().color().name()}; font-weight: 600;"
+                 f"padding: 3px 6px; border-bottom: 1px solid {theme.color('border_subtle')};")
+        if label.styleSheet() != sheet:
+            label.setStyleSheet(sheet)
+        label.setText(header.text())
+        h = label.sizeHint().height()
+        # the next group's header pushes this one up instead of hiding under it
+        top = 0
+        for r in range(row + 1, view.count()):
+            it = view.item(r)
+            if not it.data(Qt.UserRole) and not (it.flags() & Qt.ItemIsSelectable):
+                top = min(0, view.visualItemRect(it).top() - h)
+                break
+            if view.visualItemRect(it).top() > h:
+                break
+        label.setGeometry(0, top, view.viewport().width(), h)
+        label.show()
+        label.raise_()
+
+    def library_clicked(self, item):
+        path = item.data(Qt.UserRole)
+        if path and Path(path).is_file():
+            self.select_game(path, bump=False)
+
+    def library_current_changed(self, item, _previous=None):
+        """Moving through the list with the keyboard picks the game too (a click goes to library_clicked).
+        Only while the list has focus: rebuilding the list also moves its current item."""
+        path = item.data(Qt.UserRole) if item else None
+        if (path and self.library_list.hasFocus() and str(self.game) != path
+                and Path(path).is_file()):
+            self.select_game(path, bump=False)
+
+    def library_double_clicked(self, item):
+        path = item.data(Qt.UserRole)
+        if path and Path(path).is_file():
+            self.select_game(path, bump=False)
+            self.launch_game()
+
+    def library_menu(self, position):
+        item = self.library_list.itemAt(position)
+        path = item.data(Qt.UserRole) if item else None
+        if not path:
+            return
+        entry = self.library.get(path)
+        selected = [self.library.get(i.data(Qt.UserRole)) for i in self.library_list.selectedItems()
+                    if i.data(Qt.UserRole)]
+        if entry not in selected:
+            selected = [entry]
+        menu = QMenu(self)
+        hide_all = not all(e.get("hidden") for e in selected)
+        hide_text = ("Hide" if hide_all else "Unhide") + (f" {len(selected)} games" if len(selected) > 1 else "")
+        if len(selected) > 1:
+            menu.addAction(f"Tags for {len(selected)} games…", lambda: self.edit_tags(selected))
+            menu.addAction(hide_text, lambda: self.set_hidden(selected, hide_all))
+            menu.addAction(f"Remove {len(selected)} games from library…", lambda: self.remove_entries(selected))
+            menu.exec(self.library_list.viewport().mapToGlobal(position))
+            return
+        menu.addAction("▶  Launch", lambda: self.library_double_clicked(item))
+        self.add_name_menu(menu, entry)
+        menu.addAction("Tags…", lambda: self.edit_tags([entry]))
+        rate = menu.addMenu("Rating")
+        for n in range(6):
+            act = rate.addAction(("★" * n + "☆" * (5 - n)) if n else "No rating",
+                                 lambda n=n: self.set_rating(n, entry))
+            act.setCheckable(True)
+            act.setChecked(int(entry.get("rating") or 0) == n)
+        menu.addAction("Edit play time…", lambda: self.edit_play_time(entry))
+        menu.addAction(hide_text, lambda: self.set_hidden([entry], hide_all))
+        menu.addSeparator()
+        menu.addAction("Find cover && name…", lambda: self.find_cover(entry))
+        menu.addAction("Find save game…", lambda: self.find_saves(entry))
+        if self.library.cover(path):
+            menu.addAction("Remove cover", lambda: self.remove_cover(entry))
+        menu.addSeparator()
+        if Path(path).is_file():
+            menu.addAction("Open game folder", lambda: open_path(Path(path).parent))
+        else:
+            menu.addAction("Locate exe… (game was moved)", lambda: self.locate_exe(entry))
+        menu.addAction("Remove from library…", lambda: self.remove_entries([entry]))
+        menu.exec(self.library_list.viewport().mapToGlobal(position))
+
+    def edit_tags(self, entries):
+        dialog = TagDialog(self, entries, self.all_tags())
+        accepted = dialog.exec() == QDialog.Accepted
+        if accepted:
+            dialog.apply(entries)
+        dialog.deleteLater()
+        self.library.save()          # keeps fetched site tags even on Cancel
+        if accepted:
+            self.fill_tag_combo()
+            self.refresh_library()
+
+    def rename_entry(self, entry):
+        name, ok = QInputDialog.getText(self, "Rename", "Name:", text=entry["name"])
+        if ok and name.strip():
+            entry["name"] = name.strip()
+            entry["custom_name"] = True
+            self.library.save()
+            self.refresh_library()
+            self.fill_game_combo_keep()
+
+    def ai_names(self, entries=None, manual=False):
+        """Romaji titles -> English with the Ask AI helper (opencode), in one batch.
+
+        Automatic after a fetch when the helper is installed; manual from the menus.
+        """
+        if getattr(self, "ai_names_busy", False):
+            if manual:
+                self.set_status("AI name translation is already running…", "info")
+            return
+        if entries is None:
+            entries = [e for e in self.library.games.values()
+                       if e.get("site_name_romaji") and not e.get("custom_name")
+                       and (manual or not e.get("ai_name_tried"))]
+        entries = [e for e in entries if e.get("site_name") or e.get("name")]
+        if not entries:
+            if manual:
+                self.set_status("No romaji names left to translate", "info")
+            return
+        opencode = ocsetup.find()
+        if not opencode:
+            if manual:
+                self.set_status("AI translation needs the Ask AI helper: open Diagnose → Ask AI once to set it up",
+                                "warn")
+            return
+        model = self.profiles.get("ui", {}).get("ai_model") or AI_DEFAULT_MODEL
+        titles = []
+        for n, e in enumerate(entries, 1):
+            latin = list(e.get("name_latin") or [])
+            machine = e.get("site_name_source") == "machine translation"
+            own = None if machine or covers.has_japanese(e["name"]) or e.get("site_name") else e["name"]
+            for t in (None if machine else e.get("site_name"), e.get("name_romaji"), own):
+                if t and t not in latin and not covers.has_japanese(t):
+                    latin.append(t)
+            japanese = e.get("name_original") or (e["name"] if covers.has_japanese(e["name"]) else None)
+            titles.append({"id": n, "japanese": japanese, "site_titles": latin[:4]})
+        self.ai_names_busy = True
+        custom_at_start = {id(e): bool(e.get("custom_name")) for e in entries}
+        self.set_status(f"Getting English names for {len(titles)} games with AI ({model})…", "info")
+
+        def finished(result):
+            self.ai_names_busy = False
+            now = time.time()
+            for e in entries:
+                e["ai_name_tried"] = now
+            if isinstance(result, Exception):
+                self.library.save()
+                self.set_status(f"AI name translation failed: {result}", "bad")
+                return
+            done = 0
+            for n, e in enumerate(entries, 1):
+                english = result.get(str(n))
+                if not english or covers.has_japanese(english):
+                    continue
+                if self.library.games.get(e["path"]) is not e:
+                    continue                    # removed (or replaced) while the AI ran
+                if e.get("custom_name") and not custom_at_start[id(e)]:
+                    continue                    # renamed by hand while the AI ran: keep the user's name
+                if e.get("site_name_source") != "machine translation" and e.get("site_name"):
+                    e["name_romaji"] = e["site_name"]
+                e["site_name"] = english
+                e["site_name_source"] = "AI translation"
+                e.pop("site_name_romaji", None)
+                e.pop("custom_name", None)
+                e["name"] = lib.entry_name(e)
+                done += 1
+            self.library.save()
+            self.refresh_library()
+            self.fill_game_combo_keep()
+            self.set_status(f"AI gave English names to {done}/{len(entries)} games (check them: right-click → Name)", "ok")
+
+        bridge().run(lambda: ai_translate_titles(opencode, model, titles), finished)
+
+    def folder_name(self, entry):
+        return lib.display_name(entry["path"], self.group_dir(entry))
+
+    def add_name_menu(self, menu, entry):
+        """Name ▸ submenu: every choice shows the name it would give."""
+        sub = menu.addMenu("Name")
+        current = entry["name"]
+        short = lambda t: t if len(t) <= 50 else t[:48] + "…"     # noqa: E731
+        if entry.get("site_name"):
+            site = lib.title_name(entry["site_name"])
+            how = entry.get("site_name_source", "site")
+            if site != current or entry.get("custom_name"):
+                sub.addAction(f"Use site title ({how}): {short(site)}",
+                              lambda: self.set_name(entry, site, follow_site=True))
+            else:
+                sub.addAction(f"✓ Site title ({how})").setEnabled(False)
+        folder = self.folder_name(entry)
+        if folder != current:
+            sub.addAction(f"Use folder name: {short(folder)}", lambda: self.set_name(entry, folder))
+        original = entry.get("name_original")
+        if original and original != current:
+            sub.addAction(f"Use original title: {short(original)}", lambda: self.set_name(entry, original))
+        english_source = entry.get("site_name_source") in ("Steam", "F95zone", "machine translation")
+        if covers.has_japanese(current) or (original and not english_source):
+            sub.addAction("Machine-translate to English",
+                          lambda: self.translate_name(entry, current if covers.has_japanese(current)
+                                                      else original))
+        if entry.get("name_romaji") and entry["name_romaji"] != current:
+            sub.addAction(f"Use romaji title: {short(entry['name_romaji'])}",
+                          lambda: self.set_name(entry, lib.title_name(entry["name_romaji"])))
+        if not covers.has_japanese(current) and entry.get("site_name_source") not in STORE_SOURCES:
+            sub.addAction("English name with AI", lambda: self.ai_names([entry], manual=True))
+        sub.addSeparator()
+        sub.addAction("Type a name…", lambda: self.rename_entry(entry))
+        sub.addAction("Look up the site title again", lambda: self.lookup_name(entry))
+
+    def set_name(self, entry, name, follow_site=False):
+        entry["name"] = name
+        if follow_site:
+            entry.pop("custom_name", None)
+        else:
+            entry["custom_name"] = True
+        self.library.save()
+        self.refresh_library()
+        self.fill_game_combo_keep()
+        self.set_status(f"Renamed to: {name}", "ok")
+
+    def translate_name(self, entry, text):
+        self.set_status("Translating the name…", "info")
+
+        def finished(result):
+            if isinstance(result, Exception) or not result:
+                self.set_status(f"Translation failed: {result or 'no result'}", "bad")
+            else:
+                self.set_name(entry, lib.title_name(result))
+        bridge().run(lambda: covers.translate(text), finished)
+
+    def lookup_name(self, entry):
+        """Forget the old lookup and the manual rename, then search the sites again."""
+        for key in ("custom_name", "site_name", "site_name_source", "site_name_tried", "title_v",
+                    "site_name_romaji", "ai_name_tried", "name_romaji"):
+            entry.pop(key, None)
+        self.set_status(f"Looking up the site title for {entry['name']}…", "info")
+        self.auto_covers([entry], force=True)
+
+    def remove_entries(self, entries, ask=True):
+        """Remove games from the library (covers stay, so re-adding a game brings its cover back). Library ⋯ →
+        Undo remove puts them back with ratings, notes and play time. The files stay unless the user ticks
+        "Delete the game files" (moved to the trash; see delete_game_files)."""
+        if not entries:
+            return
+        delete = False
+        if ask:
+            kept = sum(1 for e in entries if e.get("rating") or (e.get("notes") or "").strip()
+                       or e.get("play_seconds"))
+            names = "\n".join("• " + e["name"] for e in entries[:8]) + ("\n…" if len(entries) > 8 else "")
+            extra = (f"\n\n{kept} of them have a rating, notes or play time (Undo remove brings those back)."
+                     if kept else "")
+            box = QMessageBox(QMessageBox.Question, "Remove from library",
+                              f"Remove {len(entries)} game{'s' * (len(entries) > 1)} from the library?\n\n"
+                              f"{names}{extra}", QMessageBox.Yes | QMessageBox.No, self)
+            box.setDefaultButton(QMessageBox.No)
+            check = QCheckBox("Delete the game files (moved to the trash)")
+            check.setToolTip("Also moves each game's folder to the trash. Undo remove does not bring files back.")
+            pal = check.palette()
+            pal.setColor(QPalette.WindowText, QColor(theme.color("danger_text")))
+            check.setPalette(pal)
+            box.setCheckBox(check)
+            answer = box.exec()
+            delete = check.isChecked()
+            box.deleteLater()
+            if answer != QMessageBox.Yes:
+                return
+        self.removed_last = list(entries)          # the entries themselves: late fetch results still land
+        self.library.undo = list(entries)          # saved, so Undo remove also works after a restart
+        for e in entries:
+            self.library.games.pop(e["path"], None)
+            self.library.removed.add(e["path"])
+        removed = {e["path"] for e in entries}
+        if getattr(self, "notes_game", None) is not None and str(self.notes_game) in removed:
+            self.notes_timer.stop()                  # unsaved notes of a removed game must not re-add it
+            self.notes_game = None
+        self.library.save()
+        self.refresh_library()
+        self.fill_game_combo_keep()
+        self.undo_action.setEnabled(True)
+        self.set_status(f"Removed {len(entries)} game{'s' * (len(entries) > 1)} · Library ⋯ → Undo remove", "ok")
+        if delete:
+            self.delete_game_files(entries)
+
+    def deletable_folder(self, entry):
+        """The folder to trash for a removed game, or (None, reason) when that would take more than the game:
+        a games folder, a dated group folder, home or above it, or a folder that holds another library game."""
+        folder = self.game_folder(entry)
+        try:
+            folder = folder.resolve()
+        except OSError:
+            pass
+        if not folder.is_dir():
+            return None, "folder not found"
+        protected = {Path("/"), HOME.resolve(), *(d.resolve() for d in P.games_dirs)}
+        protected |= {d.resolve() for d in (lib.group_path(e.get("group", "")) for e in self.library.games.values())
+                      if d is not None}
+        if folder in protected or folder in HOME.resolve().parents or len(folder.parts) < 3:
+            return None, "it is a library folder, not the game's own folder"
+        for other in self.library.games:
+            if other == entry["path"]:
+                continue
+            try:
+                Path(other).resolve().relative_to(folder)
+                return None, f"it also holds {Path(other).name}"
+            except (ValueError, OSError):
+                continue
+        return folder, ""
+
+    def delete_game_files(self, entries):
+        """Move the folders of removed games to the trash; report what was left in place and why."""
+        done, left = 0, []
+        for e in entries:
+            folder, reason = self.deletable_folder(e)
+            if folder is None:
+                left.append(f"• {e['name']}: {reason}")
+                continue
+            moved = QFile.moveToTrash(str(folder))
+            if moved[0] if isinstance(moved, tuple) else moved:     # PySide6 returns bool or (bool, path)
+                done += 1
+            else:
+                left.append(f"• {e['name']}: the trash refused it (another drive?), delete {folder} by hand")
+        if left:
+            QMessageBox.warning(self, "Some files were kept",
+                                f"Moved {done} game folder{'s' * (done != 1)} to the trash. Not deleted:\n\n"
+                                + "\n".join(left))
+        self.set_status(f"Moved {done} game folder{'s' * (done != 1)} to the trash", "ok" if not left else "bad")
+
+    def undo_remove(self):
+        back = getattr(self, "removed_last", None) or self.library.undo
+        if not back:
+            return
+        for e in back:
+            if e["path"] in self.library.games:      # added again meanwhile: keep the newer entry
+                continue
+            self.library.games[e["path"]] = e
+            self.library.removed.discard(e["path"])
+        self.removed_last = None
+        self.library.undo = []
+        self.library.save()
+        self.undo_action.setEnabled(False)
+        self.refresh_library()
+        self.fill_game_combo_keep()
+        self.set_status(f"Restored {len(back)} game{'s' * (len(back) > 1)}", "ok")
+
+    def save_cover(self, entry, data):
+        try:
+            lib.atomic_write(lib.cover_path(entry["path"]), data)
+        except OSError as error:
+            self.set_status(f"Could not save the cover: {error}", "bad")
+            return
+        entry["cover_user_set"] = True
+        self.library.save()
+
+    def remove_cover(self, entry):
+        lib.cover_path(entry["path"]).unlink(missing_ok=True)
+        entry["cover_user_set"] = True          # the background fetch must not put one back
+        self.library.save()
+        self.update_library_entry(entry, ("cover",))
+
+    def find_cover(self, entry):
+        dialog = CoverPicker(self, entry)
+        accepted = dialog.exec() == QDialog.Accepted
+        data, name = dialog.result_bytes, dialog.new_name()
+        dialog.deleteLater()
+        if not accepted:
+            return
+        if data:
+            self.save_cover(entry, data)
+        if name:
+            self.set_name(entry, name)
+        else:
+            self.refresh_library()
+
+    COVER_WORKERS = 3
+
+    def auto_covers(self, entries=None, force=False):
+        """Background fetch of missing covers (exact matches only) and site tags.
+
+        Games tried in the last 3 days (covers) / 7 days (empty site tags) are
+        skipped unless force=True. Requests made while a fetch runs are added
+        to it; every game's result is saved as soon as it arrives, so closing
+        the launcher mid-fetch loses nothing already found.
+        """
+        if self.cover_job and self.cover_cancel.is_set():
+            if force:
+                self.set_status("The last fetch is still stopping, try again in a moment", "warn")
+            return
+        now = time.time()
+        queued = set(self.cover_pending)
+        jobs = []
+        for e in (entries or list(self.library.games.values())):
+            if e is None or e["path"] in queued:
+                continue
+            want_cover = (not self.library.cover(e["path"])
+                          and (force or now - (e.get("cover_tried") or 0) > 3 * 86400))
+            want_tags = ("site_tags" not in e
+                         or (not e["site_tags"] and (force or now - (e.get("site_tags_fetched") or 0) > 7 * 86400)))
+            stale = (e.get("site_name") and (e.get("title_v") or 1) < TITLE_VERSION
+                     and e.get("site_name_source") not in STORE_SOURCES)
+            want_name = not e.get("custom_name") and (stale or not e.get("site_name") and (
+                force or now - (e.get("site_name_tried") or 0) > 3 * 86400))
+            if want_cover or want_tags or want_name:
+                jobs.append((e, want_cover, want_tags, want_name))
+        if not jobs:
+            if not force:
+                return
+            if self.cover_job:
+                self.set_status(f"Already fetching covers / site tags: "
+                                f"{self.cover_stats['done']}/{self.cover_stats['total']} done…", "info")
+            else:
+                self.set_status("Nothing left to fetch: every game has a cover and site tags "
+                                "(missing covers: right-click → Find cover & name…)", "info")
+            return
+        if self.cover_job:
+            with self.cover_lock:
+                joining = getattr(self, "cover_accepting", False)
+                if joining:
+                    for e, want_cover, want_tags, want_name in jobs:
+                        self.cover_pending[e["path"]] = (e, want_cover, want_tags, want_name)
+                        self.cover_queue.append((e["path"], lib.search_query(e), want_cover, want_tags,
+                                                 want_name, e["name"]))
+            if not joining:
+                # the workers have just finished: start these when the old fetch is wrapped up
+                self.cover_later = getattr(self, "cover_later", []) + [j[0] for j in jobs]
+                return
+        else:
+            for e, want_cover, want_tags, want_name in jobs:
+                self.cover_pending[e["path"]] = (e, want_cover, want_tags, want_name)
+                self.cover_queue.append((e["path"], lib.search_query(e), want_cover, want_tags,
+                                         want_name, e["name"]))
+        if self.cover_job:
+            self.cover_stats["total"] += len(jobs)
+            self.cover_stats["wanted_covers"] += sum(j[1] for j in jobs)
+            self.cover_stats["wanted_tags"] += sum(j[2] for j in jobs)
+            self.set_status(f"Added {len(jobs)} games to the running fetch "
+                            f"({self.cover_stats['done']}/{self.cover_stats['total']} done)", "info")
+            return
+
+        self.cover_job = True
+        self.cover_accepting = True
+        self.cover_cancel.clear()
+        self.cover_stats = {"total": len(jobs), "done": 0, "covers": 0, "tagged": 0,
+                            "wanted_covers": sum(j[1] for j in jobs),
+                            "wanted_tags": sum(j[2] for j in jobs)}
+        self.set_status(f"Fetching covers / site tags for {len(jobs)} games in the background…", "info")
+
+        def fetch_one(path, queries, want_cover, want_tags, want_name):
+            got_cover, tags, title = False, None, None
+            found = []
+            if want_cover or want_name:
+                try:
+                    found = covers.confident(path, queries)
+                except Exception as error:
+                    note_error(error)
+                    found = []
+            if want_name and found:
+                try:
+                    title = covers.best_title(found, queries)
+                except Exception as error:
+                    note_error(error)
+                    title = None
+            if want_cover:
+                for candidate in found:
+                    if self.cover_cancel.is_set():
+                        break
+                    try:
+                        data = covers.download(candidate["url"])
+                    except Exception as error:
+                        note_error(error)
+                        continue
+                    if not data:
+                        continue
+                    got_cover = data             # written on the GUI thread (cover_one_done)
+                    break
+            if want_tags and not self.cover_cancel.is_set():
+                try:
+                    tags = covers.site_tags(path, queries)
+                except Exception as error:
+                    note_error(error)
+                    tags = {}
+            return got_cover, tags, title
+
+        state = {"alive": self.COVER_WORKERS}
+
+        def worker():
+            while True:
+                with self.cover_lock:
+                    job = self.cover_queue.pop(0) if self.cover_queue and not self.cover_cancel.is_set() else None
+                    if job is None:
+                        # Decided under the lock: auto_covers (GUI thread) queues under it too, so a job
+                        # can't be added after the last worker looked and before the fetch is marked done.
+                        state["alive"] -= 1
+                        last = state["alive"] == 0
+                        if last:
+                            self.cover_accepting = False
+                        break
+                path, queries, want_cover, want_tags, want_name, name = job
+                bridge().post(lambda n=name: self.cover_progress(n))
+                try:
+                    result = fetch_one(path, queries, want_cover, want_tags, want_name)
+                except Exception as error:
+                    note_error(error)
+                    result = (False, None, None)
+                if not self.cover_cancel.is_set():
+                    bridge().post(lambda p=path, r=result: self.cover_one_done(p, r))
+            if last:
+                bridge().post(self.cover_all_done)
+
+        for _ in range(self.COVER_WORKERS):
+            threading.Thread(target=worker, daemon=True).start()
+
+    def cover_progress(self, name):
+        if self.cover_job:
+            st = self.cover_stats
+            self.set_status(f"Fetching covers / site tags ({st['done']}/{st['total']} done) · {name}…", "info")
+
+    def cover_one_done(self, path, result):
+        """GUI thread: store one game's fetch result and save right away."""
+        job = self.cover_pending.pop(path, None)
+        if job is None:
+            return
+        entry, want_cover, want_tags, want_name = job
+        got_cover, tags, title = result
+        if got_cover:
+            # The user may have picked or removed a cover meanwhile: never overwrite their choice.
+            if self.library.cover(entry["path"]) or entry.get("cover_user_set"):
+                got_cover = False
+            else:
+                try:
+                    lib.atomic_write(lib.cover_path(entry["path"]), got_cover)
+                    got_cover = True
+                except OSError as error:
+                    note_error(error, "cover save")
+                    got_cover = False
+        now = time.time()
+        st = self.cover_stats
+        st["done"] += 1
+        if want_cover:
+            entry["cover_tried"] = now
+            st["covers"] += got_cover
+        if tags is not None:
+            entry["site_tags"] = tags
+            entry["site_tags_fetched"] = now
+            entry["site_tags_nsfw"] = covers.NSFW
+            st["tagged"] += bool(tags)
+        renamed = False
+        if want_name:
+            entry["site_name_tried"] = now
+            entry["title_v"] = TITLE_VERSION
+            if title:
+                entry["site_name"] = title["title"]
+                entry["site_name_source"] = title["source"]
+                entry["name_latin"] = title.get("latin") or []
+                if title.get("ai"):
+                    entry["site_name_romaji"] = True      # the AI can improve it
+                    entry.pop("ai_name_tried", None)
+                else:
+                    entry.pop("site_name_romaji", None)
+                if title.get("original"):
+                    entry["name_original"] = title["original"]
+                if not entry.get("custom_name"):
+                    name = lib.entry_name(entry)
+                    if name != entry["name"]:
+                        entry["name"] = name
+                        st["renamed"] = st.get("renamed", 0) + 1
+                        renamed = True
+        self.library.save()
+        if renamed:
+            self.fill_game_combo_keep()
+        if tags or renamed:
+            self.refresh_library()            # tags/names can change grouping, filters and sorting
+        elif got_cover:
+            self.update_library_entry(entry, ("cover",))
+            if self.game and entry["path"] == str(self.game):
+                self.update_game_cover()
+
+    def cover_all_done(self):
+        self.cover_job = False
+        self.cover_accepting = False
+        cancelled = self.cover_cancel.is_set()
+        with self.cover_lock:
+            self.cover_queue.clear()
+        self.cover_pending.clear()
+        st = self.cover_stats
+        parts = []
+        if st["wanted_covers"]:
+            parts.append(f"covers {st['covers']}/{st['wanted_covers']}")
+        if st["wanted_tags"]:
+            parts.append(f"site tags for {st['tagged']}/{st['wanted_tags']}")
+        if st.get("renamed"):
+            parts.append(f"{st['renamed']} renamed to their site title")
+        head = (f"Fetch stopped after {st['done']}/{st['total']} games" if cancelled
+                else "Background fetch done")
+        complete = not cancelled and st["covers"] >= st["wanted_covers"]
+        self.set_status(head + (": " + ", ".join(parts) if parts else "")
+                        + (". Missing covers: right-click → Find cover & name…"
+                           if st["covers"] < st["wanted_covers"] else ""), "ok" if complete else "warn")
+        self.refresh_library()
+        later = [self.library.get(path) for path in getattr(self, "cover_later", [])]
+        self.cover_later = []
+        if self.cover_restart:                 # adult sites switched on during the fetch
+            self.cover_restart = False
+            QTimer.singleShot(0, lambda: self.auto_covers(force=True))
+        elif any(later):
+            QTimer.singleShot(0, lambda: self.auto_covers([e for e in later if e], force=True))
+        elif not cancelled:
+            QTimer.singleShot(3000, self.ai_names)
+
+    def stop_covers(self):
+        if not self.cover_job:
+            self.set_status("No cover / site-tag fetch is running", "info")
+            return
+        self.cover_cancel.set()
+        self.set_status("Stopping the fetch after the games in progress…", "warn")
+
+    def run_busy(self, text, work, done):
+        """Run work() in a worker thread with a status message; done(result) on the GUI thread."""
+        if getattr(self, "busy_job", False):
+            self.set_status("Still busy with the last scan, try again in a moment", "warn")
+            return
+        self.busy_job = True
+        self.set_status(text, "info")
+
+        def finished(result):
+            self.busy_job = False
+            if isinstance(result, Exception):
+                self.set_status(f"Failed: {result}", "bad")
+                return
+            done(result)
+
+        def wrapped():
+            try:
+                return work()
+            except Exception as error:
+                note_error(error, "run_busy")
+                return error
+
+        bridge().run(wrapped, finished)
+
+    def redetect_engines(self):
+        paths = [e["path"] for e in self.library.games.values()]
+
+        def work():
+            return {p: engines.label(self.detect_engine(p)) for p in paths if Path(p).is_file()}
+
+        def done(found):
+            for path, engine in found.items():
+                entry = self.library.games.get(path)
+                if entry is not None:
+                    entry["engine"] = engine
+            self.library.save()
+            self.refresh_library()
+            self.set_status(f"Engines detected again for {len(found)} games", "ok")
+
+        self.run_busy("Detecting engines…", work, done)
+
+    def prune_library(self):
+        gone = [e for p, e in self.library.games.items() if not Path(p).is_file()]
+        if not gone:
+            self.set_status("Every game's exe is still there", "info")
+            return
+        self.remove_entries(gone)
+
+    def add_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "Folder to scan for games", str(P.games_root))
+        if path:
+            self.scan_and_add(Path(path))
+
+    @staticmethod
+    def same_game(exe, entry_path):
+        """A missing library entry that is probably this exe after a move: same exe name and folder name."""
+        a, b = Path(exe), Path(entry_path)
+        return a.name.lower() == b.name.lower() and a.parent.name.lower() == b.parent.name.lower()
+
+    def relink_entry(self, entry, new_path):
+        """Point a library entry (and its settings, cover and own prefix) at the exe's new place."""
+        old = entry["path"]
+        new = str(Path(new_path))
+        if new in self.library.games:
+            QMessageBox.warning(self, "Already in the library", f"{new}\n\nis already a library game.")
+            return False
+        prof = self.profiles["games"].pop(old, None)
+        if isinstance(prof, dict):
+            # keep using the old per-game prefix (saves live there), even though the path changed
+            if not prof.get("auto_prefix") and dedicated_prefix(old).exists():
+                prof["auto_prefix"] = str(dedicated_prefix(old))
+            self.profiles["games"][new] = prof
+        elif dedicated_prefix(old).exists():
+            self.profiles["games"][new] = {**self.new_game_settings(), "prefix": "auto",
+                                           "auto_prefix": str(dedicated_prefix(old))}
+        log_old, log_new = log_file(old), log_file(new)
+        if log_old.is_file() and not log_new.exists():
+            try:
+                log_old.replace(log_new)
+            except OSError:
+                pass
+        self.library.relink(old, new)
+        entry.pop("folder_date", None)
+        write_json(PROFILES_FILE, self.profiles)
+        self.library.save()
+        if self.game and str(self.game) == old:
+            self.game = Path(new)
+        return True
+
+    def locate_exe(self, entry):
+        old = Path(entry["path"])
+        start = next((str(p) for p in (old.parent, old.parent.parent, P.games_root) if p.is_dir()), str(HOME))
+        path, _ = QFileDialog.getOpenFileName(self, f"Where is {old.name} now?", start,
+                                              "Windows executables (*.exe);;All files (*)")
+        if path and self.relink_entry(entry, path):
+            self.refresh_library()
+            self.fill_game_combo_keep()
+            self.on_game_changed()
+            self.set_status(f"{entry['name']} now points to {short_path(path)} (rating, notes, settings, "
+                            "cover and prefix kept)", "ok")
+
+    def scan_and_add(self, folders):
+        """Scan one folder or a list of folders; one window lists what was found in all of them."""
+        folders = [Path(folders)] if isinstance(folders, (str, Path)) else [Path(f) for f in folders]
+
+        def work():
+            results = []
+            for folder in folders:
+                results += lib.scan_folder(folder)
+            return results
+
+        label = short_path(folders[0]) + (f" and {len(folders) - 1} more" if len(folders) > 1 else "")
+        self.run_busy(f"Scanning {label} for games…", work,
+                      lambda results: self.scan_results(folders[0], results))
+
+    def scan_results(self, folder, results):
+        if not results:
+            QMessageBox.information(self, "No games found", f"No game .exe found in\n{folder}")
+            self.set_status("No games found", "info")
+            return
+        dialog = ScanDialog(self, folder, results, self.library)
+        if dialog.exec() != QDialog.Accepted:
+            self.set_status("Scan cancelled", "info")
+            return
+        chosen = dialog.selected()
+        # Games that were moved: offer to move their library entries instead of adding new ones.
+        missing = [e for p, e in self.library.games.items() if not Path(p).is_file()]
+        moves = []
+        for exe in chosen:
+            match = [e for e in missing if self.same_game(exe, e["path"])]
+            if len(match) == 1 and match[0] not in [m for m, _ in moves]:
+                moves.append((match[0], exe))
+        if moves:
+            names = "\n".join(f"• {e['name']}  →  {short_path(exe)}" for e, exe in moves[:10])
+            if QMessageBox.question(self, "Moved games?",
+                                    f"These look like games already in the library whose folder moved:\n\n"
+                                    f"{names}\n\nMove their library entries (keeps rating, notes, play time, "
+                                    "settings, cover and prefix)?") == QMessageBox.Yes:
+                for e, exe in moves:
+                    self.relink_entry(e, exe)
+                chosen = [exe for exe in chosen if str(exe) not in {str(x) for _, x in moves}]
+        for exe in chosen:
+            self.library.removed.discard(str(exe))
+
+        def work():
+            return {str(exe): engines.label(self.detect_engine(exe)) for exe in chosen}
+
+        def done(found):
+            for exe in chosen:
+                self.library.add(exe, found.get(str(exe)), save=False)
+            self.library.save()
+            self.tabs.setCurrentWidget(self.library_page)
+            self.refresh_library()
+            self.fill_game_combo_keep()
+            self.set_status(f"Added {len(chosen)} games" + (f", moved {len(moves)}" if moves else ""), "ok")
+            self.auto_covers([self.library.get(exe) for exe in chosen], force=True)
+
+        if chosen:
+            self.run_busy("Detecting engines of the new games…", work, done)
+        else:
+            self.refresh_library()
+            self.fill_game_combo_keep()

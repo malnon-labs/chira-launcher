@@ -1,0 +1,468 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from _env import fake_dll  # noqa: F401  (sets HOME first)
+import chira_launchcore as core
+
+
+def proton_tree(root, name="GE-Proton11-11-x86_64", version="GE-Proton11-11"):
+    d = Path(root) / name
+    (d / "files" / "bin").mkdir(parents=True)
+    (d / "proton").write_text("#!/bin/sh\n")
+    (d / "proton").chmod(0o755)
+    (d / "version").write_text(f"1792432585 {version}\n")
+    return d
+
+
+BASE = {"runtime": "GE", "launch_options": "", "gamescope": False, "nvapi_off": False, "jp_locale": False,
+        "proton_log": False, "vr_mode": "off", "vr_wow64": True}
+
+
+class LaunchOptions(unittest.TestCase):
+
+    def test_parse(self):
+        env, override, wrapper, args = core.parse_launch_options(
+            'WINEDLLOVERRIDES="a=n,b" FOO=~/x gamemoderun %command% -windowed')
+        self.assertEqual(env["WINEDLLOVERRIDES"], "a=n,b")
+        self.assertEqual(env["FOO"], os.path.expanduser("~/x"))
+        self.assertEqual(wrapper, ["gamemoderun"])
+        self.assertEqual(args, ["-windowed"])
+        self.assertIsNone(override)
+
+    def test_proton_override(self):
+        _, override, wrapper, _ = core.parse_launch_options("/opt/p/proton run %command%")
+        self.assertEqual(override, Path("/opt/p/proton"))
+        self.assertEqual(wrapper, [])
+
+    def test_bad_quotes(self):
+        with self.assertRaises(ValueError):
+            core.parse_launch_options('FOO="x %command%')
+
+    def test_template_quoting(self):
+        values = {"game": "/g/My Game/Bob's.exe", "dir": "/g/My Game"}
+        self.assertEqual(core.expand_template('"{game}" --x={dir}', values),
+                         ["/g/My Game/Bob's.exe", "--x=/g/My Game"])
+        self.assertEqual(core.expand_template("'{game}'", values), ["/g/My Game/Bob's.exe"])
+        self.assertEqual(core.expand_template("{game}", values), ["/g/My Game/Bob's.exe"])
+
+    def test_windows_path(self):
+        self.assertEqual(core.windows_path("/home/u/a b/g.exe"), "Z:\\home\\u\\a b\\g.exe")
+
+
+class Versions(unittest.TestCase):
+
+    def test_keys(self):
+        self.assertEqual(core.version_key("GE-Proton11-11"), (11, "ge", 11))
+        self.assertEqual(core.version_key("UMU-Proton-10.0-4"), (10, "umu", 0))
+        self.assertEqual(core.version_key("experimental-11.0-20261027b-x86_64"), (11, "valve", 0))
+        self.assertEqual(core.version_key("proton-11.0-2e-x86_64"), (11, "valve", 0))
+        self.assertIsNone(core.version_key("hotfix-20261007-x86_64"))
+
+    def test_older(self):
+        self.assertTrue(core.is_older("UMU-Proton-10.0-4", "GE-Proton11-11"))
+        self.assertTrue(core.is_older("GE-Proton11-7", "GE-Proton11-11"))
+        self.assertFalse(core.is_older("GE-Proton11-11", "GE-Proton11-7"))
+        self.assertFalse(core.is_older("experimental-11.0-x", "GE-Proton11-11"))   # same Wine major
+        self.assertFalse(core.is_older(None, "GE-Proton11-11"))
+
+    def test_locale(self):
+        self.assertTrue(core.locale_installed("ja_JP.UTF-8", "C\nja_JP.utf8\nen_US.utf8\n"))
+        self.assertFalse(core.locale_installed("ja_JP.UTF-8", "C\nja_JP.eucjp\n"))
+
+    def test_bundled_library_path_not_passed_on(self):
+        env = {"LD_LIBRARY_PATH": "/tmp/.mount_x/usr/lib/chira/_internal", "HOME": "/h"}
+        core.restore_library_path(env, frozen=True)
+        self.assertEqual(env, {"HOME": "/h"})
+        env = {"LD_LIBRARY_PATH": "/tmp/.mount_x/_internal", "LD_LIBRARY_PATH_ORIG": "/opt/lib"}
+        core.restore_library_path(env, frozen=True)
+        self.assertEqual(env, {"LD_LIBRARY_PATH": "/opt/lib"})
+        env = {"LD_LIBRARY_PATH": "/opt/lib"}
+        core.restore_library_path(env, frozen=False)          # run from source: the user's value stays
+        self.assertEqual(env, {"LD_LIBRARY_PATH": "/opt/lib"})
+
+    def test_jp_locale_hint(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix="os-release", delete=False) as f:
+            f.write('NAME="Linux Mint"\nID=linuxmint\nID_LIKE="ubuntu debian"\n')
+        ids = core.os_release_ids(f.name)
+        Path(f.name).unlink()
+        self.assertEqual(ids, {"linuxmint", "ubuntu", "debian"})
+        self.assertIn("locale-gen", core.jp_locale_hint(ids))
+        self.assertIn("dnf", core.jp_locale_hint({"fedora"}))
+        self.assertEqual(core.install_hint(ids, "winetricks"), "sudo apt install winetricks")
+        self.assertEqual(core.install_hint({"fedora"}, "winetricks"), "sudo dnf install winetricks")
+        self.assertEqual(core.os_release_ids("/nonexistent/os-release"), set())
+
+    def test_latest_ge(self):
+        names = ["GE-Proton11-9-x86_64", "GE-Proton11-11-x86_64", "GE-Proton11-12-x86_64.bak",
+                 "GE-Proton11-13-rc1", "UMU-Proton-10.0-4", "GE-Proton9-27"]
+        self.assertEqual(core.latest_ge(names), "GE-Proton11-11-x86_64")
+        self.assertIsNone(core.latest_ge(["UMU-Proton-10.0-4"]))
+
+    def test_wineserver_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = proton_tree(tmp)
+            ws = str(d.resolve() / "files" / "bin" / "wineserver")
+            self.assertEqual(core.wineserver_owner(ws, {"GE": d}), "GE")
+            self.assertEqual(core.wineserver_owner("/usr/bin/wineserver64", {"GE": d}), "wine")
+            self.assertEqual(core.wineserver_owner("/x/Other/files/bin/wineserver", {"GE": d}), "unknown Proton")
+
+
+class Prefixes(unittest.TestCase):
+
+    def kw(self):
+        return dict(shared=Path("/s/shared"), dedicated=lambda exe: Path("/s/game-prefixes") / Path(exe).stem)
+
+    def test_modes(self):
+        self.assertEqual(core.effective_prefix("shared", "/g/a.exe", "", "GE", **self.kw()),
+                         (Path("/s/shared"), False))
+        self.assertEqual(core.effective_prefix("auto", "/g/a.exe", "", "GE", **self.kw()),
+                         (Path("/s/game-prefixes/a"), False))
+        self.assertEqual(core.effective_prefix("auto", "/moved/a.exe", "", "GE", auto_prefix="/s/old", **self.kw()),
+                         (Path("/s/old"), False))
+
+    def test_overrides(self):
+        self.assertEqual(core.effective_prefix("shared", "/g/a.exe", "STEAM_COMPAT_DATA_PATH=/p %command%",
+                                               "GE", **self.kw()), (Path("/p"), True))
+        # STEAM_COMPAT_DATA_PATH means nothing to System Wine; WINEPREFIX does
+        self.assertEqual(core.effective_prefix("shared", "/g/a.exe", "STEAM_COMPAT_DATA_PATH=/p %command%",
+                                               "wine", **self.kw()), (Path("/s/shared"), False))
+        self.assertEqual(core.effective_prefix("shared", "/g/a.exe", "WINEPREFIX=/w/pfx %command%",
+                                               "wine", **self.kw()), (Path("/w"), True))
+        self.assertEqual(core.effective_prefix("shared", "/g/a.exe", "WINEPREFIX=/w2 %command%",
+                                               "wine", **self.kw()), (Path("/w2"), True))
+
+    def test_wine_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.assertEqual(core.wine_dir(tmp / "new"), tmp / "new" / "pfx")
+            plain = tmp / "plain"
+            (plain / "drive_c").mkdir(parents=True)
+            self.assertEqual(core.wine_dir(plain), plain)
+
+    def test_check_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            pfx = tmp / "p" / "pfx"
+            pfx.mkdir(parents=True)
+            (pfx / "system.reg").write_text("")
+            msg, suggestion = core.check_prefix_folder(pfx)
+            self.assertEqual(suggestion, tmp / "p")
+            msg, suggestion = core.check_prefix_folder(tmp / "p" / "pfx" / ".." / "pfx")
+            self.assertIsNotNone(msg)
+            lutris = tmp / "lutris"
+            (lutris / "drive_c").mkdir(parents=True)
+            self.assertIsNone(core.check_prefix_folder(lutris)[1])
+            self.assertIsNotNone(core.check_prefix_folder(tmp / "missing-drive" / "x"))
+            self.assertIsNone(core.check_prefix_folder(tmp / "fresh"))
+
+
+class BuildLaunch(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        self.proton = proton_tree(t)
+        self.protons = {"GE": self.proton}
+        self.game = t / "Game" / "Game.exe"
+        self.game.parent.mkdir()
+        self.game.write_bytes(b"MZ")
+        self.prefix = t / "prefix"
+        self.session = {"PATH": "/usr/bin", "XR_RUNTIME_JSON": "/usr/share/openxr/1/openxr_wivrn.json",
+                        "QT_QPA_PLATFORM": "xcb", "PROTON_DISABLE_NVAPI": "1", "WINEPREFIX": "/stale"}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def build(self, backend="GE", which=lambda n: f"/usr/bin/{n}", **s):
+        settings = {**BASE, **s}
+        tool = settings.pop("is_tool", False)
+        args = settings.pop("tool_args", ())
+        return core.build_launch(self.game, settings, backend, self.protons, self.prefix, self.session,
+                                 is_tool=tool, tool_args=args, steam_dir="/steam", openvr_runtime="/xrizer",
+                                 openxr_json="/wivrn.json", proton_log_dir="/logs/g", screen_size=(2560, 1440),
+                                 which=which)
+
+    def test_proton_basics(self):
+        plan = self.build()
+        self.assertIsNone(plan["error"])
+        self.assertEqual(plan["command"], [str(self.proton / "proton"), "run", str(self.game)])
+        env = plan["env"]
+        self.assertEqual(env["STEAM_COMPAT_DATA_PATH"], str(self.prefix))
+        self.assertNotIn("WINEPREFIX", env)
+        self.assertNotIn("PROTON_DISABLE_NVAPI", env)        # session value cleaned
+        self.assertEqual(plan["cwd"], str(self.game.parent))
+
+    def test_qt_platform_not_leaked(self):
+        env = self.build()["env"]
+        if core.ORIGINAL_QT_QPA is None:
+            self.assertNotIn("QT_QPA_PLATFORM", env)
+        else:
+            self.assertEqual(env["QT_QPA_PLATFORM"], core.ORIGINAL_QT_QPA)
+
+    def test_vr_off_blocks_session(self):
+        env = self.build(vr_mode="off")["env"]
+        self.assertTrue(env["XR_RUNTIME_JSON"].startswith("/nonexistent"))
+        self.assertTrue(env["VR_OVERRIDE"].startswith("/nonexistent"))
+        self.assertNotIn("PROTON_USE_WOW64", env)
+
+    def test_vr_session_inherits(self):
+        env = self.build(vr_mode="session")["env"]
+        self.assertEqual(env["XR_RUNTIME_JSON"], "/usr/share/openxr/1/openxr_wivrn.json")
+        self.assertNotIn("VR_OVERRIDE", env)
+
+    def test_vr_modes(self):
+        env = self.build(vr_mode="xrizer")["env"]
+        self.assertEqual(env["VR_OVERRIDE"], "/xrizer")
+        self.assertEqual(env["PROTON_USE_WOW64"], "1")
+        env = self.build(vr_mode="openxr_oculus", vr_wow64=False)["env"]
+        self.assertEqual(env["XR_RUNTIME_JSON"], "/wivrn.json")
+        self.assertEqual(env["XR_SPOOF_RUNTIME_NAME"], "Oculus")
+        self.assertNotIn("PROTON_USE_WOW64", env)
+
+    def test_launch_options_win(self):
+        env = self.build(jp_locale=True, launch_options="LANG=en_US.UTF-8 %command%")["env"]
+        self.assertEqual(env["LANG"], "en_US.UTF-8")
+        self.assertEqual(env["LC_ALL"], "ja_JP.UTF-8")
+
+    def test_proton_log_from_options(self):
+        env = self.build(launch_options="PROTON_LOG=1 %command%")["env"]
+        self.assertEqual(env["PROTON_LOG_DIR"], "/logs/g")
+        self.assertEqual(env["SteamGameId"], "0")
+        env = self.build(proton_log=True)["env"]
+        self.assertEqual(env["PROTON_LOG"], "1")
+        self.assertNotIn("PROTON_LOG_DIR", self.build()["env"])
+
+    def test_doorstop_override_merged_with_options(self):
+        (self.game.parent / "winhttp.dll").write_bytes(b"")
+        (self.game.parent / "doorstop_config.ini").write_text("")
+        env = self.build(launch_options='WINEDLLOVERRIDES="iyuv_32=d" %command%')["env"]
+        self.assertEqual(env["WINEDLLOVERRIDES"], "iyuv_32=d;winhttp=n,b")
+        env = self.build(launch_options='WINEDLLOVERRIDES="winhttp=b" %command%')["env"]
+        self.assertEqual(env["WINEDLLOVERRIDES"], "winhttp=b")         # the user's own choice stays
+        env = self.build()["env"]
+        self.assertEqual(env["WINEDLLOVERRIDES"], "winhttp=n,b")
+
+    def test_melonloader_version_dll(self):
+        (self.game.parent / "version.dll").write_bytes(b"")
+        (self.game.parent / "MelonLoader").mkdir()
+        self.assertEqual(self.build()["env"]["WINEDLLOVERRIDES"], "version=n,b")
+
+    def test_gamescope(self):
+        plan = self.build(gamescope=True)
+        self.assertEqual(plan["command"][:7], ["gamescope", "-f", "-W", "2560", "-H", "1440", "--"])
+        plan = core.build_launch(self.game, {**BASE, "gamescope": True}, "GE", self.protons, self.prefix, {},
+                                 steam_dir="/s", openvr_runtime="/x", openxr_json="/w", proton_log_dir="/l",
+                                 gamescope_args=["-W", "1280", "-H", "720"], which=lambda n: "/usr/bin/" + n)
+        self.assertEqual(plan["command"][:6], ["gamescope", "-W", "1280", "-H", "720", "--"])
+        plan = self.build(gamescope=True, launch_options="gamescope -w 800 -- %command%")
+        self.assertEqual(plan["command"].count("gamescope"), 1)       # not nested
+        self.assertTrue(plan["notes"])
+        self.assertIn("not in PATH", self.build(gamescope=True, which=lambda n: None)["error"])
+
+    def test_wrapper_order(self):
+        cmd = self.build(gamescope=True, launch_options="mangohud %command% -x")["command"]
+        self.assertEqual(cmd[0], "gamescope")
+        self.assertEqual(cmd[cmd.index("--") + 1], "mangohud")
+        self.assertEqual(cmd[-1], "-x")
+
+    def test_system_wine(self):
+        steamuser = self.prefix / "pfx" / "drive_c" / "users" / "steamuser"
+        steamuser.mkdir(parents=True)
+        plan = self.build(backend="wine", launch_options="STEAM_COMPAT_DATA_PATH=/x %command%")
+        env = plan["env"]
+        self.assertEqual(plan["command"], ["/usr/bin/wine", str(self.game)])
+        self.assertEqual(env["WINEPREFIX"], str(self.prefix / "pfx"))
+        self.assertNotIn("STEAM_COMPAT_DATA_PATH", env)
+        self.assertEqual(env["WINEUSERNAME"], "steamuser")     # same saves folder as under Proton
+        env = self.build(backend="wine", launch_options="WINEPREFIX=/w %command%")["env"]
+        self.assertEqual(env["WINEPREFIX"], "/w")
+        notes = self.build(backend="wine", vr_mode="xrizer")["notes"]
+        self.assertTrue(any("Proton" in n for n in notes))
+
+    def test_tool_keeps_runtime_drops_game_bits(self):
+        other = proton_tree(self.tmp.name, "Custom", "GE-Proton11-11")
+        (self.game.parent / "winhttp.dll").write_bytes(b"")
+        (self.game.parent / "doorstop_config.ini").write_text("")
+        plan = self.build(is_tool=True, tool_args=["--attach"], gamescope=True, jp_locale=True,
+                          vr_mode="xrizer", vr_wow64=True,
+                          launch_options=f"WINEFSYNC=0 FOO=1 {other}/proton run gamemoderun %command% -game")
+        cmd, env = plan["command"], plan["env"]
+        self.assertEqual(cmd, [str(other / "proton"), "run", str(self.game), "--attach"])
+        self.assertEqual(env["WINEFSYNC"], "0")
+        self.assertNotIn("FOO", env)
+        self.assertNotIn("LC_ALL", env)
+        self.assertEqual(env["PROTON_USE_WOW64"], "1")             # same WoW64 mode as the game's prefix
+        self.assertNotEqual(env.get("VR_OVERRIDE"), "/xrizer")
+        self.assertNotIn("WINEDLLOVERRIDES", env)
+
+    def test_missing_proton(self):
+        self.assertIn("Missing Proton", self.build(backend="nope")["error"])
+
+
+class Unity(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        self.mono = t / "pkg" / "mono-x64"
+        fake_dll(self.mono / "BepInEx" / "core" / "BepInEx.dll", "5.4.23.4")
+        fake_dll(self.mono / "BepInEx" / "core" / "BepInEx.Preloader.dll", "5.4.23.4")
+        (self.mono / "winhttp.dll").write_bytes(b"new-proxy")
+        (self.mono / "doorstop_config.ini").write_text("new")
+        self.il2cpp = t / "pkg" / "il2cpp-x64"
+        fake_dll(self.il2cpp / "BepInEx" / "core" / "BepInEx.Core.dll", "6.0.0.752")
+        fake_dll(self.il2cpp / "BepInEx" / "core" / "BepInEx.Unity.IL2CPP.dll", "6.0.0.752")
+        self.xu_mono = t / "pkg" / "xu"
+        plug = self.xu_mono / "BepInEx" / "plugins" / "XUnity.AutoTranslator"
+        fake_dll(plug / "XUnity.AutoTranslator.Plugin.BepInEx.dll", "5.6.3.1")
+        fake_dll(plug / "XUnity.AutoTranslator.Plugin.Core.dll", "5.6.3.1")
+        self.xu_il2cpp = t / "pkg" / "xu-il2cpp"
+        plug = self.xu_il2cpp / "BepInEx" / "plugins" / "XUnity.AutoTranslator"
+        fake_dll(plug / "XUnity.AutoTranslator.Plugin.BepInEx-IL2CPP.dll", "5.6.3.1")
+        fake_dll(plug / "XUnity.AutoTranslator.Plugin.Core.dll", "5.6.3.1")
+        self.game = t / "game"
+        self.game.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_pe_version(self):
+        self.assertEqual(core.pe_file_version(self.mono / "BepInEx" / "core" / "BepInEx.dll"), "5.4.23.4")
+
+    def test_kinds(self):
+        self.assertEqual(core.package_kind(self.mono), "bepinex5")
+        self.assertEqual(core.package_kind(self.il2cpp), "bepinex6-il2cpp")
+        self.assertEqual(core.package_kind(self.xu_il2cpp), "xunity-il2cpp")
+
+    def test_wrong_package_refused(self):
+        plan = core.plan_unity_install(self.game, "il2cpp", self.mono, self.xu_il2cpp)
+        self.assertIn("wrong or missing", plan["error"])
+        plan = core.plan_unity_install(self.game, "il2cpp", self.il2cpp, self.xu_mono)
+        self.assertIn("XUnity", plan["error"])
+
+    def test_other_loaders_refused(self):
+        (self.game / "MelonLoader").mkdir()
+        self.assertIn("MelonLoader", core.plan_unity_install(self.game, "mono", self.mono, self.xu_mono)["error"])
+        (self.game / "MelonLoader").rmdir()
+        fake_dll(self.game / "BepInEx" / "core" / "BepInEx.Core.dll", "6.0.0.700")
+        fake_dll(self.game / "BepInEx" / "core" / "BepInEx.Unity.IL2CPP.dll", "6.0.0.700")
+        self.assertIn("different BepInEx", core.plan_unity_install(self.game, "mono", self.mono,
+                                                                  self.xu_mono)["error"])
+
+    def test_newer_installed_kept(self):
+        fake_dll(self.game / "BepInEx" / "core" / "BepInEx.dll", "5.4.24.0")
+        fake_dll(self.game / "BepInEx" / "core" / "BepInEx.Preloader.dll", "5.4.24.0")
+        fake_dll(self.game / "BepInEx" / "plugins" / "XUnity.AutoTranslator" /
+                 "XUnity.AutoTranslator.Plugin.Core.dll", "5.7.0.0")
+        plan = core.plan_unity_install(self.game, "mono", self.mono, self.xu_mono)
+        self.assertEqual(plan["copy"], [])
+        self.assertEqual(len(plan["skipped"]), 2)
+
+    def test_install_and_restore_round_trip(self):
+        (self.game / "winhttp.dll").write_bytes(b"users-own-proxy")
+        (self.game / "doorstop_config.ini").write_text("user edited")
+        cfg = self.game / "BepInEx" / "config" / "BepInEx.cfg"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text("user config")
+        before = {p.relative_to(self.game): p.read_bytes() for p in self.game.rglob("*") if p.is_file()}
+        plan = core.plan_unity_install(self.game, "mono", self.mono, self.xu_mono)
+        backup = core.install_packages(self.game, plan["copy"], now=1_700_000_000)
+        self.assertEqual((self.game / "winhttp.dll").read_bytes(), b"new-proxy")
+        self.assertEqual(cfg.read_text(), "user config")
+        backup2 = core.install_packages(self.game, plan["copy"], now=1_700_000_000)   # a second install
+        self.assertNotEqual(backup, backup2)
+        # undo the second, then the first: back to the original files
+        core.restore_install(self.game, backup2)
+        core.restore_install(self.game, backup)
+        (self.game / "BepInEx" / "LogOutput.log").write_text("made by the game later")
+        after = {p.relative_to(self.game): p.read_bytes() for p in self.game.rglob("*")
+                 if p.is_file() and core.BACKUP_DIR_NAME not in p.parts}
+        after.pop(Path("BepInEx/LogOutput.log"))
+        self.assertEqual(after, before)
+        self.assertFalse((self.game / "BepInEx" / "core").exists())      # created folders removed
+        self.assertEqual(core.list_backups(self.game), [])
+
+
+class Downloads(unittest.TestCase):
+
+    class Response(io.BytesIO):
+        def __init__(self, data, length=None):
+            super().__init__(data)
+            self.headers = {"Content-Length": str(length if length is not None else len(data))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def test_checked(self):
+        import hashlib
+        data = b"x" * 5000
+        sha = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "a.zip"
+            core.download_checked("https://e/a", f, sha, 5000, opener=lambda *a, **k: self.Response(data))
+            self.assertEqual(f.read_bytes(), data)
+            # cached and valid: not downloaded again
+            core.download_checked("https://e/a", f, sha, 5000, opener=lambda *a, **k: 1 / 0)
+            # truncated body
+            f.unlink()
+            with self.assertRaises(RuntimeError):
+                core.download_checked("https://e/a", f, None, None,
+                                      opener=lambda *a, **k: self.Response(data[:100], length=5000))
+            self.assertFalse(f.exists())
+            # wrong content
+            with self.assertRaises(RuntimeError):
+                core.download_checked("https://e/a", f, sha, None,
+                                      opener=lambda *a, **k: self.Response(b"y" * 5000))
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], [])   # no .part left behind
+            # damaged cache is replaced
+            f.write_bytes(b"bad")
+            core.download_checked("https://e/a", f, sha, 5000, opener=lambda *a, **k: self.Response(data))
+            self.assertEqual(f.read_bytes(), data)
+
+    def test_extract_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            z = tmp / "r.zip"
+            with zipfile.ZipFile(z, "w") as w:
+                w.writestr("RTP/Setup.exe", "exe")
+            target = tmp / "out"
+            target.mkdir()
+            (target / "Setup.exe").write_text("partial")              # earlier extraction was cut off
+            core.extract_once(z, target)
+            self.assertEqual((target / "RTP" / "Setup.exe").read_text(), "exe")
+            self.assertFalse((target / "Setup.exe").exists())
+            core.extract_once(z, target)                                 # complete: kept as it is
+            self.assertTrue((target / ".complete").is_file())
+
+
+
+class ToolButtons(unittest.TestCase):
+
+    def test_old_translator_button_moves_into_the_list_once(self):
+        ui = {"translator": {"path": "/t/Luna.exe", "args": "-x", "name": ""}}
+        self.assertTrue(core.migrate_tools(ui))
+        self.assertEqual(ui, {"tools": [{"name": "Luna", "path": "/t/Luna.exe", "args": "-x", "prefix": "game"}]})
+        self.assertFalse(core.migrate_tools(ui))
+
+    def test_empty_translator_gives_no_tool(self):
+        ui = {"translator": {"path": "", "args": "", "name": "Translator"}}
+        self.assertTrue(core.migrate_tools(ui))
+        self.assertEqual(ui, {"tools": []})
+
+    def test_bad_entries_are_dropped_or_fixed(self):
+        ui = {"tools": [{"path": ""}, "junk", {"path": "/a/MTool.exe", "prefix": "weird", "name": " MTool "}]}
+        self.assertTrue(core.migrate_tools(ui))
+        self.assertEqual(ui["tools"], [{"name": "MTool", "path": "/a/MTool.exe", "args": "", "prefix": "game"}])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,34 @@
+# Privacy, 18+ sites and your data
+
+Chira has no account, no telemetry and no update check.
+
+It goes online only to:
+- fetch covers, names and tags from the sites named in [FEATURES.md](FEATURES.md) (only the game's name or ID is sent);
+- translate titles with Google Translate;
+- search for save games;
+- download what you ask for: Proton builds, RPG Maker RTPs, BepInEx / XUnity, opencode (checked against
+  pinned checksums or the release's own SHA-256/SHA-512);
+- run Ask AI and the AI name pass, **only if you turned Ask AI on**.
+
+**Ask AI** runs [opencode](https://opencode.ai) with its free models, and web search is the only thing it is
+allowed to do. It gets the game's name and engine and the diagnosis report: error lines from the logs, with
+folder paths shortened. Your launch settings, system info and prefix info are added only when you tick those
+boxes. The AI pass for names sends only the game titles. AI answers are advice and can be wrong.
+
+## 18+ games
+
+Many doujin games carry an 18+ rating, and Chira can find them on the sites that list them. This is **off by
+default**. The setup asks once, and Settings → Library has the switch.
+
+- **While it is off:** those sites are never contacted, and the other searches use safe search.
+- **While it is on:** Chira sends the game's name or ID to those sites to find a cover, a title and tags, and
+  the library can then show 18+ covers and tags. Nothing else about you or your computer is sent.
+
+## Your data
+
+- `~/.config/chira/`: settings, library, per-game profiles
+- `~/.local/share/chira/`: covers, prefixes (unless you chose other folders), themes
+- `~/.cache/chira/`: logs
+
+Everything can be changed in **Settings**, and the setup can be run again from there. To report a problem,
+attach the game's log from `~/.cache/chira/logs/`.

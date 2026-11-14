@@ -1,0 +1,444 @@
+"""Game library: storage, folder scanning and display names."""
+
+import functools
+import hashlib
+import json
+import math
+import os
+import re
+import threading
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+from chira_settings import P, HOME, CONFIG_DIR, DATA_DIR
+
+LIBRARY_FILE = CONFIG_DIR / "library.json"
+COVER_DIR = DATA_DIR / "covers"
+
+# Folders never searched for game exes.
+SKIP_DIRS = {
+    "drive_c", "dosdevices", "_commonredist", "commonredist", "redist", "installs",
+    "__macosx", "bepinex", "managed", "engine", "reipatcher", "www", "js", "locales",
+    "node_modules", "swiftshader", "plugin", "plugins", "savedata", "save", "save_mtool",
+    "audio", "img", "movies", "fonts", "lib", "renpy", "translators", "pfx",
+    "prefixes", "game-prefixes", "tools", "unitytools", "unity-tools",
+}
+# Exes that are never the game itself. Each word must stand on its own in the lower-case exe name
+# (start, or after a non-letter; not followed by a letter), so "Setup.exe" and "unins000.exe" are skipped
+# but a game called "Setupper.exe" is not.
+SKIP_EXE = (
+    "unitycrashhandler", "notification_helper", "nwjc", "crashpad", "unins", "setup",
+    "vc_redist", "vcredist", "dxsetup", "dxwebsetup", "mtool_", "reipatcher",
+    "ue4prereq", "crashreportclient", "easyanticheat", "chromedriver", "payload",
+    "エンジン設定", "python", "pythonw", "zsync", "7z", "7za", "7zg", "winecfg",
+)
+_SKIP_EXE_RE = re.compile("|".join(
+    r"(?:^|(?<=[^a-z]))" + re.escape(w) + (r"(?![a-z])" if w[-1].isascii() and w[-1].isalpha() else "")
+    for w in SKIP_EXE))
+
+
+def skip_exe(filename):
+    return _SKIP_EXE_RE.search(Path(filename).stem.lower()) is not None
+GENERIC_NAMES = {"game", "gamepro", "player", "nw", "bin", "bin_pro", "bin pro", "data", "win64",
+                 "windows", "pc", "en", "eng", "english", "x64", "x86", "64bit", "32bit",
+                 "release", "build", "app"}
+# Exe names that say nothing about the game (engines' default names).
+GENERIC_EXES = {"rpg rt", "rpgvxace", "rpgvx", "rpg_rt", "start", "launcher", "play", "run", "main", "nw"}
+MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+# ----------------------------------------------------------
+# Names
+# ----------------------------------------------------------
+
+def clean_name(text):
+    s = text
+    s = re.sub(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)", " ", s)          # [Ryuugames] 【English】 (EN)
+    s = re.sub(r"(?<![A-Za-z0-9])RY-(?:RJ|RA)?\d+", " ", s, flags=re.I)  # RY-RJ01324539, RY-3700350
+    s = re.sub(r"[\w-]+\.(?:com|info|net|org|to|me|io)(?![A-Za-z])", " ", s)  # otomi-games.com
+    s = re.sub(r"(?<![A-Za-z0-9])(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{8}(?![A-Za-z0-9])", " ", s)  # K6JJINS0
+    s = re.sub(r"(?<![A-Za-z0-9])(?:RJ|RA|VJ|BJ)\d{6,8}(?!\d)", " ", s, flags=re.I)  # DLsite codes
+    s = re.sub(r"(?:(?<=[\s_\-])|^)v(?:er)?[ ._]?\d+(?:[._]\d+)*\w*", " ", s, flags=re.I)  # v1.0.3, _V26.09.16
+    s = re.sub(r"(?<![A-Za-z])\d{6,8}(?![A-Za-z])", " ", s)          # bare Steam ids
+    # Release tags only at the end ("Game_Name-EN-Uncen"), so real words stay ("Eng Kingdom", "Demo Disc").
+    tag = (r"(?:EN|ENG|English|eng-uncen|uncen(?:sored)?|Pre-patched|Translated|Repack|64bit|32bit|"
+           r"Cracked|Export|Demo|Ver)")
+    while True:
+        new = re.sub(r"[\s_\-.]+" + tag + r"[\s_\-.]*$", " ", s, flags=re.I)
+        if new == s:
+            break
+        s = new
+    s = re.sub(r"\s*\+\s*DLCs?\b", " ", s, flags=re.I)              # "+ DLC"
+    s = s.strip(" _-–—")
+    s = re.sub(r"(?<=[^\W\d_])\d+(?:[._]\d+)+$", " ", s)             # Stealth1_0_5, 試験1.4
+    s = re.sub(r"[\s_]\d+(?:[._ ]\d+)+$", " ", s)                    # trailing 1.2.0 / 1 40
+    s = re.sub(r"[_]+", " ", s)
+    s = re.sub(r"\s*-\s*$|^\s*-\s*", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" -._–—~:")
+    return s
+
+
+def title_name(title):
+    """Site title -> library name: no tags/codes/versions, "A ~B~" -> "A - B"."""
+    s = clean_name(re.sub(r"[～〜]", "~", title or ""))
+    s = re.sub(r"\s*~\s*([^~]+?)\s*~?\s*$", r" - \1", s)
+    return re.sub(r"\s+", " ", s).strip(" -~")
+
+
+# User rules (Settings → Name cleanup rules…): [{"find": regex, "replace": text, "on": bool}], applied after
+# the built-in cleaning to every name the user did not type themselves.
+NAME_RULES = []
+
+
+def apply_name_rules(name, rules=None):
+    for rule in NAME_RULES if rules is None else rules:
+        if not rule.get("on", True) or not rule.get("find"):
+            continue
+        try:
+            name = re.sub(rule["find"], rule.get("replace", ""), name)
+        except re.error:
+            continue
+    name = re.sub(r"\s+", " ", name).strip()
+    return name
+
+
+def entry_name(entry, group_dir=None):
+    """Name for an entry the user never renamed: site title if known, else folder name."""
+    if entry.get("site_name"):
+        name = apply_name_rules(title_name(entry["site_name"]))
+        if len(name) >= 2:
+            return name
+    return display_name(entry["path"], group_dir)
+
+
+def display_name(exe, group_dir=None):
+    """Best human name: nearest meaningful folder name, else the exe name."""
+    exe = Path(exe)
+    stop = Path(group_dir) if group_dir else None
+    folder = exe.parent
+    for _ in range(4):
+        if stop is not None and folder == stop or folder == folder.parent:
+            break
+        name = apply_name_rules(clean_name(folder.name))
+        if len(name) >= 3 and name.lower() not in GENERIC_NAMES:
+            return name
+        folder = folder.parent
+    name = apply_name_rules(clean_name(exe.stem))
+    if name.lower() in GENERIC_NAMES | GENERIC_EXES:
+        # RPG Maker's RPG_RT.exe, Game.exe… right in the top folder: that folder names the game
+        own = apply_name_rules(clean_name(exe.parent.name))
+        if len(own) >= 3 and own.lower() not in GENERIC_NAMES:
+            return own
+    return name if len(name) >= 2 else exe.stem
+
+
+def search_query(entry):
+    """Name for cover search (exe stem helps when the folder has a nickname)."""
+    exe = Path(entry["path"])
+    found = [entry.get("name", "")]
+    stem = clean_name(exe.stem)
+    found.append(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", stem))      # AgentNocturne -> Agent Nocturne
+    folder = exe.parent
+    for _ in range(3):                                          # Summer_Witch-v1.0.0/Natsumajo
+        if folder.name == entry.get("group") or folder in P.games_dirs:
+            break
+        found.append(clean_name(folder.name))
+        folder = folder.parent
+    queries, seen = [], set()
+    for q in found:
+        if len(q) >= 3 and q.lower() not in GENERIC_NAMES and q.lower() not in seen:
+            seen.add(q.lower())
+            queries.append(q)
+    return queries[:3]
+
+
+# ----------------------------------------------------------
+# Groups (dated folders like nov7, oct14)
+# ----------------------------------------------------------
+
+def games_dir_of(exe):
+    """The games folder (Settings) that holds exe, or None."""
+    exe = Path(exe)
+    for d in P.games_dirs:
+        try:
+            exe.relative_to(d)
+            return d
+        except ValueError:
+            continue
+    return None
+
+
+def group_of(exe):
+    """Library group: the first folder under the games folder (e.g. a dated folder like nov7), the games
+    folder's own name for a game directly in it, else the folder above the game's folder."""
+    exe = Path(exe)
+    root = games_dir_of(exe)
+    if root is not None:
+        rel = exe.relative_to(root).parts
+        return rel[0] if len(rel) > 1 else root.name
+    return exe.parent.parent.name or exe.parent.name
+
+
+def group_path(group):
+    """The folder of a group inside a games folder, or None."""
+    for d in P.games_dirs:
+        if group and (d / group).is_dir():
+            return d / group
+    return None
+
+
+@functools.lru_cache(maxsize=512)
+def group_sort_key(group):
+    """Dated folders newest first (nov7 before oct14), then the rest by name."""
+    m = re.fullmatch(r"([a-z]{3})(\d{1,2})", group.lower())
+    if m and m.group(1) in MONTHS:
+        try:
+            year = time.localtime(group_path(group).stat().st_mtime).tm_year
+        except (OSError, AttributeError):
+            year = 0
+        return (0, -year, -MONTHS[m.group(1)], -int(m.group(2)), "")
+    return (1, 0, 0, 0, group.lower())
+
+
+# ----------------------------------------------------------
+# Folder scan
+# ----------------------------------------------------------
+
+def _exe_score(exe):
+    name = exe.stem.lower()
+    score = 0.0
+    if (exe.parent / f"{exe.stem}_Data").is_dir():
+        score += 5                                  # Unity: exe matches its _Data folder
+    if name in ("game", "gamepro"):
+        score += 3
+    if any(w in name for w in ("select", "tool", "patch", "editor", "unlock", "config",
+                               "launcher", "setting", "crack", "modlauncher")):
+        score -= 4
+    try:
+        score += math.log10(max(exe.stat().st_size, 1)) / 4
+    except OSError:
+        pass
+    return score
+
+
+def scan_folder(root, max_depth=6):
+    """Find game exes under root. Returns [(game_dir, [exes best first])].
+
+    A folder that contains a game exe is not searched deeper, so bundled
+    tools and engine binaries inside a game are skipped.
+    """
+    root = Path(root)
+    found = []
+    base_depth = len(root.parts)
+    seen = set()
+    for current, dirs, files in os.walk(root, followlinks=True):
+        here = Path(current)
+        try:
+            st = here.stat()
+        except OSError:
+            dirs[:] = []
+            continue
+        if (st.st_dev, st.st_ino) in seen:          # a symlink loop, or the same folder twice
+            dirs[:] = []
+            continue
+        seen.add((st.st_dev, st.st_ino))
+        exes = [here / f for f in files if f.lower().endswith(".exe") and not skip_exe(f)]
+        if exes:
+            exes.sort(key=_exe_score, reverse=True)
+            found.append((here, exes))
+            dirs[:] = []
+            continue
+        if len(here.parts) - base_depth >= max_depth:
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(d for d in dirs
+                         if d.lower() not in SKIP_DIRS and not d.lower().endswith("_data")
+                         and not d.startswith("."))
+    return found
+
+
+# ----------------------------------------------------------
+# Storage
+# ----------------------------------------------------------
+
+def cover_path(exe):
+    return COVER_DIR / (hashlib.sha1(str(exe).encode()).hexdigest()[:16] + ".img")
+
+
+# ----------------------------------------------------------
+# Safe JSON storage
+# ----------------------------------------------------------
+# A crash, power cut or full disk during a save must never cost the library: every write goes to a
+# temporary file that replaces the real one in one step, the first save of a run keeps the previous file as
+# <name>.bak, and a file that exists but cannot be read is never written over (the user is told instead).
+
+UNREADABLE = set()        # paths that exist but could not be parsed (and had no usable .bak)
+RECOVERED = set()         # paths read from their .bak because the main file was damaged
+_backed_up = set()
+
+
+BACKUP_KEEP = 10
+ON_SAVE_ERROR = None      # set by the launcher: called with (path, error text) when a save fails
+
+
+def atomic_write(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # unique per thread and call: the GUI and the cover workers may write the same file
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}-{threading.get_ident()}-{uuid.uuid4().hex[:6]}")
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def load_json(path, default, expect=None):
+    """Read JSON. expect (dict/list): data of another type counts as damaged, so it is not overwritten."""
+    path = Path(path)
+    if not path.exists():
+        return default
+    backup = path.with_name(path.name + ".bak")
+    for n, candidate in enumerate((path, backup)):
+        try:
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        if expect is not None and not isinstance(data, expect):
+            continue
+        if n:
+            RECOVERED.add(str(path))
+        return data
+    UNREADABLE.add(str(path))
+    return default
+
+
+def _dated_backup(path):
+    """Keep the last BACKUP_KEEP versions (one per run) in <config>/backups/."""
+    folder = path.parent / "backups"
+    folder.mkdir(exist_ok=True)
+    atomic_write(folder / f"{path.stem}.{datetime.now():%Y%m%d-%H%M%S}{path.suffix}", path.read_bytes())
+    old = sorted(folder.glob(f"{path.stem}.*{path.suffix}"))
+    for f in old[:-BACKUP_KEEP]:
+        f.unlink(missing_ok=True)
+
+
+def save_json(path, data, ensure_ascii=True):
+    """Atomic save; refuses (returns False) for a file that could not be read this run.
+
+    The first save of a run copies the old file to <name>.bak and to backups/ (last 10 runs). When the old
+    file is much smaller than the .bak (emptied in an earlier run), .bak is left alone, so a wipe can't
+    replace the good copy."""
+    path = Path(path)
+    if str(path) in UNREADABLE:
+        if ON_SAVE_ERROR:
+            ON_SAVE_ERROR(path, "it could not be read at start, so it is not overwritten")
+        return False
+    try:
+        text = json.dumps(data, indent=2, ensure_ascii=ensure_ascii)
+        if str(path) not in _backed_up and path.is_file() and str(path) not in RECOVERED:
+            old = path.read_bytes()
+            bak = path.with_name(path.name + ".bak")
+            try:
+                bak_size = bak.stat().st_size
+            except OSError:
+                bak_size = 0
+            # .bak gets the previous file, unless that file is much smaller than the .bak: then it was
+            # emptied in an earlier run and the .bak is the good copy to keep
+            shrunk = bak_size > 2048 and len(old) < bak_size // 2
+            if not shrunk:
+                atomic_write(path.with_name(path.name + ".bak"), old)
+            _dated_backup(path)
+        _backed_up.add(str(path))
+        atomic_write(path, text)
+        return True
+    except OSError as error:
+        if ON_SAVE_ERROR:
+            ON_SAVE_ERROR(path, str(error))
+        return False
+
+
+class Library:
+
+    def __init__(self):
+        data = load_json(LIBRARY_FILE, {}, expect=dict)
+        games = data.get("games", {}) if isinstance(data, dict) else {}
+        # entries without a path or name would crash the library view
+        self.games = {k: {**e, "path": e.get("path") or k, "name": e.get("name") or Path(k).stem}
+                      for k, e in (games.items() if isinstance(games, dict) else []) if isinstance(e, dict)}
+        # games the user removed: not brought back by the start-up migration from profiles / recent
+        self.removed = set(data.get("removed", [])) if isinstance(data, dict) else set()
+        # the last removed batch, so Library ⋯ → Undo remove works after a restart too
+        undo = data.get("undo") if isinstance(data, dict) else None
+        self.undo = [e for e in undo if isinstance(e, dict) and e.get("path")] if isinstance(undo, list) else []
+
+    def save(self):
+        return save_json(LIBRARY_FILE, {"games": self.games, "removed": sorted(self.removed), "undo": self.undo},
+                         ensure_ascii=False)
+
+    def relink(self, old, new):
+        """Move an entry to a new exe path (the game folder was moved); keeps everything, moves the cover."""
+        old, new = str(old), str(new)
+        entry = self.games.pop(old)
+        entry["path"] = new
+        entry["group"] = group_of(new)
+        self.games[new] = entry
+        src, dst = cover_path(old), cover_path(new)
+        if src.is_file() and not dst.exists():
+            src.replace(dst)
+        self.removed.discard(new)
+        return entry
+
+    def add(self, exe, engine=None, save=True):
+        exe = Path(exe)
+        key = str(exe)
+        entry = self.games.get(key)
+        if entry is None:
+            group = group_of(exe)
+            entry = self.games[key] = {
+                "path": key,
+                "name": display_name(exe, group_path(group)),
+                "group": group,
+                "added": time.time(),
+                "last_played": None,
+            }
+        if engine:
+            entry["engine"] = engine
+        if save:
+            self.save()
+        return entry
+
+    def remove(self, exe):
+        self.games.pop(str(exe), None)
+        self.removed.add(str(exe))
+        self.save()
+
+    def get(self, exe):
+        return self.games.get(str(exe))
+
+    def cover(self, exe):
+        path = cover_path(exe)
+        try:
+            return path if path.stat().st_size > 0 else None
+        except OSError:
+            return None
+
+
+def ago(timestamp):
+    if not timestamp:
+        return "never played"
+    seconds = time.time() - timestamp
+    for limit, div, unit in ((3600, 60, "min"), (86400, 3600, "h"), (86400 * 60, 86400, "d")):
+        if seconds < limit:
+            return f"{max(int(seconds // div), 1)} {unit} ago"
+    return time.strftime("%Y-%m-%d", time.localtime(timestamp))

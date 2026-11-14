@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Chira Launcher
+GenericName=Game Launcher
+Comment=A light launcher for your game folders: Windows games on Linux with Proton or Wine
+Exec=chira
+Icon=chira
+Terminal=false
+Type=Application
+Categories=Game;
+Keywords=games;proton;wine;library;launcher;
+StartupWMClass=chira
