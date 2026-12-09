@@ -33,8 +33,8 @@ proper titles, filters and sorting. Your folders stay where they are; Chira does
   and can search the web for it. An optional Ask AI can help too.
 - **Bring your own tools.** Add Translator++, MTool, Textractor or any program as a button
   (Settings → Tool buttons → Add), and run it in the game's prefix.
-- **Light.** The download is about 60 MB. With a small library it used about 100 MB of memory and
-  under 1 % of one CPU core while idle (measured on Fedora). No account, no telemetry.
+- **Light.** The download is about 75 MB. With a small library it used about 100 MB of memory and
+  under 1 % of one CPU core while idle (version 0.1, measured on Fedora). No account, no telemetry.
 
 Linux first. A Windows version is planned.
 
@@ -70,8 +70,8 @@ Chira can download **GE-Proton** or **UMU-Proton** for you (about 500 MB, into
 **Your first game**
 1. Add your game folder: the setup asks for it, or use **Add folder…** on the Library tab. Chira scans it and
    fetches covers and titles.
-2. Pick a Proton for the game on the Game tab. New games start with the newest GE-Proton you have.
-3. Select the game in the Library and press **Launch Game**. If it doesn't start, press **Diagnose**.
+2. Pick a Proton for the game on its Launch settings tab. New games start with the newest GE-Proton you have.
+3. Click the game in the Library to open its page, and press **Launch**. If it doesn't start, press **Diagnose**.
 
 <details>
 <summary>Run from source instead</summary>
@@ -92,7 +92,7 @@ Add a folder and Chira does the rest:
 
 - Finds each game's real exe (it skips setup, redist and crash-handler exes) and detects the engine: Unity,
   Unreal, RPG Maker, KiriKiri, Wolf RPG, Godot, Ren'Py and more.
-- Fetches a cover, a proper title and tags from Steam, GOG, Epic, itch.io, Lutris and VNDB. Japanese titles
+- Fetches a cover, a proper title and tags from Steam, GOG, Epic, itch.io, Lutris, VNDB and Bing. Japanese titles
   can be translated to English.
 - Got the wrong match? Open the cover picker: pick another result, paste an image, or choose a file.
 - Rate games with stars, keep notes, and export your reviews as Markdown, JSON, CSV or HTML.

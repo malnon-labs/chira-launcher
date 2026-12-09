@@ -44,9 +44,11 @@ LGPL-2.1 licence.</li>
 plugin the Unity Translator installs. MIT licence.</li>
 <li>RPG Maker run-time packages (RTP): from their publishers' own download pages, under the publishers'
 terms.</li>
+<li><a href="https://github.com/mtkennerly/ludusavi-manifest">Ludusavi manifest</a>: where games keep their
+saves (data from PCGamingWiki), fetched when Find save game needs it. MIT licence.</li>
 </ul>
 <p><b>Programs it uses if you have them</b> (not included): Proton / GE-Proton, Wine, winetricks, Gamescope,
-Steam. Each has its own licence.</p>
+Steam, 7-Zip. Each has its own licence.</p>
 <p><b>Bundled in the AppImage:</b> Python (PSF licence) and Qt 6 through PySide6 (LGPL-3.0), plus the
 PyInstaller bootloader (GPL-2.0 with an exception for the programs it packs). The button and menu icons
 are from <a href="https://lucide.dev">Lucide</a> (ISC licence, <code>icons/LICENSE</code>). Their licence texts are

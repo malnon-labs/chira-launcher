@@ -6,8 +6,9 @@ It goes online only to:
 - fetch covers, names and tags from the sites named in [FEATURES.md](FEATURES.md) (only the game's name or ID is sent);
 - read a game's description and screenshots from the page its cover or title was found on, or from a page
   whose link you paste into Choose page… (Chira reads only that page);
-- translate titles with Google Translate;
-- search for save games;
+- translate titles, and descriptions when you ask, with Google Translate;
+- search for save games and download the one you pick, and once a month get the Ludusavi list of save
+  folders (about 18 MB, from GitHub);
 - download what you ask for: Proton builds, RPG Maker RTPs, BepInEx / XUnity, opencode (checked against
   pinned checksums or the release's own SHA-256/SHA-512);
 - run Ask AI and the AI name pass, **only if you turned Ask AI on**.
@@ -20,9 +21,9 @@ boxes. The AI pass for names sends only the game titles. AI answers are advice a
 ## 18+ games
 
 Many doujin games carry an 18+ rating, and Chira can find them on the sites that list them. This is **off by
-default**. The setup asks once, and Settings → Library has the switch.
+default**. The setup asks once, and Settings → Library & web has the switch.
 
-- **While it is off:** those sites are never contacted, and the other searches use safe search.
+- **While it is off:** those sites are never contacted (unless you paste a link to one yourself), and the other searches use safe search.
 - **While it is on:** Chira sends the game's name or ID to those sites to find a cover, a title and tags, and
   the library can then show 18+ covers and tags. Nothing else about you or your computer is sent.
 

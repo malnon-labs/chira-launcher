@@ -1,7 +1,7 @@
 # Security policy
 
 Chira Launcher downloads and runs programs on your computer (Proton builds, Unity translator packages, the
-Ask AI helper) and can delete game folders when you ask it to, so security reports are welcome.
+Ask AI helper, saves you pick) and can delete game folders when you ask it to, so security reports are welcome.
 
 ## Reporting a vulnerability
 
