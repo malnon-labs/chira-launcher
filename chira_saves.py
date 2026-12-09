@@ -40,6 +40,13 @@ SITE_SEARCHES = [            # (name, URL, adult)
 
 
 ENGINE_NAMES = [e[0] for e in ENGINES]
+# for Settings → Sites searched; the manifest is chira_savepaths' list of save folders (MANIFEST_LABEL)
+SITES = ["doujin-savedata.blog.jp"] + [label for label, _ in WP_SITES] + ["Ludusavi manifest"]
+OFF = set()          # save sites the user switched off; the launcher sets it at start
+
+
+def site_on(label):
+    return label not in OFF
 
 
 def browser_searches(main, latin=None, japanese=None, engine="Google"):
@@ -148,7 +155,7 @@ def search(entry, query=None, progress=lambda text: None):
                 seen.add(h["url"])
                 hits.append({**h, "query": text})
 
-    if covers.NSFW:
+    if covers.NSFW and site_on("doujin-savedata.blog.jp"):
         for kind, text in asks:
             if kind == "name":
                 continue                              # the doujin site only knows Japanese titles and codes
@@ -161,6 +168,8 @@ def search(entry, query=None, progress=lambda text: None):
                 break                                 # an RJ code match is exact
     latin = [text for kind, text in asks if kind in ("name", "typed")][:2]
     for label, site in WP_SITES:
+        if not site_on(label):
+            continue
         for text in latin:
             progress(f"{label}: {text}…")
             try:

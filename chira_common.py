@@ -39,13 +39,16 @@ import chira_protondl as protondl   # noqa: E402
 import chira_theme as theme        # noqa: E402
 import chira_launchcore as core    # noqa: E402
 import chira_saves as saves        # noqa: E402
+import chira_saveinstall as sv    # noqa: E402
+import chira_savepaths as savepaths  # noqa: E402
+import chira_mtool as mtool      # noqa: E402
 from chira_launchcore import parse_launch_options, latest_ge, wine_dir, expand_template, windows_path  # noqa: E402,F401
 from chira_theme import set_role   # noqa: E402
 from chira_log import note_error  # noqa: E402
 
 import shiboken6
 from PySide6.QtCore import Qt, QBuffer, QByteArray, QEvent, QFile, QIODevice, QItemSelectionModel, QLockFile, QObject, QPoint, QRectF, QSize, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QLineEdit, QPushButton, QToolButton, QComboBox, QCheckBox, QFileDialog,
@@ -242,7 +245,7 @@ def child_env(extra=None):
 
 
 def open_path(path):
-    subprocess.Popen(["xdg-open", str(path)], env=child_env())
+    track(subprocess.Popen(["xdg-open", str(path)], env=child_env()))
 
 
 PRIVATE_BROWSER = [True]     # Settings → "Open web pages in a private (incognito) window"; set at start
@@ -267,11 +270,11 @@ def open_private(url):
         if app.startswith("org.") or app.startswith("com."):          # flatpak id
             if shutil.which("flatpak") and subprocess.run(
                     ["flatpak", "info", app], capture_output=True).returncode == 0:
-                subprocess.Popen(["flatpak", "run", app, flag, url])
+                track(subprocess.Popen(["flatpak", "run", app, flag, url]))
                 return
         for binary in (app.split(".")[-1], app, "firefox", "chromium-browser", "google-chrome"):
             if shutil.which(binary):
-                subprocess.Popen([shutil.which(binary), flag, url])
+                track(subprocess.Popen([shutil.which(binary), flag, url]))
                 return
     open_path(url)
 
@@ -461,19 +464,28 @@ def set_bridge(b):
 
 
 def placeholder_icon(text, size=COVER_SIZE):
+    """A cover for a game without one: a soft diagonal gradient in a muted colour picked from the name, with
+    its initials."""
+    name = (text or "?").strip() or "?"
+    hue = int(hashlib.md5(name.encode("utf-8", "replace")).hexdigest()[:4], 16) % 360
     pixmap = QPixmap(size)
     pixmap.fill(QColor(0, 0, 0, 0))
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.Antialiasing)
-    painter.setBrush(QColor(128, 128, 128, 60))
+    grad = QLinearGradient(0, 0, size.width(), size.height())
+    grad.setColorAt(0, QColor.fromHsl(hue, 60, 70))
+    grad.setColorAt(1, QColor.fromHsl((hue + 40) % 360, 50, 34))
+    painter.setBrush(grad)
     painter.setPen(Qt.NoPen)
     painter.drawRoundedRect(pixmap.rect().adjusted(1, 1, -1, -1), 6, 6)
-    painter.setPen(QColor(128, 128, 128))
+    words = [w for w in re.split(r"[\s_\-:]+", name) if w]
+    initials = "".join(w[0] for w in words[:2]).upper() if len(words) > 1 else name[:1].upper()
     font = QFont()
-    font.setPointSize(max(10, size.height() // 3))
+    font.setPixelSize(max(10, int(size.height() * 0.32)))
     font.setBold(True)
     painter.setFont(font)
-    painter.drawText(pixmap.rect(), Qt.AlignCenter, (text[:1] or "?").upper())
+    painter.setPen(QColor(255, 255, 255, 110))
+    painter.drawText(pixmap.rect(), Qt.AlignCenter, initials)
     painter.end()
     return QIcon(pixmap)
 
@@ -495,6 +507,143 @@ def cover_icon(source, size=COVER_SIZE):
                        (size.height() - scaled.height()) // 2, scaled)
     painter.end()
     return QIcon(canvas)
+
+
+def cover_fill_icon(source, size, max_crop=0.25):
+    """Cover that fills size (a card): cropped in the middle when that cuts at most max_crop of the image,
+    otherwise shown whole on a blurred, darker copy of itself (no empty bars)."""
+    image = QPixmap(str(source))
+    if image.isNull():
+        return None
+    target = size.width() / size.height()
+    aspect = image.width() / image.height()
+    crop = 1 - min(aspect, target) / max(aspect, target)
+    canvas = QPixmap(size)
+    canvas.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(canvas)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform)
+    filled = image.scaled(size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    if crop <= max_crop:
+        painter.drawPixmap((size.width() - filled.width()) // 2, (size.height() - filled.height()) // 2, filled)
+    else:
+        tiny = filled.scaled(max(1, filled.width() // 16), max(1, filled.height() // 16),
+                             Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        blurred = tiny.scaled(filled.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        painter.drawPixmap((size.width() - blurred.width()) // 2, (size.height() - blurred.height()) // 2,
+                           blurred)
+        painter.fillRect(canvas.rect(), QColor(0, 0, 0, 120))
+        fitted = image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        painter.drawPixmap((size.width() - fitted.width()) // 2, (size.height() - fitted.height()) // 2, fitted)
+    painter.end()
+    return QIcon(canvas)
+
+
+class WheelGuard(QObject):
+    """The mouse wheel never changes a dropdown, a tab row or a slider (nor a number box that is not being
+    edited): it scrolls the page around them instead, or does nothing."""
+
+    def eventFilter(self, obj, event):
+        if event.type() != QEvent.Wheel or not isinstance(obj, QWidget):
+            return False
+        from PySide6.QtWidgets import QAbstractScrollArea, QAbstractSpinBox, QScrollBar, QTabBar
+        if isinstance(obj, QScrollBar):
+            return False
+        if isinstance(obj, (QComboBox, QTabBar, QSlider)) or (isinstance(obj, QAbstractSpinBox)
+                                                               and not obj.hasFocus()):
+            parent = obj.parentWidget()
+            while parent is not None:
+                if isinstance(parent, QAbstractScrollArea) and not isinstance(parent, QComboBox):
+                    bar = parent.verticalScrollBar()
+                    if bar.isVisible():
+                        QApplication.sendEvent(bar, event)
+                    break
+                parent = parent.parentWidget()
+            return True
+        return False
+
+
+_WHEEL_GUARD = []
+
+
+CHILDREN = []          # programs the launcher started and nobody waits for: polled so they don't stay zombies
+
+
+def track(proc):
+    """Remember a started process so reap_children() collects its exit status when it ends."""
+    CHILDREN.append(proc)
+    return proc
+
+
+def reap_children():
+    """Collect finished children (called every 2 s by the running check). A finished Proton/wineserver or
+    xdg-open stayed a zombie until the launcher quit, because nothing waited for it."""
+    CHILDREN[:] = [p for p in CHILDREN if p.poll() is None]
+
+
+def guard_wheel(root):
+    """Under root: every dropdown, tab row, slider and number box gets the WheelGuard (one shared filter on
+    those widgets only, so other events never pass through Python), and buttons, dropdowns and tab rows take
+    focus from Tab only, so the focus ring shows for keyboard use and not after a mouse click."""
+    from PySide6.QtWidgets import QAbstractButton, QAbstractSpinBox, QTabBar
+    if not _WHEEL_GUARD:
+        _WHEEL_GUARD.append(WheelGuard(QApplication.instance()))
+    for w in root.findChildren(QWidget):
+        if isinstance(w, (QComboBox, QTabBar, QSlider, QAbstractSpinBox)) and not w.property("wheel_guarded"):
+            w.setProperty("wheel_guarded", True)
+            w.installEventFilter(_WHEEL_GUARD[0])
+        if isinstance(w, (QAbstractButton, QComboBox, QTabBar)) and w.focusPolicy() == Qt.StrongFocus:
+            w.setFocusPolicy(Qt.TabFocus)
+
+
+def scroll_body(dialog):
+    """A dialog whose content scrolls while its last row (the buttons) stays visible. Returns (body, outer):
+    add the content to body and the button row to outer. Use fit_to_screen after the content is built."""
+    outer = QVBoxLayout(dialog)
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    inner = QWidget()
+    inner.setAutoFillBackground(False)
+    area.viewport().setAutoFillBackground(False)
+    body = QVBoxLayout(inner)
+    body.setContentsMargins(0, 0, 0, 0)
+    area.setWidget(inner)
+    outer.addWidget(area, 1)
+    dialog._scroll_area = area
+    return body, outer
+
+
+def fit_to_screen(dialog, margin=48):
+    """Size a scroll_body dialog to its content, but never taller or wider than the screen's free area
+    (taskbar and panels excluded), so the button row is always on screen and clickable."""
+    area = getattr(dialog, "_scroll_area", None)
+    parent = dialog.parentWidget()
+    screen = (parent.window() if parent else dialog).screen() or QApplication.primaryScreen()
+    free = screen.availableGeometry() if screen else None
+    if area is not None:
+        inner = area.widget()
+        need = inner.sizeHint()
+        bar = area.verticalScrollBar().sizeHint().width()
+        area.setMinimumWidth(need.width() + bar)
+        hint = dialog.sizeHint()
+        height = hint.height() - area.sizeHint().height() + need.height() + 4
+    else:
+        hint = dialog.sizeHint()
+        height = hint.height()
+    width = hint.width()
+    if free is not None:
+        height = min(height, free.height() - margin)
+        width = min(width, free.width() - margin)
+        if area is not None:
+            area.setMinimumWidth(min(area.minimumWidth(), width - 24))
+    dialog.resize(width, height)
+    if free is not None:
+        geo = dialog.frameGeometry()
+        geo.moveCenter((parent.window().frameGeometry() if parent else free).center())
+        geo.moveTop(max(free.top(), min(geo.top(), free.bottom() - geo.height())))
+        geo.moveLeft(max(free.left(), min(geo.left(), free.right() - geo.width())))
+        dialog.move(geo.topLeft())
 
 
 def alive(widget):

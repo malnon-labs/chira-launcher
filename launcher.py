@@ -23,8 +23,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chira_common import *  # noqa: E402,F401,F403
 from chira_dialogs import *  # noqa: E402,F401,F403
 from chira_ui_theme import THEME_DEFAULTS, ThemeMixin  # noqa: E402
-from chira_ui_library import LibraryMixin  # noqa: E402
+from chira_ui_library import CardDelegate, LibraryMixin  # noqa: E402
+from chira_ui_gamepage import GamePageMixin  # noqa: E402
 from chira_launch import LaunchMixin  # noqa: E402
+from chira_icons import menu_icon, set_icon, tab_icon  # noqa: E402
 
 
 
@@ -46,7 +48,8 @@ terms.</li>
 <p><b>Programs it uses if you have them</b> (not included): Proton / GE-Proton, Wine, winetricks, Gamescope,
 Steam. Each has its own licence.</p>
 <p><b>Bundled in the AppImage:</b> Python (PSF licence) and Qt 6 through PySide6 (LGPL-3.0), plus the
-PyInstaller bootloader (GPL-2.0 with an exception for the programs it packs). Their licence texts are
+PyInstaller bootloader (GPL-2.0 with an exception for the programs it packs). The button and menu icons
+are from <a href="https://lucide.dev">Lucide</a> (ISC licence, <code>icons/LICENSE</code>). Their licence texts are
 available from their projects.</p>
 <p>Chira itself is distributed under the GNU General Public License v3.0 or later, without any warranty.</p>
 """
@@ -67,7 +70,7 @@ def logo_label(size):
     return label
 
 
-class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
+class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
 
     def __init__(self):
         super().__init__()
@@ -100,6 +103,7 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.cover_stats = {}
         self.cover_restart = False   # start again after the running fetch has stopped
         covers.NSFW = bool(self.profiles.get("ui", {}).get("nsfw_sources", False))
+        self.load_sites_off()
         PRIVATE_BROWSER[0] = bool(self.profiles.get("ui", {}).get("private_browser", True))
         lib.NAME_RULES[:] = self.profiles.get("ui", {}).get("name_rules", [])
         self.show_hidden = False                 # Filter → Show hidden games (not remembered)
@@ -117,6 +121,7 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.parallax_timer.timeout.connect(self.parallax_tick)
 
         self.build_ui()
+        guard_wheel(self)
         self.apply_theme(self.theme_cfg)
         self.fill_runtime_combo()
         self.fill_prefix_combo()
@@ -260,20 +265,16 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.tabs.setObjectName("mainTabs")
         root.addWidget(self.tabs)
 
-        # --- Game tab ---
+        # --- Game tab: the game's page (chira_ui_gamepage); this is its Launch settings form ---
         page = QWidget()
         grid = QGridLayout(page)
         grid.setColumnStretch(1, 1)
 
-        self.game_combo = QComboBox()
-        self.game_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.game_combo.setMinimumContentsLength(16)
-        self.game_combo.setToolTip("Your library, most recently played first. Drop an .exe anywhere on the "
-                                   "window to add a game.")
-        self.game_combo.setMaxVisibleItems(20)
+        # The game dropdown is no longer shown (games are picked in the Library), but it still holds the
+        # current game and its order.
+        self.game_combo = QComboBox(self)
+        self.game_combo.hide()
         self.game_combo.currentIndexChanged.connect(self.on_game_combo_changed)
-        browse = QPushButton("Browse…")
-        browse.clicked.connect(self.browse_game)
 
         self.game_path_label = WrapLabel(grey=True)
         self.engine_label = WrapLabel()
@@ -284,34 +285,50 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.prefix_combo = QComboBox()
         self.prefix_combo.currentIndexChanged.connect(self.on_prefix_changed)
         open_prefix = QToolButton()
-        open_prefix.setText("📂")
+        set_icon(open_prefix, "folder-open")
         open_prefix.setToolTip("Open this prefix's AppData folder (saves, configs)")
         open_prefix.clicked.connect(self.open_prefix_appdata)
 
         self.prefix_label = WrapLabel(grey=True)
 
+        labels = []
+
         def form_label(text):
             label = QLabel(text)
             label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            labels.append(label)
             return label
 
-        grid.addWidget(form_label("Game"), 0, 0)
-        grid.addWidget(self.game_combo, 0, 1)
-        grid.addWidget(browse, 0, 2, 1, 2)
-        grid.addWidget(self.game_path_label, 1, 1, 1, 3)
-        grid.addWidget(form_label("Engine"), 2, 0)
-        grid.addWidget(self.engine_label, 2, 1, 1, 3)
-        grid.addWidget(form_label("Runtime"), 3, 0)
-        grid.addWidget(self.runtime_combo, 3, 1, 1, 3)
-        grid.addWidget(form_label("Prefix"), 4, 0)
-        grid.addWidget(self.prefix_combo, 4, 1, 1, 2)
-        grid.addWidget(open_prefix, 4, 3)
+        def block(*parts):
+            w = QWidget()
+            row = QHBoxLayout(w)
+            row.setContentsMargins(0, 0, 0, 0)
+            for part, stretch in parts:
+                row.addWidget(part, stretch)
+            return w
+
+        grid.addWidget(form_label("Engine"), 0, 0)
+        grid.addWidget(self.engine_label, 0, 1)
+        grid.addWidget(self.game_path_label, 1, 1)
+        # Runtime and Prefix side by side when the window is wide enough, stacked when not
+        runtime = block((form_label("Runtime"), 0), (self.runtime_combo, 1))
+        prefix = QWidget()
+        pbox = QGridLayout(prefix)
+        pbox.setContentsMargins(0, 0, 0, 0)
+        pbox.setHorizontalSpacing(grid.horizontalSpacing() if grid.horizontalSpacing() >= 0 else 6)
+        pbox.addWidget(form_label("Prefix"), 0, 0)
+        pbox.addWidget(self.prefix_combo, 0, 1)
+        pbox.addWidget(open_prefix, 0, 2)
+        pbox.addWidget(self.prefix_label, 1, 1, 1, 2)
+        pbox.setColumnStretch(1, 1)
+        self.runtime_prefix = SideBySide([runtime, prefix], min_each=330)
+        grid.addWidget(self.runtime_prefix, 2, 0, 1, 2, Qt.AlignTop)
         self.options_edit = QLineEdit()
         self.options_edit.setPlaceholderText("PROTON_LOG=1 %command% -windowed")
         self.options_edit.setToolTip("Steam style: KEY=value sets environment variables · a wrapper before "
                                      "%command% · game arguments after it.\n/path/to/proton run overrides "
                                      "Runtime · STEAM_COMPAT_DATA_PATH (Proton) or WINEPREFIX (System Wine) "
-                                     "overrides Prefix.\nKEY=value here wins over the checkboxes and the VR tab.")
+                                     "overrides Prefix.\nKEY=value here wins over the checkboxes and VR.")
         self.options_edit.textChanged.connect(self.on_setting_changed)
         options_hint = set_role(QLabel("KEY=value sets env vars · wrapper %command% args"), "hint")
         options_hint.setToolTip(self.options_edit.toolTip())
@@ -325,68 +342,51 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
                                      "already start gamescope.")
         self.nvapi_cb = QCheckBox("Disable NVAPI")
         self.nvapi_cb.setToolTip("For diagnosing D3D12 / NVAPI crashes")
-        # Options block: one widget, so the compact layout can move it into a drop-down panel.
         self.options_panel = QWidget()
         panel = QGridLayout(self.options_panel)
         panel.setContentsMargins(0, 0, 0, 0)
-        panel.addWidget(self.options_edit, 0, 0, 1, 2)
-        panel.addWidget(options_hint, 1, 0, 1, 2)
-        for n, cb in enumerate((self.jp_cb, self.protonlog_cb, self.gamescope_cb, self.nvapi_cb)):
+        panel.addWidget(self.options_edit, 0, 0)
+        panel.addWidget(options_hint, 1, 0)
+        boxes = (self.jp_cb, self.gamescope_cb, self.protonlog_cb, self.nvapi_cb)
+        for cb in boxes:
             cb.toggled.connect(self.on_setting_changed)
-            panel.addWidget(cb, 2 + n // 2, n % 2)
-        self.options_panel.setMinimumHeight(1)       # the window may shrink below it (compact layout)
-        self.options_button = set_role(QPushButton(), "secondary")
-        self.options_button.setToolTip("Options are folded because the window is short: click to edit")
-        self.options_button.clicked.connect(self.show_options_popup)
-        self.options_button.hide()
-        self.options_popup = QFrame(self, Qt.Popup)
-        self.options_popup.setFrameShape(QFrame.StyledPanel)
-        QVBoxLayout(self.options_popup).setContentsMargins(10, 10, 10, 10)
-
-        grid.addWidget(self.prefix_label, 5, 1, 1, 3)
-        grid.setRowMinimumHeight(6, 8)
-        self.options_label = form_label("Options")
-        self.options_label.setAlignment(Qt.AlignRight | Qt.AlignTop)
-        self.options_label.setContentsMargins(0, 5, 0, 0)
-        grid.addWidget(self.options_label, 7, 0)
-        grid.addWidget(self.options_panel, 7, 1, 1, 3)
-        grid.addWidget(self.options_button, 7, 1, 1, 3)
-        grid.setRowMinimumHeight(10, 8)
-        self.stars = StarRating()
-        self.stars.changed.connect(self.set_rating)
-        self.play_info = set_role(QLabel(), "muted")
-        self.play_info.setWordWrap(True)
-        self.rating_row = QWidget()
-        row = QHBoxLayout(self.rating_row)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(self.stars)
-        row.addSpacing(10)
-        row.addWidget(self.play_info, 1)
-        self.rating_row.setMinimumHeight(1)
-        self.rating_label = form_label("Rating")
-        grid.addWidget(self.rating_label, 11, 0)
-        grid.addWidget(self.rating_row, 11, 1, 1, 3)
-        self.notes_edit = QPlainTextEdit()
-        self.notes_edit.setPlaceholderText("Notes / review: what you thought, routes, fixes that worked… "
-                                           "(saved automatically; Library ⋯ → Export reviews)")
-        self.notes_edit.setTabChangesFocus(True)
-        self.notes_edit.textChanged.connect(self.notes_changed)
-        self.notes_timer = QTimer(self)
-        self.notes_timer.setSingleShot(True)
-        self.notes_timer.setInterval(700)
-        self.notes_timer.timeout.connect(self.save_notes)
-        self.notes_label = form_label("Notes")
-        self.notes_label.setAlignment(Qt.AlignRight | Qt.AlignTop)
-        self.notes_edit.setMinimumHeight(1)
-        grid.addWidget(self.notes_label, 12, 0)
-        grid.addWidget(self.notes_edit, 12, 1, 1, 3)
-        grid.setRowStretch(12, 1)
-        self.game_grid = grid
-        self.game_page = page
-        self.game_mode = "full"
-        page.installEventFilter(self)
-        self.game_page_ref = page
-        self.tabs.addTab(page, "Game")
+        panel.addWidget(SideBySide(boxes, min_each=170, spacing=12), 2, 0)
+        grid.setRowMinimumHeight(3, 8)
+        options_label = form_label("Options")
+        options_label.setAlignment(Qt.AlignRight | Qt.AlignTop)
+        options_label.setContentsMargins(0, 5, 0, 0)
+        grid.addWidget(options_label, 4, 0)
+        grid.addWidget(self.options_panel, 4, 1)
+        # VR: this game's VR mode (saved per game like everything above)
+        self.vr_combo = QComboBox()
+        for key, label in vr_modes():
+            self.vr_combo.addItem(label, key)
+        self.vr_combo.setToolTip("Per launch only, nothing global changes. Off hides your desktop VR setup "
+                                 "(WiVRn / OpenComposite) from the game; Session default passes it through. "
+                                 "Big VR titles: use the Universal VR Launcher.")
+        self.vr_combo.currentIndexChanged.connect(self.on_setting_changed)
+        self.wow64_cb = QCheckBox("WoW64 (32-bit VR games)")
+        self.wow64_cb.setToolTip("PROTON_USE_WOW64=1, needed for 32-bit VR games. Use a per-game prefix: "
+                                 "a prefix keeps the mode it was created with.")
+        self.wow64_cb.toggled.connect(self.on_setting_changed)
+        self.vr_hint = set_role(QLabel(""), "hint")
+        self.vr_hint.setWordWrap(True)
+        self.vr_hint.setMinimumWidth(1)
+        vr_panel = QWidget()
+        vr_box = QGridLayout(vr_panel)
+        vr_box.setContentsMargins(0, 0, 0, 0)
+        vr_box.addWidget(self.vr_combo, 0, 0)
+        vr_box.addWidget(self.wow64_cb, 0, 1)
+        vr_box.addWidget(self.vr_hint, 1, 0, 1, 2)
+        vr_box.setColumnStretch(0, 1)
+        grid.setRowMinimumHeight(5, 8)
+        grid.addWidget(form_label("VR"), 6, 0)
+        grid.addWidget(vr_panel, 6, 1)
+        grid.setRowStretch(7, 1)
+        width = max(l.fontMetrics().horizontalAdvance(l.text()) for l in labels) + 4
+        for l in labels:                  # one label column, also inside the side-by-side blocks
+            l.setFixedWidth(width)
+        self.tabs.addTab(self.build_game_page(page), tab_icon("gamepad-2"), "Game")
 
         # --- Library tab ---
         page = QWidget()
@@ -396,25 +396,30 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.search_edit.setPlaceholderText("Search library (name, folder, engine, tag)…")
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self.refresh_library)
-        add_folder = QPushButton("Add folder…")
+        self.build_search_extras()
+        add_folder = set_icon(set_role(QPushButton("Add folder…"), "secondary"), "folder-plus")
         add_folder.setToolTip("Scan a folder (e.g. one of your dated folders) for games")
         add_folder.clicked.connect(self.add_folder)
         more = QToolButton()
-        more.setText("⋯")
+        set_icon(more, "ellipsis")
+        more.setToolTip("More library actions")
         more.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(more)
-        menu.addAction("Fetch missing covers + site tags now",
-                        lambda: self.auto_covers(force=True))
-        menu.addAction("Stop cover / site-tag fetch", self.stop_covers)
-        menu.addAction("English names with AI (romaji / machine-translated)", lambda: self.ai_names(manual=True))
+        menu.addAction(menu_icon("file-plus"), "Add a game's exe…", self.browse_game)
         menu.addSeparator()
-        self.undo_action = menu.addAction("Undo remove", self.undo_remove)
+        menu.addAction(menu_icon("images"), "Fetch missing covers, descriptions + site tags now",
+                       lambda: self.auto_covers(force=True))
+        menu.addAction(menu_icon("circle-stop"), "Stop cover / site-tag fetch", self.stop_covers)
+        menu.addAction(menu_icon("sparkles"), "English names with AI (romaji / machine-translated)",
+                       lambda: self.ai_names(manual=True))
+        menu.addSeparator()
+        self.undo_action = menu.addAction(menu_icon("undo-2"), "Undo remove", self.undo_remove)
         self.undo_action.setEnabled(bool(self.library.undo))
-        menu.addAction("Export reviews && ratings…", self.export_reviews_dialog)
-        menu.addAction("Play report…", self.play_report)
+        menu.addAction(menu_icon("file-down"), "Export reviews && ratings…", self.export_reviews_dialog)
+        menu.addAction(menu_icon("chart-column"), "Play report…", self.play_report)
         menu.addSeparator()
-        menu.addAction("Re-detect engines", self.redetect_engines)
-        menu.addAction("Remove games whose exe is gone", self.prune_library)
+        menu.addAction(menu_icon("refresh-cw"), "Re-detect engines", self.redetect_engines)
+        menu.addAction(menu_icon("file-x"), "Remove games whose exe is gone", self.prune_library)
         more.setMenu(menu)
         row.addWidget(self.search_edit, 1)
         row.addWidget(add_folder)
@@ -424,9 +429,9 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         ui = self.profiles.setdefault("ui", {})
         row = QHBoxLayout()
         self.view_group = QButtonGroup(self)
-        for key, text, tip in (("list", "☰", "List view"), ("cards", "▦", "Card view")):
+        for key, name, tip in (("list", "list", "List view"), ("cards", "layout-grid", "Card view")):
             button = QToolButton()
-            button.setText(text)
+            set_icon(button, name)
             button.setToolTip(tip)
             button.setCheckable(True)
             button.setChecked(ui.get("view", "list") == key)
@@ -450,22 +455,37 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.sort_combo.setCurrentIndex(max(self.sort_combo.findData(ui.get("sort", "folder")), 0))
         self.sort_combo.setToolTip("Sort / group the library")
         self.sort_combo.currentIndexChanged.connect(self.on_view_changed)
+        self.sub_combo = QComboBox()
+        for key, text in (("played", "then Last played"), ("name", "then Name"), ("added", "then Date"),
+                          ("time", "then Most played"), ("rating", "then Rating")):
+            self.sub_combo.addItem(text, key)
+        self.sub_combo.setCurrentIndex(max(self.sub_combo.findData(ui.get("sub_sort", "played")), 0))
+        self.sub_combo.setToolTip("Order of the games inside each folder")
+        self.sub_combo.currentIndexChanged.connect(self.on_view_changed)
+        self.folder_order_button = QToolButton()
+        set_icon(self.folder_order_button, "arrow-up-down")
+        self.folder_order_button.setToolTip("Drag the folders into the order you want")
+        self.folder_order_button.clicked.connect(self.edit_folder_order)
         self.tag_combo = QComboBox()
         self.tag_combo.setToolTip("Show only games with this tag")
         self.tag_combo.currentIndexChanged.connect(self.on_view_changed)
         self.filter_button = QToolButton()
         self.filter_button.setText("Filter")
         self.filter_button.setPopupMode(QToolButton.InstantPopup)
-        self.filter_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        set_icon(self.filter_button, "funnel")
+        self.filter_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.filter_menu = QMenu(self.filter_button)
+        self.filter_menu.setToolTipsVisible(True)
         self.filter_menu.aboutToShow.connect(self.build_filter_menu)
         self.filter_button.setMenu(self.filter_menu)
         self.filter_button.setToolTip("Show only some games: played / unplayed, engine, rated, notes, missing…")
         dice = QToolButton()
-        dice.setText("🎲")
+        set_icon(dice, "shuffle")
         dice.setToolTip("Pick a random game from the games shown")
         dice.clicked.connect(self.random_game)
         row.addWidget(self.sort_combo)
+        row.addWidget(self.sub_combo)
+        row.addWidget(self.folder_order_button)
         row.addWidget(self.tag_combo, 1)
         row.addWidget(self.filter_button)
         row.addWidget(dice)
@@ -476,6 +496,9 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.library_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.library_list.setTextElideMode(Qt.ElideRight)
         self.library_list.setUniformItemSizes(False)
+        self.library_list.setItemDelegate(CardDelegate(self))
+        self.library_list.setMouseTracking(True)            # cards and rows light up on hover
+        self.library_list.viewport().setAttribute(Qt.WA_Hover, True)
         self.tint_selection(self.library_list)
         self.library_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.library_list.customContextMenuRequested.connect(self.library_menu)
@@ -489,99 +512,95 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.library_list.viewport().installEventFilter(self)
         box.addWidget(self.library_list, 1)
         self.library_page = page
-        self.tabs.addTab(page, "Library")
+        self.tabs.addTab(page, tab_icon("library-big"), "Library")
 
-        # --- Tools tab ---
-        page, tool_section, tool, _ = self.button_page()
-        tool_section("This game")
-        tool("Unity Translator", self.install_unity_translator,
-             "Install / update BepInEx + XUnity AutoTranslator (with backup)")
-        tool("Undo Unity Translator…", self.restore_unity_translator,
-             "Put back the game files from before an install (each install keeps a backup)")
-        tool("Game folder", self.open_game_folder, "Open the selected game's folder")
-        tool("Find save game…", lambda: self.find_saves(), "Full / 100 % saves from save-sharing sites, "
-             "and this game's save folder")
-        install = tool("Install into prefix ▾", lambda: None,
-                       "Visual C++, Japanese fonts, RPG Maker RTP into this game's prefix")
-        self.install_menu = QMenu(install)
-        self.install_menu.aboutToShow.connect(self.build_install_menu)
-        install.setMenu(self.install_menu)
-        tool_section("Folders")
-        tool("Shared prefix AppData", self.open_shared_appdata, "Saves and settings of games in the shared prefix")
-        tool("Logs", lambda: (LOG_DIR.mkdir(parents=True, exist_ok=True), open_path(LOG_DIR)),
-             "Launcher and Proton logs of every game")
-        self.tabs.addTab(self.scrolled(page), "Tools")
+        # --- Settings tab: pages with their names on the left (a click shows one page) ---
+        pages = SidePages(self.scrolled)
+        ui = self.profiles.get("ui", {})
 
-        # --- VR tab ---
-        page = QWidget()
-        box = QVBoxLayout(page)
-        self.vr_combo = QComboBox()
-        for key, label in vr_modes():
-            self.vr_combo.addItem(label, key)
-        self.vr_combo.currentIndexChanged.connect(self.on_setting_changed)
-        self.wow64_cb = QCheckBox("WoW64 mode (needed for 32-bit VR games)")
-        self.wow64_cb.setToolTip("PROTON_USE_WOW64=1. Use a per-game prefix: "
-                                 "a prefix keeps the mode it was created with.")
-        self.wow64_cb.toggled.connect(self.on_setting_changed)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Mode"))
-        row.addWidget(self.vr_combo, 1)
-        box.addLayout(row)
-        box.addWidget(self.wow64_cb)
-        self.vr_hint = set_role(QLabel("Pick a VR mode first."), "hint")
-        box.addWidget(self.vr_hint)
-        box.addSpacing(8)
-        hint = QLabel("Per-launch only, nothing global changes. Off hides your desktop VR setup "
-                      "(WiVRn / OpenComposite) from the game; Session default passes it through. "
-                      "Big VR titles: use the Universal VR Launcher.")
-        set_role(hint, "muted")
-        hint.setWordWrap(True)
-        box.addWidget(hint)
-        box.addStretch(1)
-        self.vr_page = page
-        self.tabs.addTab(page, "VR")
+        def action(icon_name, title, slot, description, role="secondary"):
+            row = set_icon(ActionRow(title, description, role), icon_name)
+            row.clicked.connect(slot)
+            return row
 
-        # --- Settings tab ---
-        page, section, tool, widget = self.button_page()
-        section("Look")
-        tool("Theme…", self.edit_theme, "Background image, blur, tint, parallax and colours")
-        section("Proton")
-        tool("Download Proton…", self.download_proton,
-             "Get GE-Proton or UMU-Proton from GitHub (about 500 MB, no admin rights)")
-        section("Folders")
-        tool("Folders && tools…", self.edit_folders,
-             "Games folders, prefixes, Unity packages, VR runtimes")
-        tool("Run setup again…", self.run_setup, "The first-start questions")
-        section("New games")
-        tool("New-game defaults…", self.edit_defaults,
-             "Runtime, prefix and options a game gets the first time you open it")
-        section("Library")
-        self.nsfw_cb = QCheckBox("Adult (18+) sites for covers, names, tags")
-        self.nsfw_cb.setChecked(bool(self.profiles.get("ui", {}).get("nsfw_sources", False)))
-        self.nsfw_cb.setToolTip(NSFW_HELP)
-        self.nsfw_cb.toggled.connect(self.set_nsfw)
-        widget(self.nsfw_cb)
-        self.private_cb = QCheckBox("Open web pages in a private (incognito) window")
-        self.private_cb.setChecked(PRIVATE_BROWSER[0])
-        self.private_cb.setToolTip("Searches from Diagnose, Find cover and Find save game open in a private "
-                                   "window, so they stay out of your browser history")
-        self.private_cb.toggled.connect(self.set_private_browser)
-        widget(self.private_cb)
-        engine_row = QWidget()
-        er = QHBoxLayout(engine_row)
-        er.setContentsMargins(0, 0, 0, 0)
+        def switch(icon_name, title, description, on, slot, tip=""):
+            control = Switch(on)
+            control.toggled.connect(slot)
+            row = SettingRow(icon_name, title, description, control)
+            if tip:
+                row.setToolTip(tip)
+            return row, control
+
+        classic, self.classic_cb = switch("rotate-ccw", "Classic look",
+                                          "v0.1: system tabs, plain buttons, colours exactly as picked",
+                                          self.theme_cfg.get("ui_style") == "classic", self.set_classic_look)
+        pages.add("Look", "palette", [
+            action("palette", "Theme…", self.edit_theme,
+                   "Background image, blur, tint, parallax, transparency, colours and style"),
+            classic])
+
+        self.gs_args = QLineEdit(ui.get("gamescope_args", ""))
+        self.gs_args.setPlaceholderText("empty = -f -W <screen width> -H <screen height>")
+        self.gs_args.editingFinished.connect(self.save_gamescope_args)
+        gamescope = SettingRow("monitor", "Gamescope options", "Used by a game's Gamescope checkbox",
+                               self.gs_args, 240)
+        gamescope.setToolTip("Arguments for the Gamescope checkbox, e.g.  -f -W 2560 -H 1440 -r 144")
+        pad, self.pad_cb = switch(
+            "gamepad-2", "Controller", "Move around Chira with a gamepad while its window is active",
+            ui.get("gamepad", True), self.set_gamepad,
+            "D-pad / left stick: move · A: press · B: back · X: right-click menu · Y: ⋯ menu or search · "
+            "LB/RB: main tabs · Start: Launch · Select: Game ⇄ Library. Arrow keys and Enter work too.")
+        pages.add("Games", "gamepad-2", [
+            pad,
+            action("sliders-horizontal", "New-game defaults…", self.edit_defaults,
+                   "Runtime, prefix and options a game gets the first time you open it"),
+            action("download", "Download Proton…", self.download_proton,
+                   "GE-Proton or UMU-Proton from GitHub (about 500 MB, no admin rights)"),
+            gamescope,
+            action("folders", "Folders && tools…", self.edit_folders,
+                   "Games folders, prefixes, Unity packages, VR runtimes"),
+            action("folder-cog", "Open shared prefix AppData", self.open_shared_appdata,
+                   "Saves and settings of games in the shared prefix"),
+            action("scroll-text", "Open logs folder",
+                   lambda: (LOG_DIR.mkdir(parents=True, exist_ok=True), open_path(LOG_DIR)),
+                   "Launcher and Proton logs of every game")])
+
+        adult, self.nsfw_cb = switch("shield", "Adult (18+) sites", "For covers, names and tags",
+                                     bool(ui.get("nsfw_sources", False)), self.set_nsfw, NSFW_HELP)
+        private, self.private_cb = switch(
+            "venetian-mask", "Private browser window", "Web pages open in incognito, out of your history",
+            PRIVATE_BROWSER[0], self.set_private_browser,
+            "Searches from Diagnose, Find cover and Find save game open in a private window, so they stay "
+            "out of your browser history")
+        ask, self.ask_save_cb = switch(
+            "message-circle-question-mark", "Ask before Get this save installs",
+            "Off: installs right away (what it replaces is backed up; Undo)",
+            ui.get("save_install_ask", True), self.set_ask_save,
+            "Find save game → Get this save: show where the files go and wait for Install")
         self.engine_combo = QComboBox()
         self.engine_combo.addItems(saves.ENGINE_NAMES)
-        self.engine_combo.setCurrentIndex(max(self.engine_combo.findText(
-            self.profiles.get("ui", {}).get("search_engine", "Google")), 0))
+        self.engine_combo.setCurrentIndex(max(self.engine_combo.findText(ui.get("search_engine", "Google")), 0))
         self.engine_combo.currentTextChanged.connect(self.set_search_engine)
-        er.addWidget(QLabel("Default search engine"))
-        er.addWidget(self.engine_combo)
-        er.addWidget(set_role(QLabel("for Find save game → Search in browser"), "hint"), 1)
-        widget(engine_row)
-        tool("Tag preferences…", self.edit_tag_prefs, "Liked ♥ and disliked ✕ tags (tint in the library, filter)")
-        tool("Name cleanup rules…", self.edit_name_rules, "Your own find → replace rules for game names")
-        section("Tool buttons")
+        from_cover, self.about_cover_cb = switch(
+            "scroll-text", "Cover and description from the same page",
+            "A cover you pick brings its page's description; a page you choose brings its cover",
+            ui.get("about_from_cover", True), self.set_about_from_cover,
+            "Find cover & name: the page the chosen cover came from (Steam, GOG, VNDB, DLsite, Ryuugames, "
+            "Otomi) becomes the game's description page, and Overview → Choose page… also takes that page's "
+            "cover. Off: the two are chosen separately (right-click a result → Use this page for the "
+            "description still works).")
+        pages.add("Library && web", "library-big", [
+            adult, private, from_cover,
+            SettingRow("search", "Default search engine", "For Find save game → Search in browser",
+                       self.engine_combo, 150),
+            ask,
+            action("globe", "Sites searched…", self.edit_sites,
+                   "Which sites Find cover, the cover fetch and Find save game ask"),
+            action("tags", "Tag preferences…", self.edit_tag_prefs,
+                   "Liked ♥ and disliked ✕ tags (tint in the library, filter)"),
+            action("replace", "Name cleanup rules…", self.edit_name_rules,
+                   "Your own find → replace rules for game names")])
+
         box = QWidget()
         grid = QGridLayout(box)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -594,11 +613,12 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         self.tool_actions = {}
         moves = QHBoxLayout()
-        for key, text, slot, tip in (("add", "Add…", self.add_tool, ""), ("edit", "Edit…", self.edit_tool, ""),
-                                     ("remove", "Remove", self.remove_tool, ""),
-                                     ("up", "▲", lambda: self.move_tool(-1), "Move up (first = the button's tool)"),
-                                     ("down", "▼", lambda: self.move_tool(1), "Move down")):
-            button = set_role(QPushButton(text), "secondary")
+        for key, text, name, slot, tip in (
+                ("add", "Add…", "plus", self.add_tool, ""), ("edit", "Edit…", "pencil", self.edit_tool, ""),
+                ("remove", "Remove", "trash", self.remove_tool, ""),
+                ("up", "", "chevron-up", lambda: self.move_tool(-1), "Move up (first = the button's tool)"),
+                ("down", "", "chevron-down", lambda: self.move_tool(1), "Move down")):
+            button = set_icon(set_role(QPushButton(text), "secondary"), name)
             button.clicked.connect(slot)
             button.setToolTip(tip)
             (moves if key in ("up", "down") else column).addWidget(button)
@@ -611,49 +631,21 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
                                "gets its own button by Launch; several share a Tools ▾ menu."), "hint")
         hint.setWordWrap(True)
         grid.addWidget(hint, 1, 0, 1, 2)
-        widget(box)
-        section("Gamescope")
-        self.gs_args = QLineEdit(self.profiles.get("ui", {}).get("gamescope_args", ""))
-        self.gs_args.setPlaceholderText("empty = -f -W <screen width> -H <screen height>")
-        self.gs_args.setToolTip("Arguments for the Gamescope checkbox, e.g.  -f -W 2560 -H 1440 -r 144")
-        self.gs_args.editingFinished.connect(self.save_gamescope_args)
-        widget(self.gs_args)
-        section("Ask AI")
-        tool("Remove helper…", self.remove_ai_helper,
-             "Delete the opencode copy this launcher downloaded (yours is kept)", role="danger")
-        self.tabs.addTab(self.scrolled(page), "Settings")
-        self.tabs.addTab(self.build_about_tab(), "About")
+        box.setContentsMargins(6, 4, 6, 4)
+        pages.add("Tool buttons", "wrench", [box])
 
-        # --- Always visible: launch row + status ---
-        row = QHBoxLayout()
-        self.launch_button = QPushButton("▶  Launch Game")
-        self.launch_button.setMinimumHeight(40)
-        self.launch_button.setDefault(True)
-        set_role(self.launch_button, "launch")
-        self.launch_button.clicked.connect(self.launch_game)
-        self.stop_button = QPushButton("■  Stop")
-        self.stop_button.setMinimumHeight(40)
-        self.stop_button.setEnabled(False)
-        set_role(self.stop_button, "danger")
-        self.stop_button.setToolTip("Stop everything running in this game's prefix")
-        self.stop_button.clicked.connect(self.stop_game)
-        self.diag_button = QPushButton("Diagnose")
-        self.diag_button.setMinimumHeight(40)
-        set_role(self.diag_button, "secondary")
-        self.diag_button.setToolTip("Why didn't it start / why did it crash? Reads the last launch's logs.")
-        self.diag_button.clicked.connect(self.diagnose)
-        self.tools_button = QPushButton("Tools")
-        self.tools_button.setMinimumHeight(40)
-        set_role(self.tools_button, "secondary")
-        self.tools_button.clicked.connect(self.run_first_tool)
-        row.addWidget(self.launch_button, 3)
-        row.addWidget(self.diag_button, 1)
-        row.addWidget(self.tools_button, 1)
-        row.addSpacing(12)
-        row.addWidget(self.stop_button, 1)
-        root.addLayout(row)
+        pages.add("Help", "circle-question-mark", [
+            action("wand-sparkles", "Run setup again…", self.run_setup, "The first-start questions"),
+            action("sparkles", "Ask AI: remove helper…", self.remove_ai_helper,
+                   "Delete the opencode copy this launcher downloaded (yours is kept)", role="danger")])
+        self.tint_selection(pages.index)
+        self.settings_pages = pages
+        self.tabs.addTab(pages, tab_icon("settings"), "Settings")
+        self.tabs.addTab(self.build_about_tab(), tab_icon("info"), "About")
+
         self.update_tools()
 
+        # --- Always visible: status line + running indicator ---
         row = QHBoxLayout()
         self.status = WrapLabel(grey=True)
         self.run_label = QLabel()
@@ -676,43 +668,20 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         page.setAutoFillBackground(False)
         return area
 
-    @staticmethod
-    def button_page():
-        """A tab page of sections and button + description rows (Tools, Settings)."""
-        page = QWidget()
-        box = QVBoxLayout(page)
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(6)
-        grid.setColumnStretch(1, 1)
-        box.addLayout(grid)
-        box.addStretch(1)
-        row = 0
-
-        def section(text):
-            nonlocal row
-            if row:
-                grid.setRowMinimumHeight(row, 12)
-                row += 1
-            grid.addWidget(set_role(QLabel(text), "section"), row, 0, 1, 2)
-            row += 1
-
-        def tool(text, slot, description, role="secondary"):
-            nonlocal row
-            button = set_role(QPushButton(text), role)
-            button.clicked.connect(slot)
-            grid.addWidget(button, row, 0)
-            grid.addWidget(set_role(QLabel(description), "hint"), row, 1)
-            row += 1
-            return button
-
-        def widget(w):
-            nonlocal row
-            grid.addWidget(w, row, 0, 1, 2)
-            row += 1
-            return w
-
-        return page, section, tool, widget
+    def set_classic_look(self, on):
+        """Settings → Look: the v0.1.0 look, or back to the style used before (Console by default)."""
+        cfg = dict(self.theme_cfg)
+        ui = self.profiles.setdefault("ui", {})
+        if on:
+            if cfg.get("ui_style") != "classic":
+                ui["style_before_classic"] = cfg.get("ui_style")
+            cfg["ui_style"] = "classic"
+        else:
+            import chira_styles
+            cfg["ui_style"] = ui.get("style_before_classic") or chira_styles.DEFAULT
+        self.apply_theme(cfg)
+        ui["theme"] = self.theme_cfg
+        write_json(PROFILES_FILE, self.profiles)
 
     @staticmethod
     def tint_selection(view):
@@ -727,20 +696,20 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
             self.set_status("This launcher has not installed an Ask AI helper"
                             + (" (an opencode you installed yourself is used)." if ocsetup.find() else "."), "info")
             return
-        box = QMessageBox(QMessageBox.Question, "Remove Ask AI helper",
-                          "Remove the opencode copy downloaded by this launcher?\n"
-                          "You can set it up again from Diagnose → Ask AI.", parent=self)
-        remove = set_role(box.addButton("Remove", QMessageBox.DestructiveRole), "danger")
-        box.addButton(QMessageBox.Cancel)
-        box.exec()
-        if box.clickedButton() is remove:
+        if ask(self, "Remove Ask AI helper", "Remove the opencode copy downloaded by this launcher?\n"
+               "You can set it up again from Diagnose → Ask AI.", "Remove", "Keep it", danger=True):
             ocsetup.uninstall()
             self.set_status("Ask AI helper removed", "ok")
 
     def set_status(self, text, kind="info"):
-        """Status line; kind = info | ok | warn | bad sets its colour."""
+        """Status line; kind = info | ok | warn | bad sets its colour. Green (ok) fades back to the muted
+        colour after 4 s, so green stays the Launch button's colour."""
         set_role(self.status, "status", kind=kind)
         self.status.setText(text)
+        if kind == "ok":
+            QTimer.singleShot(4000, lambda: self.status.text() == text
+                              and self.status.property("kind") == "ok"
+                              and set_role(self.status, "status", kind="info"))
 
     def refresh_protons(self):
         """Look for Proton builds again (after a download) and keep the chosen runtime selected."""
@@ -975,10 +944,76 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         lib.group_sort_key.cache_clear()
         self.refresh_library()
 
+    def load_sites_off(self):
+        off = self.profiles.get("ui", {}).get("sites_off", {})
+        covers.OFF.clear()
+        covers.OFF.update(off.get("covers", []))
+        saves.OFF.clear()
+        saves.OFF.update(off.get("saves", []))
+
+    def edit_sites(self):
+        off = self.profiles.get("ui", {}).get("sites_off", {})
+        dialog = SitesDialog(self, set(off.get("covers", [])), set(off.get("saves", [])))
+        if dialog.exec() != QDialog.Accepted:
+            return
+        result = dialog.sites_off()
+        if result == {"covers": sorted(off.get("covers", [])), "saves": sorted(off.get("saves", []))}:
+            return
+        if self.cover_job:
+            self.stop_covers()          # the workers read covers.OFF: don't mix results of both settings
+        self.profiles.setdefault("ui", {})["sites_off"] = result
+        write_json(PROFILES_FILE, self.profiles)
+        self.load_sites_off()
+        n = len(result["covers"]) + len(result["saves"])
+        self.set_status(f"Sites searched saved · {n} switched off" if n else "Sites searched saved · all on", "ok")
+
     def set_private_browser(self, on):
         PRIVATE_BROWSER[0] = bool(on)
         self.profiles.setdefault("ui", {})["private_browser"] = bool(on)
         write_json(PROFILES_FILE, self.profiles)
+
+    def set_ask_save(self, on):
+        self.profiles.setdefault("ui", {})["save_install_ask"] = bool(on)
+        write_json(PROFILES_FILE, self.profiles)
+
+    def set_about_from_cover(self, on):
+        self.profiles.setdefault("ui", {})["about_from_cover"] = bool(on)
+        write_json(PROFILES_FILE, self.profiles)
+
+    def set_gamepad(self, on):
+        self.profiles.setdefault("ui", {})["gamepad"] = bool(on)
+        write_json(PROFILES_FILE, self.profiles)
+        nav = getattr(self, "nav", None)
+        if nav is not None:
+            nav.use_pads(bool(on))
+
+    def pad_action(self, name, focus):
+        """Controller buttons beyond moving and A/B (chira_nav.Navigator.pad), in the main window."""
+        tabs = self.tabs
+        if name in ("lb", "rb"):
+            tabs.setCurrentIndex((tabs.currentIndex() + (1 if name == "rb" else -1)) % tabs.count())
+            tabs.tabBar().setFocus(Qt.TabFocusReason)
+        elif name == "select":
+            if tabs.currentWidget() is self.game_page:
+                self.back_to_library()
+            elif self.game:
+                self.open_game_page(str(self.game))
+        elif name == "start":
+            if self.game and self.launch_button.isEnabled() and tabs.currentWidget() in (self.game_page,
+                                                                                       self.library_page):
+                self.launch_button.click()
+        elif name == "y":
+            if tabs.currentWidget() is self.game_page:
+                self.page_more.showMenu()
+            elif tabs.currentWidget() is self.library_page:
+                self.focus_search()
+        elif name == "x":
+            view = self.library_list
+            if focus is view and view.currentIndex().isValid():
+                self.library_menu(view.visualRect(view.currentIndex()).center())
+            elif focus is not None:
+                from PySide6.QtTest import QTest
+                QTest.keyClick(focus, Qt.Key_Menu)
 
     def set_search_engine(self, name):
         self.profiles.setdefault("ui", {})["search_engine"] = name
@@ -989,7 +1024,6 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         write_json(PROFILES_FILE, self.profiles)
 
     def on_setting_changed(self, *_):
-        self.update_options_summary()
         if self.loading:
             return
         if self.sender() is self.runtime_combo:
@@ -1001,25 +1035,34 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         """Labels that summarise hidden tabs and the effective prefix."""
         vr_on = self.vr_combo.currentData() not in ("off", "session")
         self.wow64_cb.setEnabled(vr_on)
-        vr_index = self.tabs.indexOf(self.vr_page)
-        self.tabs.setTabText(vr_index, "VR ●" if vr_on else "VR")
-        self.tabs.tabBar().setTabTextColor(vr_index, QColor(theme.color("warning_text")) if vr_on
-                                           else self.palette().windowText().color())
+        if hasattr(self, "page_tabs"):      # VR on: the Launch settings tab says so (it's set there)
+            self.page_tabs.setTabText(1, "Launch settings · VR" if vr_on else "Launch settings")
+            self.page_tabs.tabBar().setTabTextColor(1, QColor(theme.color("warning_text")) if vr_on
+                                                    else self.palette().windowText().color())
+        self.update_vr_note()
         prefix_now = self.effective_prefix(self.game)[0] if self.game else None
-        if vr_on and self.runtime_combo.currentData() == "wine":
+        entry = self.library.get(self.game) if self.game else None
+        has_sim = bool(entry) and engines.VR_SIMULATOR in (entry.get("engine") or "").split(" · ")
+        if has_sim and self.vr_combo.currentData() == "off":
+            self.vr_hint.setText("This game ships Unity's built-in VR simulator: with VR Off it can start it and "
+                                 "play on the desktop, no headset (W A S D to move, hold right-click to look, "
+                                 "click to select). A game can ship it without using it; launch it to see.")
+            set_role(self.vr_hint, "hint")
+        elif has_sim and self.vr_combo.currentData() == "session":
+            self.vr_hint.setText("No headset? This game ships Unity's built-in VR simulator: pick Off (VR hidden "
+                                 "from the game) and it can start on the desktop with W A S D and the mouse.")
+            set_role(self.vr_hint, "hint")
+        elif vr_on and self.runtime_combo.currentData() == "wine":
             self.vr_hint.setText("⚠ VR modes need Proton: System Wine has no VR bridge.")
             set_role(self.vr_hint, "status", kind="warn")
         elif vr_on and self.wow64_cb.isChecked() and prefix_now is not None \
                 and prefix_now != self.dedicated_prefix_of(self.game):
             self.vr_hint.setText("⚠ WoW64 in a shared or named prefix: a prefix keeps the mode it was "
                                  "created with, and other games in it don't use WoW64. "
-                                 "Use a per-game prefix (Game tab → Prefix).")
+                                 "Use a per-game prefix (Prefix above).")
             set_role(self.vr_hint, "status", kind="warn")
-        elif vr_on:
-            self.vr_hint.setText("")
         else:
-            self.vr_hint.setText("Pick a VR mode to use one.")
-            set_role(self.vr_hint, "hint")
+            self.vr_hint.setText("")          # nothing to say: no line under the VR row
         self.vr_hint.setVisible(bool(self.vr_hint.text()))
 
         if self.game:
@@ -1101,86 +1144,30 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
                             "selected for now (saved only when you launch or pick one)", "warn")
         self.update_engine_label()
         self.update_game_cover()
+        self.diag_follow_game()
         self.load_review()
-
-    # ------------------------------------------------------
-    # Game tab adapts to the window height:
-    #   full    : options + rating + notes
-    #   no-notes: options only (rating and notes hidden)
-    #   compact : options folded into one button that opens them in a drop-down panel
-    # ------------------------------------------------------
-
-    NOTES_MIN = 70           # px of notes worth showing
+        self.update_hero()
 
     def eventFilter(self, obj, event):
         if obj is getattr(self, "game_page_ref", None) and event.type() == QEvent.Resize:
-            QTimer.singleShot(0, self.update_game_layout)
+            QTimer.singleShot(0, self.fit_hero)
         elif hasattr(self, "library_list") and obj is self.library_list.viewport() \
                 and event.type() == QEvent.Resize:
             QTimer.singleShot(0, self.fit_card_headers)
             QTimer.singleShot(0, self.update_sticky_header)
+            QTimer.singleShot(0, self.place_empty_box)
+        elif obj is getattr(self, "search_edit", None):
+            if event.type() == QEvent.Resize:
+                QTimer.singleShot(0, self.place_search_count)
+            elif event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress) and event.key() == Qt.Key_Escape:
+                if event.type() == QEvent.KeyPress:          # Esc: clear the search, then go to the list
+                    if obj.text():
+                        obj.clear()
+                    else:
+                        self.library_list.setFocus()
+                event.accept()
+                return True
         return super().eventFilter(obj, event)
-
-    def update_game_layout(self):
-        grid, page = self.game_grid, self.game_page
-        top = grid.cellRect(5, 1).bottom()
-        if top <= 0:
-            return
-        m = grid.contentsMargins()
-        sp = max(grid.verticalSpacing(), 0)
-        options_h = self.options_panel.sizeHint().height()
-        rating_h = self.rating_row.sizeHint().height()
-        need_mid = top + 8 + sp + options_h + m.bottom() + sp
-        need_full = need_mid + 8 + sp + rating_h + sp + self.NOTES_MIN
-        h = page.height()
-        mode = "full" if h >= need_full else "no-notes" if h >= need_mid else "compact"
-        if mode == self.game_mode and (mode == "compact" or self.options_panel.parent() is page):
-            return
-        self.game_mode = mode
-        for w in (self.rating_label, self.rating_row, self.notes_label, self.notes_edit):
-            w.setVisible(mode == "full")
-        compact = mode == "compact"
-        self.options_label.setAlignment(Qt.AlignRight | (Qt.AlignVCenter if compact else Qt.AlignTop))
-        self.options_label.setContentsMargins(0, 0 if compact else 5, 0, 0)
-        if compact:
-            self.options_panel.hide()
-            self.options_button.show()
-            self.update_options_summary()
-        else:
-            if self.options_panel.parent() is not page:
-                self.options_popup.hide()
-                self.options_popup.layout().removeWidget(self.options_panel)
-                self.options_panel.setParent(page)
-                grid.addWidget(self.options_panel, 7, 1, 1, 3)
-            self.options_panel.show()
-            self.options_button.hide()
-
-    def update_options_summary(self):
-        if not hasattr(self, "options_button"):
-            return
-        parts = []
-        text = self.options_edit.text().strip()
-        if text:
-            parts.append(text if len(text) <= 40 else text[:38] + "…")
-        for cb, short in ((self.jp_cb, "JP locale"), (self.protonlog_cb, "Proton log"),
-                          (self.gamescope_cb, "Gamescope"), (self.nvapi_cb, "NVAPI off")):
-            if cb.isChecked():
-                parts.append(short)
-        self.options_button.setText((" · ".join(parts) if parts else "none") + "   ▾")
-
-    def show_options_popup(self):
-        pop = self.options_popup
-        if self.options_panel.parent() is not pop:
-            self.game_grid.removeWidget(self.options_panel)
-            pop.layout().addWidget(self.options_panel)
-        self.options_panel.show()
-        width = max(self.options_button.width(), 420)
-        pop.setFixedWidth(width)
-        pop.adjustSize()
-        pos = self.options_button.mapToGlobal(QPoint(0, self.options_button.height()))
-        pop.move(pos)
-        pop.show()
-        self.options_edit.setFocus()
 
     def new_game_settings(self, exe=None):
         old = exe is not None and str(exe) in self.profiles.get("ui", {}).get("vr_session_games", [])
@@ -1310,8 +1297,8 @@ class Launcher(LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
             problem = core.check_prefix_folder(path) if path else None
             if problem:
                 message, suggestion = problem
-                if suggestion and QMessageBox.question(
-                        self, "Prefix folder", f"{message}\n\nUse {suggestion} instead?") == QMessageBox.Yes:
+                if suggestion and ask(self, "Prefix folder", f"{message}\n\nUse {suggestion} instead?",
+                                      "Use that folder"):
                     path = str(suggestion)
                 else:
                     if not suggestion:
@@ -1400,6 +1387,9 @@ def main():
         QMessageBox.information(None, APP_NAME, f"{APP_NAME} is already running.")
         sys.exit(0)
     window = Launcher()
+    import chira_nav
+    window.nav = chira_nav.Navigator(app, window)      # arrow keys everywhere; the controller
+    window.nav.use_pads(window.profiles.get("ui", {}).get("gamepad", True))
     lib.ON_SAVE_ERROR = lambda path, error: window.set_status(
         f"⚠ Could not save {Path(path).name}: {error}", "bad")
     window.show()

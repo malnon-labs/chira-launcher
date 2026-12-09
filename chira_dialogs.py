@@ -1,5 +1,11 @@
 """Dialogs and small widgets of the launcher."""
 from chira_common import *  # noqa: F401,F403
+from PySide6.QtCore import QRect, QStandardPaths
+from PySide6.QtWidgets import QAbstractButton, QSizePolicy
+from PySide6.QtGui import QKeySequence, QShortcut
+import html
+from PySide6.QtGui import QFontMetrics
+from chira_icons import icon, menu_icon, set_icon
 
 
 
@@ -27,6 +33,8 @@ class CoverPicker(QDialog):
         self.generation = 0
         self.result_bytes = None
         self.result_title = None
+        self.result_page = None          # the page the chosen cover came from (covers.page_of)
+        self.about_choice = None         # right-click → Use this page for the description
         self.is_open = True
         self.picked = False          # True once the user chose a cover (click, keys, paste, file, drop)
         try:
@@ -37,11 +45,18 @@ class CoverPicker(QDialog):
 
         box = QVBoxLayout(self)
         row = QHBoxLayout()
-        self.query = QLineEdit(lib.search_query(entry)[0])
+        self.query = QLineEdit((lib.cover_queries(entry) or [entry.get("name", "")])[0])
         self.query.returnPressed.connect(self.search)
-        go = QPushButton("Search")
+        go = set_icon(QPushButton("Search"), "search")
         go.clicked.connect(self.search)
+        names = set_icon(QPushButton("Names"), "list")
+        names.setToolTip("Search with another name of this game: the title in its files, the exe name, "
+                         "a folder name…")
+        self.names_menu = QMenu(names)
+        self.names_menu.aboutToShow.connect(self.fill_names_menu)
+        names.setMenu(self.names_menu)
         row.addWidget(self.query, 1)
+        row.addWidget(names)
         row.addWidget(go)
         box.addLayout(row)
 
@@ -59,6 +74,8 @@ class CoverPicker(QDialog):
         self.grid.itemDoubleClicked.connect(lambda *_: (setattr(self, "picked", True), self.accept()))
         self.grid.itemClicked.connect(lambda *_: setattr(self, "picked", True))
         self.grid.itemActivated.connect(lambda *_: setattr(self, "picked", True))
+        self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self.result_menu)
         box.addWidget(self.grid, 1)
 
         self.generic = (entry["name"].lower() in lib.GENERIC_NAMES or len(entry["name"]) < 4)
@@ -72,7 +89,7 @@ class CoverPicker(QDialog):
         self.title_button.setEnabled(False)
         self.title_button.clicked.connect(self.use_result_title)
         name_row.addWidget(self.title_button)
-        self.english_button = QPushButton("To English")
+        self.english_button = set_icon(QPushButton("To English"), "languages")
         self.english_button.setToolTip("Machine-translate the name (Japanese → English)")
         self.english_button.clicked.connect(self.translate_name)
         name_row.addWidget(self.english_button)
@@ -99,12 +116,33 @@ class CoverPicker(QDialog):
 
         self.search(first=True)
 
+    def fill_names_menu(self):
+        menu = self.names_menu
+        menu.clear()
+        current = self.query.text().strip().lower()
+        last = None
+        for where, name in lib.name_sources(self.entry):
+            group = where.split(",")[0]
+            if group != last:
+                menu.addSection(group)
+                last = group
+            label = name.replace("&", "&&") + ("   (as it is)" if where.endswith("as it is") else "")
+            act = menu.addAction(label, lambda n=name: self.search_name(n))
+            act.setCheckable(True)
+            act.setChecked(name.lower() == current)
+        if menu.isEmpty():
+            menu.addAction("No other names found").setEnabled(False)
+
+    def search_name(self, name):
+        self.query.setText(name)
+        self.search()
+
     def search(self, first=False):
         self.generation += 1
         generation = self.generation
         self.grid.clear()
         self.status.setText("Searching…")
-        queries = [self.query.text().strip()] if not first else lib.search_query(self.entry)
+        queries = [self.query.text().strip()] if not first else lib.cover_queries(self.entry)
         path = self.entry["path"]
 
         def deliver(function, *args):
@@ -190,7 +228,7 @@ class CoverPicker(QDialog):
             return
         item = QListWidgetItem(icon, f"{candidate['source']}: {candidate['title']}")
         item.setToolTip(f"{candidate['title']}\n{candidate['source']} {candidate.get('id', '')}")
-        item.setData(Qt.UserRole, (data, candidate["title"]))
+        item.setData(Qt.UserRole, (data, candidate["title"], candidate))
         self.grid.addItem(item)
         if self.grid.count() == 1:
             self.grid.setCurrentRow(0)
@@ -247,8 +285,30 @@ class CoverPicker(QDialog):
             if self.new_name() or self.grid.count():   # name change only (or nothing): cover stays
                 super().accept()
             return
-        self.result_bytes, self.result_title = item.data(Qt.UserRole)
+        self.result_bytes, self.result_title, candidate = item.data(Qt.UserRole)
+        self.result_page = covers.page_of(candidate)
         super().accept()
+
+    def result_menu(self, position):
+        item = self.grid.itemAt(position)
+        if item is None:
+            return
+        candidate = item.data(Qt.UserRole)[2]
+        link = covers.page_link(candidate)
+        menu = QMenu(self)
+        opened = menu.addAction(menu_icon("globe"), "Open its page ↗", lambda: open_private(link))
+        opened.setEnabled(bool(link))
+        if not link:
+            opened.setText("Open its page ↗ (an image search result has no page)")
+        if candidate.get("source") in covers.ABOUT_READERS and covers.page_of(candidate):
+            menu.addAction(menu_icon("scroll-text"), "Use this page for the description",
+                           lambda: self.choose_about(candidate))
+        menu.exec(self.grid.viewport().mapToGlobal(position))
+
+    def choose_about(self, candidate):
+        self.about_choice = covers.page_of(candidate)
+        self.status.setText(f"The description and screenshots will come from {candidate['source']}: "
+                            f"{candidate['title']} (after OK).")
 
     def done(self, result):
         self.is_open = False      # late results from the search thread are dropped
@@ -340,7 +400,7 @@ class TagDialog(QDialog):
                               "in the background).")
             return
         entry = self.entries[0]
-        path, queries = entry["path"], lib.search_query(entry)
+        path, queries = entry["path"], lib.cover_queries(entry)
         self.refetch.setEnabled(False)
         self.info.setText("Fetching tags from " + ("DLsite, F95zone, Ryuugames, Otomi, " if covers.NSFW else "")
                           + "Steam, GOG, Epic, itch.io, VNDB…")
@@ -543,6 +603,289 @@ class DefaultsDialog(QDialog):
         return v
 
 
+def kicker_label(text):
+    """A small uppercase, muted heading (panel titles); size and weight come from the stylesheet (a role's
+    stylesheet would drop font capitalisation set in code, so the text itself is upper-cased)."""
+    return set_role(QLabel(text.replace("&&", "&").upper()), "kicker")
+
+
+class ActionRow(QPushButton):
+    """A flat, full-width clickable row: an optional icon (set_icon), title, a muted one-line description under
+    it, and › on the right (▾ when it opens a menu). Drawn by hand, so the button styles never box it in."""
+    ICON = 20
+
+    def __init__(self, title, description="", role="secondary", compact=False):
+        super().__init__(title)
+        self.compact = compact          # one line (a grid tile): the description is only the hover help
+        self.description = "" if compact else description
+        self.kind = role
+        self.setToolTip(description)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setFocusPolicy(Qt.TabFocus)
+
+    def sizeHint(self):
+        fm = self.fontMetrics()
+        lines = 1 if self.compact else 2
+        return QSize(fm.horizontalAdvance(self.text()) + 60 + self.icon_room(), fm.height() * lines + 16)
+
+    def icon_room(self):
+        return 0 if self.icon().isNull() else self.ICON + 12
+
+    def minimumSizeHint(self):
+        return QSize(100 if self.compact else 120, self.sizeHint().height())
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        pal = self.palette()
+        r = self.rect()
+        hovered = self.underMouse() and self.isEnabled()
+        if self.isDown():
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.color("pressed_tint")))
+            p.drawRoundedRect(QRectF(r), 8, 8)
+        elif hovered:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.color("hover_tint")))
+            p.drawRoundedRect(QRectF(r), 8, 8)
+        if self.hasFocus():
+            p.setPen(QColor(theme.color("accent")))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(r).adjusted(1, 1, -1, -1), 8, 8)
+        text = QColor(pal.windowText().color())
+        if self.kind == "danger":
+            text = QColor(theme.color("danger_text"))
+        if not self.isEnabled():
+            text.setAlphaF(0.45)
+        muted = QColor(text)
+        muted.setAlphaF(text.alphaF() * 0.62)
+        fm = self.fontMetrics()
+        title_font = QFont(self.font())
+        title_font.setWeight(QFont.Medium)
+        arrow = "▾" if self.menu() is not None else "›"
+        right = 28
+        p.setFont(title_font)
+        p.setPen(text)
+        line = fm.height()
+        top = (r.height() - (line * 2 if self.description else line)) // 2
+        left = 10 + self.icon_room()
+        if left > 10:
+            mode = QIcon.Normal if self.isEnabled() else QIcon.Disabled
+            self.icon().paint(p, QRect(12, (r.height() - self.ICON) // 2, self.ICON, self.ICON),
+                              Qt.AlignCenter, mode)
+        title = self.text().replace("&&", "&").replace(" ▾", "")
+        p.drawText(QRect(left, top, r.width() - right - left, line), Qt.AlignLeft | Qt.AlignVCenter,
+                   QFontMetrics(title_font).elidedText(title, Qt.ElideRight, r.width() - right - left))
+        if self.description:
+            small = QFont(self.font())
+            small.setPointSizeF(max(7.5, self.font().pointSizeF() - 1))
+            p.setFont(small)
+            p.setPen(muted)
+            p.drawText(QRect(left, top + line, r.width() - right - left, line), Qt.AlignLeft | Qt.AlignVCenter,
+                       QFontMetrics(small).elidedText(self.description, Qt.ElideRight, r.width() - right - left))
+        p.setFont(title_font)
+        p.setPen(muted)
+        p.drawText(QRect(r.width() - right, 0, right - 8, r.height()), Qt.AlignRight | Qt.AlignVCenter, arrow)
+
+
+class Switch(QAbstractButton):
+    """An on/off switch (a checkable button: toggled / setChecked like a QCheckBox). Accent track when on."""
+
+    def __init__(self, on=False):
+        super().__init__()
+        self.setCheckable(True)
+        self.setChecked(on)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(40, 22)
+        self.setFocusPolicy(Qt.TabFocus)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        on = self.isChecked()
+        text = QColor(self.palette().windowText().color())
+        if on:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.color("accent")))
+        else:
+            border = QColor(text)
+            border.setAlphaF(0.45)
+            p.setPen(border)
+            p.setBrush(Qt.NoBrush)
+        if not self.isEnabled():
+            p.setOpacity(0.45)
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        d = r.height() - 6
+        x = r.right() - d - 3 if on else r.left() + 3
+        knob = QColor("#ffffff") if on else QColor(text)
+        if not on:
+            knob.setAlphaF(0.7)
+        p.setPen(Qt.NoPen)
+        p.setBrush(knob)
+        p.drawEllipse(QRectF(x, r.top() + 3, d, d))
+        if self.hasFocus():
+            p.setPen(QColor(theme.color("accent")))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 11, 11)
+
+
+class SettingRow(QFrame):
+    """A settings row in the ActionRow look: icon · title over a muted description · the control on the right
+    (a Switch, a dropdown, a text field). Clicking a switch row anywhere flips the switch."""
+
+    def __init__(self, icon_name, title, description="", control=None, control_width=None):
+        super().__init__()
+        self.control = control
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 6, 10, 6)
+        row.setSpacing(12)
+        self.setMinimumHeight(self.fontMetrics().height() * 2 + 16)      # as tall as an ActionRow
+        self.icon_name = icon_name
+        self.pic = QLabel()
+        self.pic.setFixedWidth(ActionRow.ICON)
+        row.addWidget(self.pic)
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        self.title = QLabel(title)
+        f = self.title.font()
+        f.setWeight(QFont.Medium)
+        self.title.setFont(f)
+        texts.addWidget(self.title)
+        self.description = QLabel(description)
+        self.description.setWordWrap(True)
+        self.description.setVisible(bool(description))
+        texts.addWidget(self.description)
+        row.addLayout(texts, 1)
+        self.restyle()
+        if control is not None:
+            if control_width:
+                control.setFixedWidth(control_width)
+            row.addWidget(control, 0, Qt.AlignVCenter)
+            if isinstance(control, Switch):
+                self.setCursor(Qt.PointingHandCursor)
+
+    def restyle(self):
+        """Description in the text colour at 62 % and one point smaller, like ActionRow's; the icon in the
+        text colour (drawn again when the theme changes)."""
+        self.pic.setPixmap(icon(self.icon_name, self.title).pixmap(QSize(ActionRow.ICON, ActionRow.ICON)))
+        text = self.palette().windowText().color()
+        pt = max(7.5, self.font().pointSizeF() - 1)
+        self.description.setStyleSheet(f"QLabel {{ color: rgba({text.red()},{text.green()},{text.blue()},0.62); "
+                                       f"font-size: {pt}pt; background: transparent; }}")
+
+    def changeEvent(self, event):
+        if event.type() in (QEvent.PaletteChange, QEvent.FontChange, QEvent.StyleChange):
+            self.restyle()
+        super().changeEvent(event)
+
+    def showEvent(self, event):
+        self.restyle()                  # the theme may have changed while the row was hidden
+        super().showEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if isinstance(self.control, Switch) and event.button() == Qt.LeftButton and self.control.isEnabled():
+            self.control.toggle()
+        super().mouseReleaseEvent(event)
+
+    def setToolTip(self, text):
+        super().setToolTip(text)
+        if self.control is not None:
+            self.control.setToolTip(text)
+
+
+class SidePages(QWidget):
+    """Pages with a list of their names (and icons) on the left, as wide as the longest name: a click shows
+    that page alone. add(title, icon, widgets) puts the widgets in one panel headed by the title."""
+
+    def __init__(self, scrolled):
+        super().__init__()
+        self.scrolled = scrolled
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self.index = QListWidget()
+        self.index.setObjectName("sectionIndex")
+        self.index.setFrameShape(QFrame.NoFrame)
+        self.index.setIconSize(QSize(18, 18))
+        self.index.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.index.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.stack = QStackedWidget()
+        self.index.currentRowChanged.connect(self.stack.setCurrentIndex)
+        row.addWidget(self.index)
+        row.addWidget(self.stack, 1)
+        self.icons = []
+
+    def add(self, title, icon_name, widgets):
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(8, 8, 8, 8)
+        box = QFrame()
+        set_role(box, "panel")
+        inner = QVBoxLayout(box)
+        inner.setContentsMargins(6, 10, 6, 8)
+        inner.setSpacing(0)
+        heading = kicker_label(title)
+        heading.setContentsMargins(6, 0, 0, 4)
+        inner.addWidget(heading)
+        for w in widgets:
+            inner.addWidget(w)
+        lay.addWidget(box)
+        lay.addStretch(1)
+        self.stack.addWidget(self.scrolled(body))
+        item = QListWidgetItem(menu_icon(icon_name), title.replace("&&", "&"))
+        item.setSizeHint(QSize(0, self.index.fontMetrics().height() + 18))
+        self.index.addItem(item)
+        self.icons.append(icon_name)
+        names = [self.index.item(i).text() for i in range(self.index.count())]
+        # longest name + icon + item padding (stylesheet: 10 px a side) + list padding + air
+        self.index.setFixedWidth(max(self.index.fontMetrics().horizontalAdvance(n) for n in names) + 68)
+        if self.index.currentRow() < 0:
+            self.index.setCurrentRow(0)
+        return body
+
+    def changeEvent(self, event):
+        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange):     # icons follow the theme's text colour
+            for i, name in enumerate(self.icons):
+                self.index.item(i).setIcon(menu_icon(name))
+        super().changeEvent(event)
+
+
+class SideBySide(QWidget):
+    """Child widgets in one row when the width allows (each needs about `min_each` px), else stacked."""
+
+    def __init__(self, widgets, min_each=320, spacing=16, columns=None):
+        super().__init__()
+        self.widgets, self.min_each, self.columns = list(widgets), min_each, 0
+        self.max_columns = columns or len(self.widgets)
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(spacing)
+        self.grid.setVerticalSpacing(6)
+        self.arrange()
+
+    def arrange(self):
+        width = self.width()
+        n = len(self.widgets)
+        columns = max(1, min(self.max_columns, width // self.min_each)) if width > 0 else 1
+        if columns > 1 and n % columns:          # 3 of 4 in a row leaves one alone: use 2
+            columns = max(c for c in range(1, columns + 1) if n % c == 0)
+        if columns == self.columns:
+            return
+        self.columns = columns
+        for w in self.widgets:
+            self.grid.removeWidget(w)
+        for i, w in enumerate(self.widgets):
+            self.grid.addWidget(w, i // columns, i % columns, Qt.AlignTop)
+        for c in range(n):
+            self.grid.setColumnStretch(c, 1 if c < columns else 0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+
 class StarRating(QWidget):
     """Five clickable stars; click the current value again to clear it."""
     changed = Signal(int)
@@ -553,7 +896,8 @@ class StarRating(QWidget):
         self.hover = 0
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("Your rating (click the same star again to clear)")
+        self.setToolTip("Your rating (click the same star again to clear; ← → or 0–5 with the keyboard)")
+        self.setFocusPolicy(Qt.StrongFocus)
         f = self.font()
         f.setPointSizeF(f.pointSizeF() * 1.5 if f.pointSizeF() > 0 else 15)
         self.setFont(f)
@@ -574,6 +918,22 @@ class StarRating(QWidget):
     def leaveEvent(self, event):
         self.hover = 0
         self.update()
+
+    def nav_state(self):            # chira_nav: ← → change the rating; at 0 / 5 they move on
+        return self.value
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key in (Qt.Key_Left, Qt.Key_Right):
+            value = max(0, min(5, self.value + (1 if key == Qt.Key_Right else -1)))
+        elif Qt.Key_0 <= key <= Qt.Key_5:
+            value = key - Qt.Key_0
+        else:
+            return super().keyPressEvent(event)
+        if value != self.value:
+            self.value = value
+            self.update()
+            self.changed.emit(value)
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.LeftButton or not self.isEnabled():
@@ -705,6 +1065,96 @@ class TagPrefsDialog(QDialog):
         return liked, disliked
 
 
+class SitesDialog(QDialog):
+    """Which sites Find cover, the automatic cover / name / tag fetch and Find save game ask. All are on by
+    default; a site that is off is skipped, so the fetch is also faster. Adult sites are only listed while the
+    adult-sites switch is on (they are never asked otherwise); their own on/off choice is kept meanwhile."""
+
+    def __init__(self, parent, cover_off, save_off):
+        super().__init__(parent)
+        self.setWindowTitle("Sites searched")
+        box, outer = scroll_body(self)
+        info = set_role(QLabel("Untick a site to stop asking it. Fewer sites make the automatic fetch faster."),
+                        "hint")
+        info.setWordWrap(True)
+        box.addWidget(info)
+        self.boxes = {"covers": {}, "saves": {}}
+        self.hidden_off = {"covers": set(), "saves": set()}     # adult sites not shown: their choice stays
+        for key, title, sites, off, adult in (
+                ("covers", "Covers, names and tags", covers.SITES, cover_off, covers.NSFW_SOURCES),
+                ("saves", "Save games", saves.SITES, save_off, {"doujin-savedata.blog.jp"})):
+            box.addWidget(set_role(QLabel(title), "section"))
+            grid = QGridLayout()
+            shown = [site for site in sites if covers.NSFW or site not in adult]
+            self.hidden_off[key] = {site for site in off if site not in shown}
+            for n, site in enumerate(shown):
+                cb = QCheckBox(site)
+                cb.setChecked(site not in off)
+                self.boxes[key][site] = cb
+                grid.addWidget(cb, n // 2, n % 2)
+            box.addLayout(grid)
+            row = QHBoxLayout()
+            for text, state in (("All", True), ("None", False)):
+                b = set_role(QPushButton(text), "secondary")
+                b.clicked.connect(lambda _=False, k=key, st=state: [cb.setChecked(st) for cb in
+                                                                    self.boxes[k].values()])
+                row.addWidget(b)
+            row.addStretch(1)
+            box.addLayout(row)
+        if not covers.NSFW:
+            note = set_role(QLabel("Adult sites are listed here when “Adult (18+) sites” is on."), "hint")
+            note.setWordWrap(True)
+            box.addWidget(note)
+        box.addStretch(1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        set_role(buttons.button(QDialogButtonBox.Save), "primary")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+        guard_wheel(self)
+        fit_to_screen(self)
+
+    def sites_off(self):
+        """{"covers": [sites off], "saves": [sites off]}"""
+        return {key: sorted({site for site, cb in boxes.items() if not cb.isChecked()} | self.hidden_off[key])
+                for key, boxes in self.boxes.items()}
+
+
+class FolderOrderDialog(QDialog):
+    """Drag the folders into the order the library shows them in (By folder)."""
+
+    def __init__(self, parent, groups):
+        super().__init__(parent)
+        self.setWindowTitle("Folder order")
+        self.resize(380, 520)
+        self.reset = False
+        box = QVBoxLayout(self)
+        info = set_role(QLabel("Drag a folder up or down. The library shows them in this order."), "hint")
+        info.setWordWrap(True)
+        box.addWidget(info)
+        self.list = QListWidget()
+        self.list.setDragDropMode(QListWidget.InternalMove)
+        self.list.setDefaultDropAction(Qt.MoveAction)
+        for g in groups:
+            self.list.addItem(g)
+        box.addWidget(self.list, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        set_role(buttons.button(QDialogButtonBox.Save), "primary")
+        auto = buttons.addButton("Automatic order", QDialogButtonBox.ResetRole)
+        auto.setToolTip("Forget the custom order: dated folders newest first, then the rest by name")
+        auto.clicked.connect(self.use_automatic)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        box.addWidget(buttons)
+
+    def use_automatic(self):
+        self.reset = True
+        self.accept()
+
+    def order(self):
+        return [] if self.reset else [self.list.item(i).text() for i in range(self.list.count())]
+
+
 class NameRulesDialog(QDialog):
     """Regex find → replace rules for game names, with a live preview on the library."""
 
@@ -730,9 +1180,9 @@ class NameRulesDialog(QDialog):
         self.table.itemChanged.connect(self.preview)
         box.addWidget(self.table, 1)
         row = QHBoxLayout()
-        add = set_role(QPushButton("Add rule"), "secondary")
+        add = set_icon(set_role(QPushButton("Add rule"), "secondary"), "plus")
         add.clicked.connect(lambda: self.add_row({"find": "", "replace": "", "on": True}, edit=True))
-        remove = set_role(QPushButton("Remove rule"), "secondary")
+        remove = set_icon(set_role(QPushButton("Remove rule"), "secondary"), "minus")
         remove.clicked.connect(self.remove_row)
         examples = set_role(QPushButton("Examples ▾"), "secondary")
         menu = QMenu(examples)
@@ -1033,7 +1483,7 @@ class AISetupDialog(QDialog):
         row.addStretch(1)
         self.later = QPushButton("Not now")
         self.later.clicked.connect(self.reject)
-        self.go = QPushButton("Update" if update else "Set it up for me")
+        self.go = set_icon(QPushButton("Update" if update else "Set it up for me"), "download")
         self.go.setDefault(True)
         set_role(self.go, "download")
         self.go.clicked.connect(self.start)
@@ -1136,7 +1586,7 @@ class ProtonSetupDialog(QDialog):
         row.addStretch(1)
         self.later = QPushButton("Not now")
         self.later.clicked.connect(self.reject)
-        self.go = set_role(QPushButton("Download and install"), "download")
+        self.go = set_icon(set_role(QPushButton("Download and install"), "download"), "download")
         self.go.setDefault(True)
         self.go.clicked.connect(self.start)
         for b in (self.later, self.go):
@@ -1264,7 +1714,7 @@ class DiagnoseDialog(QDialog):
         self.query.setPlaceholderText("Search terms")
         self.query.returnPressed.connect(lambda: self.search(self.SEARCH[0][1]))
         row.addWidget(self.query, 1)
-        search = QPushButton("Search ↗")
+        search = set_icon(QPushButton("Search"), "external-link")
         search.setToolTip("Opens a private browser window. Paths and addresses are already removed.")
         search.clicked.connect(lambda: self.search(self.SEARCH[0][1]))
         menu = QMenu(search)
@@ -1276,6 +1726,7 @@ class DiagnoseDialog(QDialog):
             "https://www.google.com/search?q=" + quote(f'"{self.name}" proton linux')))
         more = QToolButton()
         more.setText("▾")
+        more.setToolTip("Other sites")
         more.setMenu(menu)
         more.setPopupMode(QToolButton.InstantPopup)
         row.addWidget(search)
@@ -1304,15 +1755,15 @@ class DiagnoseDialog(QDialog):
         box.addLayout(row)
 
         row = QHBoxLayout()
-        self.logs_button = QPushButton("Open log ▾")
+        self.logs_button = set_icon(QPushButton("Open log"), "file-text")
         self.logs_menu = QMenu(self.logs_button)
         self.logs_button.setMenu(self.logs_menu)
         row.addWidget(self.logs_button)
-        copy = QPushButton("Copy report")
+        copy = set_icon(QPushButton("Copy report"), "copy")
         copy.setToolTip("Copies the findings and error lines, e.g. to paste into a forum post or an AI chat.")
         copy.clicked.connect(self.copy_report)
         row.addWidget(copy)
-        self.ask = QPushButton("Ask AI")
+        self.ask = set_icon(QPushButton("Ask AI"), "sparkles")
         set_role(self.ask, "primary")
         self.ask.setToolTip("Runs opencode (web search only; shell and file access are blocked) with the "
                             "cleaned report, the game's name, engine and runtime. Takes about 20–90 s.")
@@ -1330,7 +1781,7 @@ class DiagnoseDialog(QDialog):
                          if alive(self) and isinstance(tag, str) else None)
         row.addWidget(self.ask)
         row.addWidget(self.model)
-        self.relaunch = QPushButton("Relaunch with Proton log")
+        self.relaunch = set_icon(QPushButton("Relaunch with Proton log"), "rotate-ccw")
         self.relaunch.setToolTip("Launches once with PROTON_LOG=1 (detailed, can be large); "
                                  "your saved options are not changed.")
         self.relaunch.clicked.connect(lambda: self.done(self.RELAUNCH))
@@ -1528,7 +1979,8 @@ class DiagnoseDialog(QDialog):
         folder = prepare_ai_dir()
         prompt = AI_PROMPT.format(context=self.context, report=self.report_text())
         self.views.setCurrentWidget(self.answer)
-        self.ask.setText("■ Stop AI")
+        self.ask.setText("Stop AI")
+        set_icon(self.ask, "square")
         set_role(self.ask, "danger")
         self.ask.setToolTip("Stop the AI search")
         self.model.setEnabled(False)
@@ -1598,6 +2050,7 @@ class DiagnoseDialog(QDialog):
         self.views.setTabText(1, "AI answer")
         self.model.setEnabled(True)
         self.ask.setText("Ask AI")
+        set_icon(self.ask, "sparkles")
         self.ask.setToolTip("Ask again (e.g. after ticking more facts or picking another model)")
         set_role(self.ask, "primary")
         if getattr(self, "stopped", False):
@@ -1654,8 +2107,11 @@ class DiagnoseDialog(QDialog):
 class SaveFinder(QDialog):
     """Search save-sharing sites for the game's saves; open a hit in the browser; open the save folder."""
 
-    def __init__(self, parent, entry, folders, engine="Google"):
+    def __init__(self, parent, entry, folders, engine="Google", appdata=None, ui=None, save_ui=None):
         super().__init__(parent)
+        self.appdata = appdata
+        self.ui, self.save_ui = ui, save_ui
+        self.engine_name = engine if engine in saves.ENGINE_NAMES else saves.ENGINE_NAMES[0]
         self.setWindowTitle(f"Find save game — {entry['name']}")
         self.resize(680, 440)
         self.entry = entry
@@ -1668,7 +2124,7 @@ class SaveFinder(QDialog):
         self.query.setPlaceholderText("Automatic: RJ code, Japanese title, name — or type your own search")
         self.query.setClearButtonEnabled(True)
         self.query.returnPressed.connect(self.search)
-        go = set_role(QPushButton("Search"), "primary")
+        go = set_icon(set_role(QPushButton("Search"), "primary"), "search")
         go.clicked.connect(self.search)
         row.addWidget(self.query, 1)
         row.addWidget(go)
@@ -1678,7 +2134,7 @@ class SaveFinder(QDialog):
         self.status.setWordWrap(True)
         box.addWidget(self.status)
         self.list = QListWidget()
-        self.list.itemDoubleClicked.connect(self.open_item)
+        self.list.itemDoubleClicked.connect(lambda *_: self.get_save())
         box.addWidget(self.list, 1)
 
         note = set_role(QLabel("Back up your own save folder before copying a downloaded save into it. "
@@ -1690,31 +2146,34 @@ class SaveFinder(QDialog):
         box.addWidget(note)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        open_button = buttons.addButton("Open", QDialogButtonBox.ActionRole)
-        open_button.setToolTip("Open the selected page in the browser (double-click works too)")
-        open_button.clicked.connect(lambda: self.open_item(self.list.currentItem()))
-        self.engine = QComboBox()
-        self.engine.addItems(saves.ENGINE_NAMES)
-        self.engine.setCurrentIndex(max(self.engine.findText(engine), 0))
-        self.engine.setToolTip("Search engine for Search in browser (default: Settings → Library)")
-        web = buttons.addButton("Search in browser ▾", QDialogButtonBox.ActionRole)
-        self.web_menu = QMenu(web)
+        more = buttons.addButton("⋯", QDialogButtonBox.ActionRole)
+        more.setToolTip("More: search in the browser, a save you already have, the save folder")
+        more_menu = QMenu(more)
+        self.web_menu = more_menu.addMenu("Search in browser")
         self.web_menu.aboutToShow.connect(self.fill_web_menu)      # built from the current search text
-        web.setMenu(self.web_menu)
-        folder = buttons.addButton("Save folder ▾", QDialogButtonBox.ActionRole)
-        folder_menu = QMenu(folder)
+        more_menu.addSeparator()
+        more_menu.addAction("Install a save file I already have…", self.install_file)
+        more_menu.addAction("Install a folder of save files…", self.install_folder)
+        more_menu.addSeparator()
+        folder_menu = more_menu.addMenu("Open save folder")
         for f in folders:
             folder_menu.addAction(short_path(f), lambda f=f: open_path(f))
         game_dir = Path(entry["path"]).parent
         if game_dir not in folders:
             folder_menu.addAction(f"Game folder: {short_path(game_dir)}", lambda: open_path(game_dir))
-        folder.setMenu(folder_menu)
+        more.setMenu(more_menu)
+        open_button = buttons.addButton("Open page", QDialogButtonBox.ActionRole)
+        open_button.setToolTip("Only open the selected result in the browser")
+        open_button.clicked.connect(lambda: self.open_item(self.list.currentItem()))
+        self.get_button = set_role(buttons.addButton("Get this save", QDialogButtonBox.ActionRole), "primary")
+        self.get_button.setToolTip("Download the selected save and put it where the game keeps its saves (double-"
+                                   "click does the same). A site that needs the browser opens there: download the "
+                                   "file, Chira picks it up from your Downloads folder. What it replaces is backed "
+                                   "up, Undo puts it back.")
+        self.get_button.clicked.connect(self.get_save)
+        self.get_button.setEnabled(False)
         buttons.rejected.connect(self.reject)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Search with"))
-        row.addWidget(self.engine)
-        row.addWidget(buttons, 1)
-        box.addLayout(row)
+        box.addWidget(buttons)
         self.search()
 
     def fill_web_menu(self):
@@ -1725,13 +2184,22 @@ class SaveFinder(QDialog):
         main = typed or (auto[0][1] if auto else self.entry["name"])
         latin = typed or next((t for k, t in auto if k == "name"), None)
         japanese = None if typed else next((t for k, t in auto if k == "japanese"), None)
-        engine = self.engine.currentText()
+        engine = self.engine_name
+        pick = menu.addMenu(f"Search engine: {engine}")
+        for name in saves.ENGINE_NAMES:
+            action = pick.addAction(name, lambda n=name: self.set_engine(n))
+            action.setCheckable(True)
+            action.setChecked(name == engine)
         menu.addSection(engine)
         for label, url in saves.browser_searches(main, latin, japanese, engine):
             if not label:
                 menu.addSection("Save sites")
             else:
                 menu.addAction(label, lambda u=url: open_private(u))
+
+    def set_engine(self, name):
+        """Search engine for this window's browser searches (the default stays in Settings → Library)."""
+        self.engine_name = name
 
     def search(self):
         self.generation += 1
@@ -1764,9 +2232,10 @@ class SaveFinder(QDialog):
             self.list.addItem(item)
         if self.list.count():
             self.list.setCurrentRow(0)
+        self.get_button.setEnabled(bool(self.list.count()))
         searched = ", ".join(result["queries"][:4]) or "(nothing to search for)"
-        text = (f"{self.list.count()} found for: {searched}. Double-click to open." if self.list.count()
-                else f"Nothing found for: {searched}. Try another name above, or Search in browser ▾.")
+        text = (f"{self.list.count()} found for: {searched}. Pick one and press Get this save." if self.list.count()
+                else f"Nothing found for: {searched}. Try another name above, or ⋯ → Search in browser.")
         if result["errors"]:
             text += "\nNot reachable: " + "; ".join(e.split(":")[0] for e in result["errors"])
         self.status.setText(text)
@@ -1775,9 +2244,636 @@ class SaveFinder(QDialog):
         if item is not None and item.data(Qt.UserRole):
             open_private(item.data(Qt.UserRole))
 
+    def install_dialog(self, source):
+        dialog = SaveInstallDialog(self, self.entry, source, self.appdata, auto=True, ui=self.ui,
+                                   save_ui=self.save_ui)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def get_save(self):
+        item = self.list.currentItem()
+        if item is None or not item.data(Qt.UserRole):
+            self.status.setText("Pick a result in the list first.")
+            return
+        self.install_dialog(("url", item.data(Qt.UserRole)))
+
+    def install_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Downloaded save", str(HOME / "Downloads"),
+                                              "Archives (*.zip *.7z *.rar);;All files (*)")
+        if path:
+            self.install_dialog(("file", path))
+
+    def install_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "Folder with the save files", str(HOME / "Downloads"))
+        if path:
+            self.install_dialog(("folder", path))
+
     def done(self, result):
         self.is_open = False
         self.generation += 1
+        super().done(result)
+
+
+def yes_no_buttons(box, yes, no="Cancel", danger=False):
+    """The two answers of a question box, impossible to mix up: each says what it does ("Remove", "Keep"),
+    yes is filled (red when it deletes or risks something) with a ✓, no is plain with a ✕. A risky question
+    starts on no; Esc is always no. Returns the yes button."""
+    y = set_icon(set_role(box.addButton(yes, QMessageBox.AcceptRole), "danger" if danger else "primary"),
+                 "trash" if danger and re.match(r"(?i)remove|delete", yes) else "check")
+    n = set_icon(set_role(box.addButton(no, QMessageBox.RejectRole), "secondary"), "x")
+    box.setDefaultButton(n if danger else y)
+    box.setEscapeButton(n)
+    return y
+
+
+def ask(parent, title, text, yes, no="Cancel", danger=False):
+    """A yes/no question with buttons named by what they do (see yes_no_buttons). True = yes.
+    Tests set ask.answer to True / False to answer without a window."""
+    if ask.answer is not None:
+        return ask.answer
+    box = QMessageBox(QMessageBox.Warning if danger else QMessageBox.Question, title, text, parent=parent)
+    y = yes_no_buttons(box, yes, no, danger)
+    box.exec()
+    ok = box.clickedButton() is y
+    box.deleteLater()
+    return ok
+
+
+ask.answer = None
+
+
+class AboutPagePicker(QDialog):
+    """Pick the page a game's description and screenshots come from: a search result from a site Chira can
+    read, or a pasted link. .page is the chosen candidate; .automatic is True for "let Chira find it"."""
+
+    def __init__(self, parent, entry):
+        super().__init__(parent)
+        self.setWindowTitle(f"Description page — {entry['name']}")
+        self.resize(560, 460)
+        self.entry, self.page, self.automatic, self.is_open = entry, None, False, True
+        self.generation = 0
+        box = QVBoxLayout(self)
+        intro = QLabel("Where should the description and screenshots come from? Pick a search result, or "
+                       "paste the game's page.")
+        intro.setWordWrap(True)
+        box.addWidget(intro)
+        row = QHBoxLayout()
+        self.query = QLineEdit((lib.cover_queries(entry) or [entry.get("name", "")])[0])
+        self.query.returnPressed.connect(self.search)
+        go = set_icon(QPushButton("Search"), "search")
+        go.clicked.connect(self.search)
+        row.addWidget(self.query, 1)
+        row.addWidget(go)
+        box.addLayout(row)
+        self.status = set_role(QLabel(), "muted")
+        box.addWidget(self.status)
+        self.results = QListWidget()
+        self.results.itemDoubleClicked.connect(lambda *_: self.use())
+        self.results.currentItemChanged.connect(lambda *_: self.link.clear() if self.results.currentItem() else None)
+        box.addWidget(self.results, 1)
+        box.addWidget(QLabel("Or paste its link:"))
+        self.link = QLineEdit()
+        self.link.setPlaceholderText(f"A {covers.PAGE_SITES} page, e.g. https://store.steampowered.com/app/…")
+        self.link.textEdited.connect(lambda *_: self.results.setCurrentItem(None))
+        self.link.returnPressed.connect(self.use)
+        box.addWidget(self.link)
+        buttons = QHBoxLayout()
+        if entry.get("about_page"):
+            auto = set_icon(QPushButton("Find it automatically"), "wand-sparkles")
+            set_role(auto, "quiet")
+            auto.setToolTip(f"Forget the chosen page ({entry['about_page'].get('source', '')}) and let "
+                            "Chira look for the game again")
+            auto.clicked.connect(self.choose_automatic)
+            buttons.addWidget(auto)
+        buttons.addStretch(1)
+        self.ok = set_icon(set_role(QPushButton("Use this page"), "primary"), "check")
+        self.ok.clicked.connect(self.use)
+        cancel = set_icon(set_role(QPushButton("Cancel"), "secondary"), "x")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(self.ok)
+        buttons.addWidget(cancel)
+        box.addLayout(buttons)
+        self.search()
+
+    def search(self):
+        self.generation += 1
+        generation, query, path = self.generation, self.query.text().strip(), self.entry["path"]
+        self.results.clear()
+        self.status.setText("Searching…")
+
+        def work():
+            return [c for c in covers.candidates(path, [query], want=14)
+                    if c.get("source") in covers.ABOUT_READERS and c.get("id")]
+
+        def done(found):
+            if not alive(self) or generation != self.generation:
+                return
+            if isinstance(found, Exception):
+                self.status.setText(f"The search failed ({found}). Paste the link instead.")
+                return
+            for c in found:
+                item = QListWidgetItem(f"{c['source']} · {c['title']}")
+                item.setData(Qt.UserRole, c)
+                item.setToolTip(c.get("link") or "")
+                self.results.addItem(item)
+            self.status.setText(f"{len(found)} pages. Double-click one, or paste a link below." if found else
+                                f"Nothing found. Change the search, or paste a {covers.PAGE_SITES} link.")
+        bridge().run(work, done)
+
+    def use(self):
+        link = self.link.text().strip()
+        if not link:
+            item = self.results.currentItem()
+            if item is None:
+                self.status.setText("Pick a page in the list, or paste a link.")
+                return
+            self.page = item.data(Qt.UserRole)
+            self.accept()
+            return
+        self.ok.setEnabled(False)
+        self.status.setText("Reading the link…")
+
+        def done(page):
+            if not alive(self):
+                return
+            self.ok.setEnabled(True)
+            if isinstance(page, Exception) or not page:
+                self.status.setText(f"Chira can't read that page. It takes {covers.PAGE_SITES} game pages.")
+                return
+            self.page = page
+            self.accept()
+        bridge().run(lambda: covers.page_from_link(link), done)
+
+    def choose_automatic(self):
+        self.automatic = True
+        self.accept()
+
+    def done(self, result):
+        self.is_open = False
+        super().done(result)
+
+
+class ScreenshotViewer(QDialog):
+    """A game's screenshots one at a time, as large as the window: ← → (or the buttons) step through them."""
+
+    def __init__(self, parent, shots, index=0):
+        super().__init__(parent)
+        self.shots, self.index = shots, index
+        self.resize(1000, 620)
+        box = QVBoxLayout(self)
+        self.image = QLabel()
+        self.image.setAlignment(Qt.AlignCenter)
+        self.image.setMinimumSize(200, 120)
+        self.image.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        box.addWidget(self.image, 1)
+        row = QHBoxLayout()
+        self.prev = set_icon(QPushButton(), "chevron-left")
+        self.next = set_icon(QPushButton(), "chevron-right")
+        self.where = set_role(QLabel(), "muted")
+        self.prev.clicked.connect(lambda: self.step(-1))
+        self.next.clicked.connect(lambda: self.step(1))
+        close = set_icon(QPushButton("Close"), "x")
+        close.clicked.connect(self.accept)
+        row.addStretch(1)                   # ‹ 3 of 6 ›  Close: one group in the middle, nothing far apart
+        row.addWidget(self.prev)
+        row.addWidget(self.where)
+        row.addWidget(self.next)
+        row.addSpacing(16)
+        row.addWidget(close)
+        row.addStretch(1)
+        box.addLayout(row)
+        for key, delta in ((Qt.Key_Left, -1), (Qt.Key_Right, 1)):   # shortcuts: the buttons would take the
+            QShortcut(QKeySequence(key), self, lambda d=delta: self.step(d))   # arrows to move focus
+        self.pixmap = QPixmap()
+        self.step(0)
+
+    def step(self, delta):
+        if not self.shots:
+            return
+        self.index = (self.index + delta) % len(self.shots)
+        self.pixmap = QPixmap(self.shots[self.index])
+        self.where.setText(f"{self.index + 1} of {len(self.shots)}")
+        self.setWindowTitle(f"Screenshot {self.index + 1} of {len(self.shots)}")
+        for b in (self.prev, self.next):
+            b.setEnabled(len(self.shots) > 1)
+        self.fit()
+
+    def fit(self):
+        if not self.pixmap.isNull():
+            self.image.setPixmap(self.pixmap.scaled(self.image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+
+class SuggestedCoverDialog(QDialog):
+    """A close-but-not-exact title match: the cover, the site's title and the game's name side by side, and
+    the user decides. exec() returns USE, NOT_THIS or 0 (Later); .data holds the downloaded image."""
+    USE, NOT_THIS = 1, 2
+
+    def __init__(self, parent, entry, found):
+        super().__init__(parent)
+        self.setWindowTitle(f"Suggested cover — {entry['name']}")
+        self.data = None
+        self.is_open = True
+        box = QVBoxLayout(self)
+        text = QLabel(f"<b>{html.escape(entry['name'])}</b> has no exact match. A close one on "
+                      f"{html.escape(found['source'])}:<br>“{html.escape(found['title'])}”<br><br>Is this the game?")
+        text.setWordWrap(True)
+        box.addWidget(text)
+        self.image = QLabel("Loading the image…")
+        self.image.setAlignment(Qt.AlignCenter)
+        self.image.setMinimumSize(320, 240)
+        box.addWidget(self.image, 1)
+        buttons = QDialogButtonBox()
+        self.use = set_icon(set_role(buttons.addButton("Use this cover", QDialogButtonBox.AcceptRole), "primary"),
+                            "check")
+        self.use.setEnabled(False)
+        self.use.clicked.connect(lambda: self.done(self.USE))
+        no = set_icon(set_role(buttons.addButton("Not this game", QDialogButtonBox.DestructiveRole), "secondary"), "x")
+        no.setToolTip("Drop it: this image is not suggested again for this game")
+        no.clicked.connect(lambda: self.done(self.NOT_THIS))
+        if found.get("link"):
+            page = buttons.addButton("Open its page", QDialogButtonBox.ActionRole)
+            page.clicked.connect(lambda: open_private(found["link"]))
+        later = buttons.addButton("Later", QDialogButtonBox.RejectRole)
+        later.clicked.connect(self.reject)
+        box.addWidget(buttons)
+
+        def work():
+            try:
+                return covers.download(found["url"])
+            except Exception as error:
+                return error
+        bridge().run(work, self.loaded)
+
+    def loaded(self, result):
+        if not alive(self):
+            return
+        if isinstance(result, Exception) or not result:
+            self.image.setText(f"The image could not be loaded ({result or 'empty'}).")
+            return
+        pm = QPixmap()
+        if not pm.loadFromData(result):
+            self.image.setText("The site sent something that is not an image.")
+            return
+        self.data = result
+        self.image.setPixmap(pm.scaled(480, 360, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.use.setEnabled(True)
+
+    def done(self, result):
+        self.is_open = False
+        super().done(result)
+
+
+class SaveInstallDialog(QDialog):
+    """Get a save (download it, or wait for the one downloaded in the browser), find where it goes, copy it in
+    with a backup, and undo.
+
+    auto=True is "Get this save": a site that needs the browser is opened in it and the Downloads folder is
+    watched for the new archive; when the files and their folder are both clear, the save is installed after
+    one confirmation (which the user can turn off: ui["save_install_ask"] = False). Anything unclear (no
+    known folder, saves of another engine, a prefix not made yet) falls back to the folder dropdown."""
+
+    WATCH_LIMIT = 30 * 60           # seconds the Downloads folder is watched
+
+    def __init__(self, parent, entry, source, appdata=None, auto=False, ui=None, save_ui=None,
+                 downloads=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Install save — {entry['name']}")
+        self.resize(640, 460)
+        self.entry, self.appdata = entry, appdata
+        self.auto, self.ui, self.save_ui = auto, ui if ui is not None else {}, save_ui
+        self.downloads = Path(downloads) if downloads else Path(
+            QStandardPaths.writableLocation(QStandardPaths.DownloadLocation) or HOME / "Downloads")
+        self.exe = Path(entry["path"])
+        self.backup = None
+        self.files = []
+        self.unpack_root = None
+        self.workdir = None
+        self.source_name = Path(source[1]).name if source[0] != "url" else ""
+        self.is_open = True
+        box = QVBoxLayout(self)
+        self.status = set_role(QLabel("Working…"), "muted")
+        self.status.setWordWrap(True)
+        self.status.setMinimumHeight(self.status.fontMetrics().lineSpacing() * 3)   # text changes never move rows
+        self.status.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.found_text = ""
+        box.addWidget(self.status)
+        self.target_row = QWidget()
+        row = QHBoxLayout(self.target_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(QLabel("Put them in"))
+        self.target = QComboBox()
+        self.target.setEditable(False)
+        self.target.currentIndexChanged.connect(self.show_plan)
+        row.addWidget(self.target, 1)
+        other = set_role(QPushButton("Other folder…"), "secondary")
+        other.clicked.connect(self.pick_other)
+        row.addWidget(other)
+        box.addWidget(self.target_row)
+        self.list = QListWidget()
+        box.addWidget(self.list, 1)
+        hint = set_role(QLabel("Files that already exist there are copied to the launcher's backup folder first "
+                               "(Undo puts them back). Saves from the internet can be for another version of the "
+                               "game: if the game does not like them, press Undo."), "hint")
+        hint.setWordWrap(True)
+        box.addWidget(hint)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        self.go = set_role(buttons.addButton("Install", QDialogButtonBox.AcceptRole), "primary")
+        self.go.setEnabled(False)
+        self.go.clicked.connect(self.do_install)
+        self.undo_button = buttons.addButton("Undo", QDialogButtonBox.ActionRole)
+        self.undo_button.setEnabled(False)
+        self.undo_button.clicked.connect(self.do_undo)
+        self.folder_button = buttons.addButton("Open folder", QDialogButtonBox.ActionRole)
+        self.folder_button.hide()
+        self.folder_button.clicked.connect(lambda: open_path(self.installed_to))
+        self.browser_button = buttons.addButton("Open page in browser", QDialogButtonBox.ActionRole)
+        self.browser_button.hide()
+        self.pick_button = buttons.addButton("Pick the file myself…", QDialogButtonBox.ActionRole)
+        self.pick_button.setToolTip("Choose the downloaded save yourself (for example when the browser saved it "
+                                    "somewhere else than your Downloads folder)")
+        self.pick_button.hide()
+        self.pick_button.clicked.connect(self.pick_file)
+        buttons.rejected.connect(self.reject)
+        box.addWidget(buttons)
+        self.installed_to = None
+        self.watch_timer = QTimer(self)
+        self.watch_timer.setInterval(1000)
+        self.watch_timer.timeout.connect(self.check_downloads)
+        self.watch_before, self.watch_sizes, self.watch_started = {}, {}, 0.0
+        kind, value = source
+        self.source_url = value if kind == "url" else None
+        self.browser_button.clicked.connect(lambda: open_private(self.source_url))
+        if auto:
+            self.target_row.hide()          # shown only when the folder needs the user
+        self.start(kind, value)
+
+    def start(self, kind, value):
+        self.status.setText("Downloading…" if kind == "url" else "Unpacking…")
+        bridge().run(lambda: self.prepare(kind, value), self.prepared)
+
+    def prepare(self, kind, value):
+        """Worker thread: get the files into a fresh work folder and find the saves in it."""
+        if self.workdir and self.workdir.is_dir():          # a second try (the browser route): drop the first
+            shutil.rmtree(self.workdir, ignore_errors=True)
+        work = CACHE_DIR / "saves" / time.strftime("%Y%m%d-%H%M%S")
+        work.mkdir(parents=True, exist_ok=True)
+        self.workdir = work
+
+        def progress(text):
+            bridge().post(lambda: alive(self) and self.status.setText(text))
+        if kind == "folder":
+            root = Path(value)
+        else:
+            archive = Path(value) if kind == "file" else sv.download(value, work, progress)
+            progress("Unpacking…")
+            root = sv.unpack(archive, work / "unpacked")
+        self.unpack_root = root
+        files = sv.find_save_files(root)
+        located = []
+        if files:
+            try:
+                located = savepaths.locate(self.entry, self.appdata, progress)
+            except Exception as error:      # the folder list is a help: never lose the found files over it
+                note_error(error)
+        return files, located
+
+    # -- the browser route: watch Downloads for the save the user gets there --
+
+    def wait_for_browser(self, reason):
+        open_private(self.source_url)
+        self.watch_before = sv.snapshot(self.downloads)
+        self.watch_sizes = {}
+        self.watch_started = time.monotonic()
+        self.watch_timer.start()
+        self.browser_button.setText("Open the page again")
+        self.browser_button.show()
+        self.pick_button.show()
+        self.status.setText(f"{reason}\nThe page is open in your browser: download the save there. Waiting for it "
+                            f"in {short_path(self.downloads)}… Chira goes on by itself when it arrives.")
+
+    def check_downloads(self):
+        if not alive(self):
+            return
+        if time.monotonic() - self.watch_started > self.WATCH_LIMIT:
+            self.watch_timer.stop()
+            self.status.setText("Stopped waiting for the download (30 minutes). Use Pick the file myself… once "
+                                "you have it.")
+            return
+        for path in sv.new_archives(self.downloads, self.watch_before):
+            size = path.stat().st_size if path.exists() else 0
+            if self.watch_sizes.get(path) == size:      # the same size a second later: the download is done
+                self.take_file(path)
+                return
+            self.watch_sizes[path] = size
+            break                                       # only the newest one is followed
+
+    def pick_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Downloaded save", str(self.downloads),
+                                              "Archives (*.zip *.7z *.rar);;All files (*)")
+        if path:
+            self.take_file(Path(path))
+
+    def take_file(self, path):
+        self.watch_timer.stop()
+        self.pick_button.hide()
+        self.browser_button.hide()
+        self.source_name = Path(path).name
+        self.status.setText(f"Got {self.source_name}. Unpacking…")
+        self.start("file", str(path))
+
+    # -- the files are here: where do they go --
+
+    def prepared(self, result):
+        if not alive(self):
+            return
+        if isinstance(result, sv.NeedsBrowser):
+            if self.auto and self.source_url:
+                self.wait_for_browser(str(result))
+                return
+            self.status.setText(f"{result}\nOpen the page, download the file there, then use "
+                                "Install save → From a downloaded file.")
+            self.browser_button.setVisible(bool(self.source_url))
+            return
+        if isinstance(result, Exception):
+            if self.auto and self.source_url and not self.watch_timer.isActive() and not self.watch_started:
+                self.wait_for_browser(f"Chira couldn't download it by itself ({result}).")
+                return
+            self.status.setText(f"Could not get the save: {result}")
+            self.pick_button.setVisible(self.auto)
+            self.browser_button.setVisible(bool(self.source_url))
+            return
+        result, located = result
+        self.files = result
+        if not result:
+            self.status.setText("No files found in it.")
+            self.pick_button.setVisible(self.auto)
+            return
+        choices = self.target_list(result, located)
+        self.target.blockSignals(True)
+        self.target.clear()
+        for n, (folder, why) in enumerate(choices):
+            if self.prefix_missing(folder):
+                mark = " · after the first launch"
+            else:
+                mark = "" if Path(folder).is_dir() else " · will be made"
+            self.target.addItem(f"{self.place(folder)}   ({why}{mark})", str(folder))
+            self.target.setItemData(n, str(folder), Qt.ToolTipRole)
+        self.target.blockSignals(False)
+        engines_found = sorted({label for _, label in result})
+        self.found_text = (f"Found {len(result)} save file(s) ({', '.join(engines_found)}). Suggested folder: "
+                           f"{choices[0][1]}. Check where they go, then press Install.")
+        unsure = self.unsure(choices, result)
+        if unsure:
+            self.found_text = f"Found {len(result)} save file(s), but {unsure}. Pick the folder, then press Install."
+        self.status.setText(self.found_text)
+        self.show_plan()
+        if not self.auto:
+            return
+        if unsure or not self.go.isEnabled():
+            self.target_row.show()          # the user has to look: a prefix not made yet, or no clear folder
+            return
+        if self.ui.get("save_install_ask", True) and not self.confirm(choices[0]):
+            self.target_row.show()
+            return
+        self.do_install()
+
+    def unsure(self, choices, files):
+        """Why the suggested folder can't be trusted without the user (None when it can)."""
+        mismatch = sv.engine_mismatch(files, self.entry.get("engine"))
+        if mismatch:
+            return mismatch
+        if choices[0][1] == "the game folder":
+            return "Chira doesn't know where this game keeps its saves"
+        return None
+
+    def confirm(self, choice):
+        """The first-time question (until "Don't ask me again"). True = install."""
+        folder, why = choice
+        n = len(sv.plan(self.files, folder, self.unpack_root))
+        box = QMessageBox(self)
+        box.setWindowTitle("Install save")
+        box.setIcon(QMessageBox.Question)
+        source = f" from {self.source_name}" if self.source_name else ""
+        box.setText(f"Put {n} save file(s){source} into\n{self.place(folder)}?")
+        box.setInformativeText(f"Found by: {why}.\nFiles already there are backed up first; Undo puts them back.")
+        install = yes_no_buttons(box, "Install", "Change folder")
+        never = QCheckBox("Don't ask me again (Settings → Library turns it back on)")
+        box.setCheckBox(never)
+        box.exec()
+        if box.clickedButton() is not install:
+            return False
+        if never.isChecked():
+            self.ui["save_install_ask"] = False
+            if self.save_ui:
+                self.save_ui()
+        return True
+
+    def place(self, folder):
+        """A folder as people know it: "Prefix › AppData/LocalLow/IronGate/Valheim" inside the game's prefix (the
+        long prefix path is in the tooltip), else the short path."""
+        if self.appdata:
+            home = Path(self.appdata).parent
+            try:
+                return "Prefix › " + str(Path(folder).relative_to(home))
+            except ValueError:
+                pass
+        return short_path(folder)
+
+    def prefix_missing(self, folder):
+        """True when folder lies in this game's Wine prefix and the prefix isn't made yet (first launch)."""
+        if not self.appdata:
+            return False
+        appdata = Path(self.appdata)
+        users = appdata.parent.parent
+        try:
+            Path(folder).relative_to(users.parent.parent)          # .../pfx: inside the prefix
+        except ValueError:
+            return False
+        return not users.is_dir()
+
+    def target_list(self, files, located):
+        """Folders for the dropdown, best first: the folder these save files' engine uses when it exists, then
+        the located save folders (engine files, Ludusavi manifest, crawl), then the old fixed guesses."""
+        choices = []
+
+        def add(folder, why):
+            folder = Path(folder).resolve() if Path(folder).exists() else Path(folder)
+            if folder not in [c[0] for c in choices]:
+                choices.append((folder, why))
+        by_pattern = sv.suggest_target(files, self.exe, self.appdata)
+        known = any(label not in (sv.ANY, "other") for _, label in files)
+        if known and by_pattern.is_dir() and by_pattern.resolve() != self.exe.parent.resolve():
+            add(by_pattern, "where this engine keeps saves")
+        for folder, why, _ in located:
+            add(folder, why)
+        for folder, why in sv.target_choices(self.exe, self.appdata):
+            add(folder, why)
+        if not choices:
+            add(by_pattern, "suggested for these files")
+        return choices
+
+    def pick_other(self):
+        path = QFileDialog.getExistingDirectory(self, "Put the saves in", str(self.exe.parent))
+        if path:
+            self.target.addItem(f"{short_path(path)}   (chosen)", path)
+            self.target.setCurrentIndex(self.target.count() - 1)
+
+    def show_plan(self, *_):
+        self.list.clear()
+        folder = self.target.currentData()
+        if not folder or not self.files:
+            return
+        for src, dest, exists in sv.plan(self.files, folder, self.unpack_root):
+            shown = str(dest.relative_to(folder)) if dest.is_relative_to(folder) else src.name
+            self.list.addItem(f"{shown}   —   " + ("replaces the existing file (backed up first)" if exists else "new file"))
+        waiting = self.prefix_missing(folder)
+        if waiting:
+            self.status.setText("This folder is inside the game's Wine prefix, which is made on the game's first "
+                                "launch. Launch the game once (quit at the title screen), then install the save.")
+        elif self.backup is None and self.found_text:
+            self.status.setText(self.found_text)
+        self.go.setEnabled(self.backup is None and not waiting)
+
+    def do_install(self):
+        folder = self.target.currentData()
+        items = sv.plan(self.files, folder, self.unpack_root)
+        try:
+            self.backup = sv.install(items, DATA_DIR / "save-backups", self.entry["name"])
+        except OSError as error:
+            self.status.setText(f"Copy failed, nothing was changed: {error}")
+            return
+        self.go.setEnabled(False)
+        self.undo_button.setEnabled(self.backup is not None)
+        self.installed_to = folder
+        self.folder_button.show()
+        replaced = sum(1 for *_, exists in items if exists)
+        where = (f" {replaced} file(s) it replaced were backed up: Undo puts them back." if replaced
+                 else " Undo removes them again.")
+        self.status.setText(f"Installed {len(items)} save file(s) into {self.place(folder)}.{where}")
+
+    def do_undo(self):
+        try:
+            count = sv.undo(self.backup)
+        except (OSError, ValueError) as error:
+            self.status.setText(f"Undo failed: {error}")
+            return
+        self.undo_button.setEnabled(False)
+        self.folder_button.hide()
+        self.backup = None
+        self.go.setEnabled(True)
+        self.target_row.show()          # after an undo the user may want another folder
+        self.status.setText(f"Undone: {count} file(s) put back as they were.")
+
+    def done(self, result):
+        self.is_open = False
+        self.watch_timer.stop()
+        if self.workdir and self.workdir.is_dir():
+            shutil.rmtree(self.workdir, ignore_errors=True)       # downloads are only kept as long as the dialog
         super().done(result)
 
 
@@ -1795,7 +2891,7 @@ class PathRow(QWidget):
         self.edit = QLineEdit(value)
         self.edit.setPlaceholderText(placeholder)
         self.edit.setClearButtonEnabled(True)
-        browse = set_role(QPushButton("Browse…"), "secondary")
+        browse = set_icon(set_role(QPushButton("Browse…"), "secondary"), "folder-open")
         browse.clicked.connect(self.browse)
         row.addWidget(self.edit, 1)
         row.addWidget(browse)
@@ -1835,15 +2931,37 @@ class ToolDialog(QDialog):
         self.where = QComboBox()
         self.where.addItem("The selected game's prefix (to hook the game)", "game")
         self.where.addItem("The shared prefix (a standalone tool)", "shared")
+        self.where.addItem("A fixed prefix folder (the tool keeps its settings there)", "custom")
         self.where.setCurrentIndex(max(0, self.where.findData(tool.get("prefix", "game"))))
+        self.where.currentIndexChanged.connect(self.update_state)
+        self.prefix_dir = PathRow(tool.get("prefix_dir", ""), caption="Prefix folder (the one containing pfx/)",
+                                  placeholder="folder with pfx/ · also used for the game with \"Launch with\"")
+        self.patched = QLineEdit(tool.get("patched_file", ""))
+        self.patched.setPlaceholderText("optional · file in the game folder once the tool has patched it, e.g. injectPath")
+        self.game_exe = QLineEdit(tool.get("game_exe", ""))
+        self.game_exe.setPlaceholderText("optional · file in the game folder to start instead, e.g. MTool_Game.exe")
+        self.dlls = QLineEdit(tool.get("dll_overrides", ""))
+        self.dlls.setPlaceholderText("optional · e.g. winmm=n,b;version=n,b")
+        self.delay = QSpinBox()
+        self.delay.setRange(0, 60)
+        self.delay.setSuffix(" s")
+        self.delay.setValue(int(tool.get("delay", 5)))
+        self.delay.setToolTip("\"Launch with this tool\" starts the tool first, then the game after this wait")
         for r, (label, w) in enumerate((("Program", self.path), ("Button name", self.name),
-                                        ("Arguments", self.args), ("Run .exe in", self.where))):
+                                        ("Arguments", self.args), ("Run .exe in", self.where),
+                                        ("Fixed prefix", self.prefix_dir), ("Game after tool", self.delay),
+                                        ("Start this exe", self.game_exe), ("DLL overrides", self.dlls),
+                                        ("Patched when", self.patched))):
             grid.addWidget(QLabel(label), r, 0)
             grid.addWidget(w, r, 1)
         box.addLayout(grid)
         hint = set_role(QLabel("A Windows .exe runs with the selected game's Proton, in the prefix chosen above. "
                                "Linux programs (.sh, .py, AppImage) run directly; the prefix choice doesn't "
-                               "apply to them."), "hint")
+                               "apply to them.\n\"Launch with <tool>\" (game page ⋮ menu, right-click in the library) starts the "
+                               "tool and then the game in the same prefix, so a tool that hooks running games "
+                               "(MTool, Textractor…) finds it. MTool: its Start Game patches the game folder "
+                               "once; the launcher then starts MTool_Game.exe with the DLL overrides, as "
+                               "MTool's own StartWithTool.bat does. {tooldir} = the tool's folder."), "hint")
         hint.setWordWrap(True)
         box.addWidget(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -1858,11 +2976,21 @@ class ToolDialog(QDialog):
         path = self.path.text()
         self.ok.setEnabled(bool(path))
         self.where.setEnabled(not path or path.lower().endswith(".exe"))
+        self.prefix_dir.setEnabled(self.where.isEnabled() and self.where.currentData() == "custom")
+        if path and not (self.args.text() or self.game_exe.text() or self.dlls.text()):
+            d = core.tool_defaults(path)             # MTool: its own game exe, DLL overrides and folder argument
+            self.args.setText(d.get("args", ""))
+            self.game_exe.setText(d.get("game_exe", ""))
+            self.dlls.setText(d.get("dll_overrides", ""))
+            self.patched.setText(d.get("patched_file", ""))
         self.name.setPlaceholderText(Path(path).stem if path else "Button name (empty = the program's name)")
 
     def values(self):
         return core.clean_tool({"name": self.name.text(), "path": self.path.text(),
-                                "args": self.args.text(), "prefix": self.where.currentData()})
+                                "args": self.args.text(), "prefix": self.where.currentData(),
+                                "delay": self.delay.value(), "game_exe": self.game_exe.text(),
+                                "dll_overrides": self.dlls.text(), "prefix_dir": self.prefix_dir.text(),
+                                "patched_file": self.patched.text()})
 
 
 class GamesDirsBox(QWidget):
@@ -1877,9 +3005,9 @@ class GamesDirsBox(QWidget):
         for d in dirs:
             self.list.addItem(d)
         side = QVBoxLayout()
-        add = set_role(QPushButton("Add…"), "secondary")
+        add = set_icon(set_role(QPushButton("Add…"), "secondary"), "folder-plus")
         add.clicked.connect(self.add)
-        remove = set_role(QPushButton("Remove"), "secondary")
+        remove = set_icon(set_role(QPushButton("Remove"), "secondary"), "minus")
         remove.clicked.connect(lambda: self.list.takeItem(self.list.currentRow()))
         side.addWidget(add)
         side.addWidget(remove)
@@ -2021,7 +3149,7 @@ class SetupWizard(QDialog):
         self.proton_label = QLabel()
         self.proton_label.setWordWrap(True)
         v.addWidget(self.proton_label)
-        self.proton_button = set_role(QPushButton("Download Proton…"), "download")
+        self.proton_button = set_icon(set_role(QPushButton("Download Proton…"), "download"), "download")
         self.proton_button.clicked.connect(self.download_proton)
         v.addWidget(self.proton_button, 0, Qt.AlignLeft)
         self.show_protons(protons)

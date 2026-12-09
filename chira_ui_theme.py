@@ -2,6 +2,7 @@
 from chira_common import *  # noqa: F401,F403
 from chira_dialogs import *  # noqa: F401,F403
 from chira_theme import COLOR_KEYS, THEME_PRESETS, preset_theme
+from chira_icons import set_icon
 
 
 
@@ -33,6 +34,10 @@ THEME_DEFAULTS = {
     "font_custom": False,
     "font_family": "",
     "font_size": 10,
+    "hero_blur": False,
+    "ui_style": "console",       # chira_styles: console (default) | tactile | classic (the v0.1.0 look)
+    "card_opacity": 75,          # % library cards, Settings/Tools panels, the game page's launch card
+    "animations": True,          # card hover fade, header cover cross-fade
 }
 THEME_FILE_KIND = "chira-theme"
 OLD_THEME_FILE_KINDS = ("windows-game-launcher-theme",)   # exported before the rename; still imported
@@ -133,7 +138,7 @@ class ThemeDialog(QDialog):
         self.launcher = launcher
         self.original = dict(launcher.theme_cfg)
         self.setWindowTitle("Theme")
-        box = QVBoxLayout(self)
+        box, outer = scroll_body(self)   # on a small screen the settings scroll, Save/Cancel stay visible
         self.loading = False
 
         def combo(items):
@@ -164,7 +169,7 @@ class ThemeDialog(QDialog):
         grid.setColumnStretch(3, 1)
         self.bg_source = combo((("cover", "Selected game's cover"), ("image", "My image"),
                                 ("cover_or_image", "Game cover, else my image")))
-        choose = set_role(QPushButton("Choose image…"), "secondary")
+        choose = set_icon(set_role(QPushButton("Choose image…"), "secondary"), "image")
         choose.clicked.connect(self.choose_image)
         self.image_label = set_role(QLabel(), "hint")
         self.image_label.setWordWrap(True)
@@ -221,7 +226,10 @@ class ThemeDialog(QDialog):
         self.panel_opacity = slider(0, 100, "Backdrop behind the tab content: the image stays vivid around it, "
                                             "controls stay readable on it")
         self.slider_values = {}
+        self.card_opacity = slider(0, 100, "Library cards, Settings / Tools panels and the game page's launch "
+                                           "card (lower = more of the background cover shows through)")
         for n, (label, widget) in enumerate((("Library", self.library_opacity),
+                                             ("Cards && panels", self.card_opacity),
                                              ("Fields && buttons", self.field_opacity),
                                              ("Content panel", self.panel_opacity))):
             value = QLabel()
@@ -241,9 +249,36 @@ class ThemeDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(self.font_family, 1)
         row.addWidget(self.font_size)
-        grid.addWidget(self.font_custom, 3, 0)
-        grid.addLayout(row, 3, 1, 1, 2)
+        grid.addWidget(self.font_custom, 4, 0)
+        grid.addLayout(row, 4, 1, 1, 2)
         box.addLayout(grid)
+
+        # --- style ---
+        box.addSpacing(10)
+        box.addWidget(set_role(QLabel("Style"), "section"))
+        import chira_styles
+        self.ui_style = combo([(k, n) for k, n, _ in chira_styles.STYLES])
+        for i, (_k, _n, note) in enumerate(chira_styles.STYLES):
+            self.ui_style.setItemData(i, note, Qt.ToolTipRole)
+        self.ui_style_note = set_role(QLabel(), "hint")
+        self.ui_style_note.setWordWrap(True)                # a long note must not widen the dialog
+        self.ui_style_note.setMinimumWidth(1)
+        self.ui_style.currentIndexChanged.connect(
+            lambda i: self.ui_style_note.setText(chira_styles.STYLES[i][2]))
+        style_row = QHBoxLayout()
+        style_row.addWidget(QLabel("Buttons & fields"))
+        style_row.addWidget(self.ui_style)
+        style_row.addWidget(self.ui_style_note, 1)
+        box.addLayout(style_row)
+
+        # --- game page ---
+        box.addSpacing(10)
+        box.addWidget(set_role(QLabel("Game page"), "section"))
+        self.hero_blur = check("Blur the cover in the header")
+        self.hero_blur.setToolTip("Off: the cover is sharp and only darkened under the text")
+        box.addWidget(self.hero_blur)
+        self.animations = check("Animations (card hover fade, header cover cross-fade)")
+        box.addWidget(self.animations)
 
         # --- colours ---
         box.addSpacing(10)
@@ -270,7 +305,7 @@ class ThemeDialog(QDialog):
             button.setToolTip(tip + "\nClick to pick · right-click for automatic")
             grid.addWidget(QLabel(label), n // 2, (n % 2) * 2)
             grid.addWidget(button, n // 2, (n % 2) * 2 + 1)
-        restore = set_role(QPushButton("Restore colours"), "secondary")
+        restore = set_icon(set_role(QPushButton("Restore colours"), "secondary"), "rotate-ccw")
         restore.clicked.connect(self.restore_colors)
         grid.addWidget(restore, 4, 3)
         box.addLayout(grid)
@@ -285,7 +320,6 @@ class ThemeDialog(QDialog):
                               self.color_text, self.color_panel, self.color_border, restore]
 
         # --- buttons ---
-        box.addSpacing(6)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         set_role(buttons.button(QDialogButtonBox.Save), "primary")
         for text, slot in (("Import…", self.import_theme), ("Export…", self.export_theme),
@@ -294,8 +328,10 @@ class ThemeDialog(QDialog):
             b.clicked.connect(slot)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        box.addWidget(buttons)
+        outer.addWidget(buttons)
+        guard_wheel(self)
         self.load(self.original)
+        fit_to_screen(self)
 
     def load(self, cfg):
         cfg = {**THEME_DEFAULTS, **clean_theme(cfg)}
@@ -312,7 +348,12 @@ class ThemeDialog(QDialog):
         self.bg_pixelated.setChecked(bool(cfg["bg_pixelated"]))
         self.bg_reverse.setChecked(bool(cfg["bg_parallax_reverse"]))
         self.colors_enabled.setChecked(bool(cfg["colors_enabled"]))
-        for key in ("library_opacity", "field_opacity", "panel_opacity"):
+        self.hero_blur.setChecked(bool(cfg["hero_blur"]))
+        self.animations.setChecked(bool(cfg["animations"]))
+        import chira_styles
+        i = self.ui_style.findData(cfg["ui_style"])
+        self.ui_style.setCurrentIndex(i if i >= 0 else self.ui_style.findData(chira_styles.DEFAULT))
+        for key in ("library_opacity", "card_opacity", "field_opacity", "panel_opacity"):
             getattr(self, key).setValue(int(cfg[key]))
             self.slider_values[getattr(self, key)].setText(f"{int(cfg[key])} %")
         self.font_custom.setChecked(bool(cfg["font_custom"]))
@@ -341,11 +382,15 @@ class ThemeDialog(QDialog):
             "bg_parallax_reverse": self.bg_reverse.isChecked(),
             "colors_enabled": self.colors_enabled.isChecked(),
             "library_opacity": self.library_opacity.value(),
+            "card_opacity": self.card_opacity.value(),
             "field_opacity": self.field_opacity.value(),
             "panel_opacity": self.panel_opacity.value(),
             "font_custom": self.font_custom.isChecked(),
             "font_family": self.font_family.currentFont().family(),
             "font_size": self.font_size.value(),
+            "hero_blur": self.hero_blur.isChecked(),
+            "animations": self.animations.isChecked(),
+            "ui_style": self.ui_style.currentData(),
         }
         for key in COLOR_KEYS:
             v["color_" + key] = getattr(self, "color_" + key).value
@@ -451,9 +496,12 @@ class ThemeMixin:
     def apply_theme(self, cfg):
         self.theme_cfg = {**THEME_DEFAULTS, **cfg}
         c = self.theme_cfg
+        theme.set_style(c["ui_style"])
         theme.set_overrides({k: c["color_" + k] for k in COLOR_KEYS if k != "tint"} if c["colors_enabled"] else {})
         self.apply_font()
         self.apply_panels()
+        if hasattr(self, "library_list"):
+            self.tint_selection(self.library_list)     # a stylesheet change re-polishes it: keep the accent
         # library rows get their text colour when they are built: rebuild them when the text colour changed
         text = QApplication.palette().text().color().name()
         if text != getattr(self, "list_text_color", text) and hasattr(self, "library_list"):
@@ -461,6 +509,18 @@ class ThemeMixin:
         self.list_text_color = text
         if hasattr(self, "about_text"):
             self.style_about()
+        if hasattr(self, "classic_cb"):
+            self.classic_cb.blockSignals(True)
+            self.classic_cb.setChecked(c["ui_style"] == "classic")
+            self.classic_cb.blockSignals(False)
+        if hasattr(self, "library_list"):
+            self.library_list.viewport().update()      # card opacity / accent
+        if hasattr(self, "hero"):
+            self.hero.set_blur(c["hero_blur"])
+            self.hero.animate = bool(c.get("animations", True))
+            self.fit_hero_card()
+            self.style_hero_card()               # window / text colours may have changed
+            self.style_hero_text()                 # font or style changed: the small buttons' widths
         self.bg_key = None
         self.update_game_cover()
         if c["bg_enabled"] and c["bg_parallax"] > 0:
@@ -529,7 +589,14 @@ class ThemeMixin:
                     if c["panel_opacity"] else "transparent")
             rules.append(f"QTabWidget#mainTabs::pane {{ background: {fill}; border: 1px solid "
                          f"{theme.color('border_subtle')}; border-radius: 6px; top: -1px; }}")
-        if c["field_opacity"] < 100:
+        if c.get("ui_style") == "classic":         # v0.1.0: sections were plain, not boxed
+            rules.append('QFrame[role="panel"] { background: transparent; border: none; }')
+        else:
+            panel = QColor(theme.color("surface_card"))
+            rules.append(f'QFrame[role="panel"] {{ background: rgba({panel.red()},{panel.green()},{panel.blue()},'
+                         f'{c["card_opacity"] / 100:.2f}); border: 1px solid {theme.color("border_subtle")}; '
+                         'border-radius: 12px; }')
+        if c["field_opacity"] < 100 and c.get("ui_style", "classic") == "classic":
             card = QColor(theme.color("surface_card"))
             a = c["field_opacity"] / 100
             rules.append(

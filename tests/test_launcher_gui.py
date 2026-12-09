@@ -43,6 +43,7 @@ v2 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(v2)
 v2.set_bridge(v2.Bridge())
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)     # answer every question "Yes"
+v2.ask.answer = True                                                      # (chira_dialogs.ask: the same)
 QMessageBox.warning = staticmethod(lambda *a, **k: None)
 QMessageBox.information = staticmethod(lambda *a, **k: None)
 
@@ -54,13 +55,26 @@ def fresh():
     return w
 
 
+
+def png_bytes_for_test():
+    from PySide6.QtCore import QBuffer
+    from PySide6.QtGui import QImage
+    image, buffer = QImage(4, 4, QImage.Format_RGB32), QBuffer()
+    image.fill(0xff3366)
+    buffer.open(QBuffer.WriteOnly)
+    image.save(buffer, "PNG")
+    return bytes(buffer.data())
+
 class LauncherFlows(unittest.TestCase):
 
     def setUp(self):
         write_profiles()
         self.w = fresh()
+        self.load_index = v2.savepaths.load_index
+        v2.savepaths.load_index = lambda *a, **k: None      # no 18 MB manifest download in tests
 
     def tearDown(self):
+        v2.savepaths.load_index = self.load_index
         self.w.close()
         self.w.deleteLater()
 
@@ -148,9 +162,11 @@ class LauncherFlows(unittest.TestCase):
     def test_preset_applies_minor_colours(self):
         self.w.apply_theme({**self.w.theme_cfg, **v2.theme.preset_theme("midnight")})
         t = v2.theme.tokens()
-        self.assertEqual(t["surface_window"].lower(), "#141a28")
-        self.assertEqual(t["surface_card"].lower(), "#0e1320")
-        self.assertEqual(t["border_subtle"].lower(), "#34405c")
+        self.assertEqual(t["surface_window"].lower(),
+                         v2.theme.preset_theme("midnight")["color_window"].lower())
+        preset = v2.theme.preset_theme("midnight")
+        self.assertEqual(t["surface_card"].lower(), preset["color_panel"].lower())
+        self.assertEqual(t["border_subtle"].lower(), preset["color_border"].lower())
         self.assertEqual(t["accent"].lower(), "#7db8f0")
         self.assertEqual(v2.QApplication.palette().highlight().color().name(), "#7db8f0")
         self.w.apply_theme({**self.w.theme_cfg, **v2.theme.preset_theme("system")})
@@ -160,7 +176,8 @@ class LauncherFlows(unittest.TestCase):
         wiz = v2.SetupWizard(self.w, {})
         self.assertEqual(wiz.look_id(), "cherry")                # first run: Cherry is preselected
         self.assertEqual(wiz.values()["look"], "cherry")
-        self.assertEqual(v2.theme.OVERRIDES.get("window", "").lower(), "#3a1620")     # live preview
+        self.assertEqual(v2.theme.OVERRIDES.get("window", "").lower(),
+                         v2.theme.preset_theme("cherry")["color_window"].lower())     # live preview
         wiz.reject()
         self.assertEqual(v2.theme.OVERRIDES, {})                  # closed: the old look is back
         wiz.deleteLater()
@@ -230,14 +247,660 @@ class LauncherFlows(unittest.TestCase):
         prefix.mkdir(exist_ok=True)
         (prefix / "version").write_text("GE-Proton11-12")       # newer than the installed 11-11
         try:
-            QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)
+            v2.ask.answer = False
             self.assertFalse(self.w.prefix_guard(prefix, "GE-Proton11-11-x86_64"))
-            QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+            v2.ask.answer = True
             self.assertTrue(self.w.prefix_guard(prefix, "GE-Proton11-11-x86_64"))
-            QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)
+            v2.ask.answer = False
             self.assertTrue(self.w.prefix_guard(prefix, "GE-Proton11-11-x86_64"))   # asked once per session
         finally:
-            QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+            v2.ask.answer = True
+
+    def test_click_only_selects_double_click_opens_page(self):
+        self.w.select_game(GAME_A)
+        self.w.refresh_library()
+        self.w.tabs.setCurrentWidget(self.w.library_page)
+        view = self.w.library_list
+        item = next(view.item(i) for i in range(view.count()) if view.item(i).data(v2.Qt.UserRole) == str(GAME_B))
+        self.w.library_clicked(item)
+        self.assertIs(self.w.tabs.currentWidget(), self.w.library_page)
+        self.assertEqual(self.w.game, GAME_B)
+        self.w.library_double_clicked(item)
+        self.assertIs(self.w.tabs.currentWidget(), self.w.game_page)
+        self.w.back_to_library()
+
+    def test_launch_with_tool_starts_tool_then_game(self):
+        calls = []
+        w = self.w
+        w.profiles["ui"]["tools"] = [{"name": "MTool", "path": str(GAME_A), "args": "", "prefix": "game", "delay": 0}]
+        w.run_tool = lambda i, cfg=None: calls.append(("tool", i)) or True
+        w.launch_game = lambda: calls.append(("game", str(w.game)))
+        real = v2.QTimer.singleShot
+        v2.QTimer.singleShot = staticmethod(lambda ms, fn: fn())     # no event loop: it would start the wizard
+        try:
+            w.launch_with_tool(0, GAME_B)
+        finally:
+            v2.QTimer.singleShot = real
+        self.assertEqual(calls, [("tool", 0), ("game", str(GAME_B))])
+
+    def test_save_install_dialog_installs_and_undoes(self):
+        import tempfile, zipfile
+        tmp = Path(tempfile.mkdtemp())
+        game = tmp / "g" / "Game.exe"
+        (tmp / "g" / "www" / "save").mkdir(parents=True)
+        game.write_bytes(b"MZ")
+        z = tmp / "s.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("file1.rpgsave", "x")
+        dialog = v2.SaveInstallDialog(self.w, {"name": "G", "path": str(game)}, ("file", str(z)))
+        dialog.prepared(dialog.prepare("file", str(z)))      # synchronously: an event loop would start the wizard
+        self.assertEqual(len(dialog.files), 1)
+        self.assertTrue(dialog.go.isEnabled())
+        dialog.do_install()
+        self.assertTrue((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
+        dialog.do_undo()
+        self.assertFalse((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
+        dialog.close()
+
+    def test_save_for_a_game_never_launched_waits_for_the_prefix(self):
+        """A Unity game with no prefix yet: its LocalLow folder is listed, but installing waits for the first launch."""
+        import tempfile, zipfile
+        tmp = Path(tempfile.mkdtemp())
+        game = tmp / "g" / "Viking.exe"
+        (tmp / "g" / "Viking_Data").mkdir(parents=True)
+        (tmp / "g" / "Viking_Data" / "app.info").write_text("IronGate\nViking\n")
+        game.write_bytes(b"MZ")
+        z = tmp / "s.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("Viking/characters_local/me.fch", "x")
+        appdata = tmp / "prefix" / "pfx" / "drive_c" / "users" / "steamuser" / "AppData"     # not made yet
+        dialog = v2.SaveInstallDialog(self.w, {"name": "Viking", "path": str(game)}, ("file", str(z)), appdata)
+        dialog.prepared(dialog.prepare("file", str(z)))
+        self.assertEqual(Path(dialog.target.currentData()), appdata / "LocalLow" / "IronGate" / "Viking")
+        self.assertFalse(dialog.go.isEnabled())
+        self.assertIn("first launch", dialog.status.text())
+        self.assertNotIn("engine keeps saves", dialog.target.itemText(0))
+        (appdata.parent).mkdir(parents=True)                 # the first launch made the prefix
+        dialog.show_plan()
+        self.assertTrue(dialog.go.isEnabled())
+        dialog.do_install()
+        self.assertTrue((appdata / "LocalLow/IronGate/Viking/characters_local/me.fch").is_file())
+        dialog.close()
+
+    def test_get_this_save_installs_by_itself_when_not_asking(self):
+        import tempfile, zipfile
+        tmp = Path(tempfile.mkdtemp())
+        game = tmp / "g" / "Game.exe"
+        (tmp / "g" / "www" / "save").mkdir(parents=True)
+        game.write_bytes(b"MZ")
+        z = tmp / "save1.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("file1.rpgsave", "x")
+        ui = {"save_install_ask": False}
+        entry = {"name": "G", "path": str(game), "engine": "RPG Maker MV · x64"}
+        dialog = v2.SaveInstallDialog(self.w, entry, ("file", str(z)), auto=True, ui=ui)
+        dialog.prepared(dialog.prepare("file", str(z)))
+        self.assertTrue((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
+        self.assertIn("Installed 1 save file", dialog.status.text())
+        self.assertTrue(dialog.undo_button.isEnabled())
+        dialog.do_undo()
+        self.assertFalse((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
+        dialog.close()
+
+    def test_get_this_save_stops_for_saves_of_another_engine(self):
+        import tempfile, zipfile
+        tmp = Path(tempfile.mkdtemp())
+        game = tmp / "g" / "Game.exe"
+        (tmp / "g" / "www" / "save").mkdir(parents=True)
+        game.write_bytes(b"MZ")
+        z = tmp / "save1.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("file1.rpgsave", "x")
+        entry = {"name": "G", "path": str(game), "engine": "Unity Mono · x64"}
+        dialog = v2.SaveInstallDialog(self.w, entry, ("file", str(z)), auto=True, ui={"save_install_ask": False})
+        dialog.prepared(dialog.prepare("file", str(z)))
+        self.assertFalse((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
+        self.assertIn("this game is Unity", dialog.status.text())
+        self.assertFalse(dialog.target_row.isHidden())
+        dialog.close()
+
+    def test_get_this_save_waits_for_the_browser_download(self):
+        """A site that needs the browser: the page is opened, Downloads is watched, the new archive is used."""
+        import tempfile, zipfile
+        tmp = Path(tempfile.mkdtemp())
+        game = tmp / "g" / "Game.exe"
+        (tmp / "g" / "www" / "save").mkdir(parents=True)
+        game.write_bytes(b"MZ")
+        dl = tmp / "Downloads"
+        dl.mkdir()
+        (dl / "something-else.zip").write_bytes(b"PK")
+        opened = []
+        import chira_dialogs
+        real_open, real_bridge = chira_dialogs.open_private, chira_dialogs.SaveInstallDialog.start
+        chira_dialogs.open_private = opened.append
+        chira_dialogs.SaveInstallDialog.start = lambda self, kind, value: None      # no worker in the test
+        try:
+            ui = {"save_install_ask": False}
+            dialog = chira_dialogs.SaveInstallDialog(self.w, {"name": "G", "path": str(game)},
+                                                     ("url", "https://example.invalid/post/1"), auto=True,
+                                                     ui=ui, downloads=dl)
+            dialog.prepared(chira_dialogs.sv.NeedsBrowser("That file host needs the browser."))
+            self.assertEqual(opened, ["https://example.invalid/post/1"])
+            self.assertTrue(dialog.watch_timer.isActive())
+            dialog.check_downloads()                                  # nothing new yet
+            with zipfile.ZipFile(dl / "save1.zip", "w") as f:        # the browser finished
+                f.writestr("file1.rpgsave", "x")
+            taken = []
+            dialog.take_file = taken.append
+            dialog.check_downloads()                                  # seen once: its size may still grow
+            self.assertEqual(taken, [])
+            dialog.check_downloads()                                  # same size a second later: done
+            self.assertEqual(taken, [dl / "save1.zip"])
+            dialog.prepared(dialog.prepare("file", str(dl / "save1.zip")))
+            self.assertTrue((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
+            dialog.close()
+        finally:
+            chira_dialogs.open_private = real_open
+            chira_dialogs.SaveInstallDialog.start = real_bridge
+
+    def test_a_cover_suggestion_is_used_or_dropped_by_the_user(self):
+        w = self.w
+        entry = w.library.get(GAME_A) or w.library.add(GAME_A)
+        found = {"url": "https://example.invalid/c.jpg", "title": "Alpha Remastered", "source": "VNDB"}
+        import chira_ui_library as uil
+        real = uil.SuggestedCoverDialog
+        answers = []
+
+        class Fake:
+            USE, NOT_THIS = real.USE, real.NOT_THIS
+
+            def __init__(self, *a):
+                self.data = b"\x89PNG-fake"
+
+            def exec(self):
+                return answers.pop(0)
+
+            def deleteLater(self):
+                pass
+        uil.SuggestedCoverDialog = Fake
+        saved = []
+        w.save_cover = lambda e, data: saved.append(data)
+        try:
+            entry["cover_suggestion"] = dict(found)
+            answers.append(Fake.NOT_THIS)
+            w.check_suggested_cover(entry)
+            self.assertNotIn("cover_suggestion", entry)
+            self.assertIn(found["url"], entry["cover_rejected"])          # never suggested again
+            entry["cover_suggestion"] = dict(found)
+            answers.append(Fake.USE)
+            w.check_suggested_cover(entry)
+            self.assertEqual(saved, [b"\x89PNG-fake"])
+            self.assertNotIn("cover_suggestion", entry)
+        finally:
+            uil.SuggestedCoverDialog = real
+
+    def test_overview_shows_the_found_description_and_screenshots(self):
+        w = self.w
+        import chira_covers as covers
+        import chira_library as lib
+        from PySide6.QtCore import QBuffer, QByteArray
+        from PySide6.QtGui import QImage
+        img = QImage(320, 180, QImage.Format_RGB32)
+        img.fill(0x336699)
+        raw = QByteArray()
+        buf = QBuffer(raw)
+        buf.open(QBuffer.WriteOnly)
+        img.save(buf, "PNG")
+        png = bytes(raw)
+        real = (covers.confident, covers.about, covers.download)
+        covers.confident = lambda *a, **k: [{"source": "Steam", "id": "1", "title": "Alpha"}]
+        covers.about = lambda found, path="": {"source": "Steam", "title": "Alpha", "link": "https://example.invalid",
+                                                "text": "A game about alphas.", "shots": ["u1", "u2"]}
+        covers.download = lambda url: png
+        import chira_ui_gamepage as gp
+        real_bridge = gp.bridge
+
+        class Now:                       # the lookup runs right away (no event loop: no first-run wizard)
+            @staticmethod
+            def run(work, callback):
+                callback(work())
+        gp.bridge = lambda: Now
+        try:
+            w.select_game(GAME_A)
+            entry = w.library.get(GAME_A) or w.library.add(GAME_A)
+            entry.pop("about", None)
+            entry.pop("about_tried", None)
+            w.overview_busy.clear()              # selecting the game started a lookup that waits for the loop
+            w.update_about(force=True)
+            self.assertEqual(w.overview_text.text(), "A game about alphas.")
+            self.assertEqual(w.overview_strip.count(), 2)
+            self.assertEqual(len(lib.about_shots(GAME_A, w.library.get(GAME_A))), 2)
+            self.assertIn("Steam", w.overview_source.text())
+            tabs = [w.page_tabs.tabText(i) for i in range(w.page_tabs.count())]
+            self.assertEqual(tabs[0], "Overview")
+            self.assertIn("Saves && tools", tabs)
+        finally:
+            covers.confident, covers.about, covers.download = real
+            gp.bridge = real_bridge
+
+    def test_screenshot_viewer_steps_with_the_arrow_keys(self):
+        from PySide6.QtGui import QImage, QShortcut
+        import chira_dialogs
+        shots = []
+        for i in range(3):
+            img = QImage(64, 36, QImage.Format_RGB32)
+            img.fill(0x112233 * (i + 1))
+            path = HOME / f"shot{i}.png"
+            img.save(str(path))
+            shots.append(str(path))
+        v = chira_dialogs.ScreenshotViewer(self.w, shots, 0)
+        keys = {sc.key().toString(): sc for sc in v.findChildren(QShortcut)}   # window-wide, not on a button
+        keys["Right"].activated.emit()
+        self.assertEqual(v.index, 1)
+        keys["Left"].activated.emit()
+        keys["Left"].activated.emit()
+        self.assertEqual(v.index, 2)            # wraps around
+        v.deleteLater()
+
+    def test_questions_name_their_answers_and_risky_ones_start_on_no(self):
+        import chira_dialogs
+        box = QMessageBox()
+        yes = chira_dialogs.yes_no_buttons(box, "Remove", "Keep", danger=True)
+        no = box.escapeButton()
+        self.assertEqual((yes.text(), no.text()), ("Remove", "Keep"))
+        self.assertEqual(yes.property("role"), "danger")
+        self.assertIs(box.defaultButton(), no)                         # Enter on a risky question: no
+        box2 = QMessageBox()
+        ok = chira_dialogs.yes_no_buttons(box2, "Install")
+        self.assertIs(box2.defaultButton(), ok)
+        self.assertEqual(ok.property("role"), "primary")
+        self.assertEqual(box2.escapeButton().text(), "Cancel")
+        box.deleteLater()
+        box2.deleteLater()
+
+    def test_a_chosen_description_page_is_used_and_kept(self):
+        w = self.w
+        import chira_covers as covers
+        import chira_ui_gamepage as gp
+        page = {"source": "Steam", "id": "892970", "link": "https://store.steampowered.com/app/892970/",
+                "title": "Valheim"}
+
+        class Picker:
+            def __init__(self, *a):
+                self.page, self.automatic = dict(page), False
+
+            def exec(self):
+                return v2.QDialog.Accepted
+
+            def deleteLater(self):
+                pass
+
+        class Now:
+            @staticmethod
+            def run(work, callback):
+                callback(work())
+        read = []
+        real = (gp.AboutPagePicker, gp.bridge, covers.about_from, covers.confident, covers.page_cover)
+        gp.AboutPagePicker, gp.bridge = Picker, (lambda: Now)
+        covers.page_cover = lambda c: None                  # no picture: the cover stays
+        covers.about_from = lambda c, rj=None: (read.append(c["id"]), {
+            "source": "Steam", "title": "Valheim", "link": c["link"], "text": "Vikings.", "shots": []})[1]
+        covers.confident = lambda *a, **k: self.fail("a chosen page must not be searched for")
+        try:
+            w.select_game(GAME_A)
+            entry = w.library.get(GAME_A) or w.library.add(GAME_A)
+            w.overview_busy.clear()
+            w.choose_about_page()
+            self.assertEqual(entry["about_page"]["id"], "892970")
+            self.assertEqual(read, ["892970"])
+            self.assertEqual(w.overview_text.text(), "Vikings.")
+            self.assertIn("chosen page", w.overview_source.text())
+            w.overview_busy.clear()
+            w.update_about(force=True)                     # ⟳ reads the chosen page again
+            self.assertEqual(read, ["892970", "892970"])
+        finally:
+            gp.AboutPagePicker, gp.bridge, covers.about_from, covers.confident, covers.page_cover = real
+
+    def test_find_cover_keeps_the_cover_page_and_a_description_choice(self):
+        w = self.w
+        import chira_ui_library as uil
+        page = {"source": "Ryuugames", "id": 7, "link": "https://www.ryuugames.com/x/", "title": "X"}
+
+        class Picker:
+            result_bytes, result_title, result_page, about_choice = b"img", "X", dict(page), dict(page)
+
+            def __init__(self, *a):
+                pass
+
+            def exec(self):
+                return v2.QDialog.Accepted
+
+            def new_name(self):
+                return None
+
+            def deleteLater(self):
+                pass
+        real, saved, looked = uil.CoverPicker, [], []
+        uil.CoverPicker = Picker
+        real_save, real_update = w.save_cover, w.update_about
+        w.save_cover = lambda e, d: saved.append(d)
+        w.update_about = lambda force=False: looked.append(force)
+        try:
+            entry = w.library.get(GAME_A) or w.library.add(GAME_A)
+            w.find_cover(entry)
+            self.assertEqual(saved, [b"img"])
+            self.assertEqual(entry["cover_page"]["link"], page["link"])
+            self.assertEqual(entry["about_page"]["id"], 7)
+            self.assertEqual(looked[0], True)              # looked up again at once
+        finally:
+            uil.CoverPicker, w.save_cover, w.update_about = real, real_save, real_update
+
+    def test_a_picked_cover_brings_its_page_as_the_description_unless_switched_off(self):
+        w = self.w
+        import chira_ui_library as uil
+        page = {"source": "Steam", "id": "1", "link": "https://store.steampowered.com/app/1/", "title": "X"}
+
+        class Picker:
+            result_bytes, result_title, result_page, about_choice = b"img", "X", dict(page), None
+
+            def __init__(self, *a):
+                pass
+
+            def exec(self):
+                return v2.QDialog.Accepted
+
+            def new_name(self):
+                return None
+
+            def deleteLater(self):
+                pass
+        real, real_save, real_update = uil.CoverPicker, w.save_cover, w.update_about
+        uil.CoverPicker = Picker
+        w.save_cover = lambda e, d: None
+        w.update_about = lambda force=False: None
+        try:
+            entry = w.library.get(GAME_A) or w.library.add(GAME_A)
+            entry.pop("about_page", None)
+            w.find_cover(entry)
+            self.assertEqual(entry["about_page"]["id"], "1")               # on by default
+            entry.pop("about_page")
+            w.about_cover_cb.setChecked(False)
+            w.find_cover(entry)
+            self.assertNotIn("about_page", entry)
+        finally:
+            w.about_cover_cb.setChecked(True)
+            uil.CoverPicker, w.save_cover, w.update_about = real, real_save, real_update
+
+    def test_a_chosen_description_page_brings_its_cover(self):
+        w = self.w
+        import chira_covers as cv
+        page = {"source": "DLsite", "id": "RJ01", "link": "https://www.dlsite.com/x/RJ01.html", "title": "RJ01"}
+        entry = w.library.get(GAME_A) or w.library.add(GAME_A)
+        entry["about_page"] = dict(page)
+        saved = []
+        import chira_ui_gamepage as gp
+
+        class Now:
+            @staticmethod
+            def run(work, callback):
+                callback(work())
+        real = cv.page_cover, cv.download, w.save_cover, w.update_hero, gp.bridge
+        gp.bridge = lambda: Now
+        cv.page_cover = lambda c: "https://img/x.jpg"
+        cv.download = lambda url: png_bytes_for_test()
+        w.save_cover = lambda e, d: saved.append(d)
+        w.update_hero = lambda: None
+        try:
+            w.cover_from_page(entry, page, dict(page))
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(entry["cover_page"]["id"], "RJ01")
+            entry["about_page"] = {"source": "Steam", "id": "2"}         # another page chosen meanwhile
+            w.cover_from_page(entry, page, dict(page))
+            self.assertEqual(len(saved), 1)
+        finally:
+            cv.page_cover, cv.download, w.save_cover, w.update_hero, gp.bridge = real
+
+    def test_settings_pages_and_switch_rows(self):
+        pages = self.w.settings_pages
+        self.assertEqual([pages.index.item(i).text() for i in range(pages.index.count())],
+                         ["Look", "Games", "Library & web", "Tool buttons", "Help"])
+        pages.index.setCurrentRow(2)
+        self.assertEqual(pages.stack.currentIndex(), 2)
+        before = self.w.private_cb.isChecked()
+        row = self.w.private_cb.parent()
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QMouseEvent
+        click = QMouseEvent(QMouseEvent.MouseButtonRelease, QPointF(5, 5), QPointF(5, 5), v2.Qt.LeftButton,
+                            v2.Qt.NoButton, v2.Qt.NoModifier)
+        row.mouseReleaseEvent(click)                          # a click anywhere on the row flips the switch
+        self.assertEqual(self.w.private_cb.isChecked(), not before)
+        saved = json.loads(PROFILES.read_text())["ui"]["private_browser"]
+        self.assertEqual(saved, not before)
+
+    def test_cover_says_a_vr_simulator_game_plays_without_a_headset(self):
+        w = self.w
+        w.select_game(GAME_A)
+        entry = w.library.get(GAME_A)
+        entry["engine"] = "Unity IL2CPP · x64"
+        w.update_hero()
+        self.assertTrue(w.hero_vr.isHidden())
+        entry["engine"] = "Unity IL2CPP · x64 · " + v2.engines.VR_SIMULATOR
+        w.vr_combo.setCurrentIndex(w.vr_combo.findData("off"))
+        w.update_hero()
+        self.assertFalse(w.hero_vr.isHidden())
+        self.assertEqual(w.hero_vr.text(), "Plays without a VR headset")
+        w.vr_combo.setCurrentIndex(w.vr_combo.findData("session"))       # refresh_indicators updates it
+        self.assertIn("set VR to Off", w.hero_vr.text())
+
+    def test_run_a_setup_exe_in_the_prefix(self):
+        """Install into prefix → Run a setup .exe: the chosen file runs as a tool in the game's prefix."""
+        import tempfile
+        setup = Path(tempfile.mkdtemp()) / "setup.exe"
+        setup.write_bytes(b"MZ")
+        w = self.w
+        w.select_game(GAME_B)
+        seen = {}
+        w.prefix_wine_env = lambda *a, **k: ({}, w.current_prefix(), "GE")
+        w.launch = lambda exe, label, **kw: seen.update(exe=exe, **kw)
+        real_pick = v2.QFileDialog.getOpenFileName
+        v2.QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (str(setup), ""))
+        try:
+            w.install_setup_exe()
+        finally:
+            v2.QFileDialog.getOpenFileName = real_pick
+        self.assertEqual(seen["exe"], setup)
+        self.assertTrue(seen["is_tool"])
+        self.assertEqual(seen["prefix"], w.current_prefix())
+
+    def test_launch_through_mtool_starts_the_patched_exe_with_dll_overrides(self):
+        import tempfile
+        tmp = Path(tempfile.mkdtemp())
+        game = tmp / "Game.exe"; game.write_bytes(b"MZ")
+        (tmp / "MTool_Game.exe").write_bytes(b"MZ")
+        w = self.w
+        w.select_game(game)
+        seen = {}
+
+        def fake_launch(exe, label, **kw):
+            seen.update(exe=exe, settings=kw.get("settings"), label=label)
+            w.watch = {"exe": exe, "key": "k", "t": 0, "seen": False}
+            w.play_launch = {"path": str(exe), "key": "k", "t": 0}
+            return True
+        w.launch = fake_launch
+        cfg = {"name": "MTool", "game_exe": "MTool_Game.exe", "dll_overrides": "winmm=n,b;version=n,b"}
+        w.launch_through(cfg, game)
+        self.assertEqual(seen["exe"], tmp / "MTool_Game.exe")
+        self.assertIn("WINEDLLOVERRIDES='winmm=n,b;version=n,b'", seen["settings"]["launch_options"])
+        self.assertEqual(w.watch["exe"], game)                      # tracking stays with the library game
+        self.assertEqual(w.play_launch["path"], str(game))
+        (tmp / "MTool_Game.exe").unlink()          # NW.js / RPG Maker game: no patched exe, the normal one + overrides
+        seen.clear()
+        w.launch_through(cfg, game)
+        self.assertEqual(seen["exe"], game)
+        self.assertIn("WINEDLLOVERRIDES=", seen["settings"]["launch_options"])
+
+    def test_unpatched_game_only_starts_the_tool_and_explains(self):
+        import tempfile
+        tmp = Path(tempfile.mkdtemp())
+        game = tmp / "Game.exe"; game.write_bytes(b"MZ")
+        w = self.w
+        w.profiles["ui"]["tools"] = [{"name": "MTool", "path": "/t/MTool.exe", "args": "", "prefix": "game",
+                                      "delay": 0, "game_exe": "", "dll_overrides": "", "prefix_dir": "",
+                                      "patched_file": ""}]      # an old saved button: defaults apply at launch
+        calls, shown = [], []
+        w.run_tool = lambda i, cfg=None: calls.append(("tool", cfg["args"])) or True
+        w.launch_game = lambda: calls.append(("game",))
+        w.launch_through = lambda cfg, g: calls.append(("through",))
+        real = v2.QMessageBox.information
+        v2.QMessageBox.information = staticmethod(lambda *a, **k: shown.append(a[1]))
+        try:
+            w.launch_with_tool(0, game)
+            self.assertEqual(calls, [("tool", "{tooldir}")])        # tool only, and with MTool's own arguments
+            self.assertEqual(len(shown), 1)
+            self.assertIn("patched", shown[0])
+            self.assertIn(str(game).replace("/", "\\"), v2.QApplication.clipboard().text())
+            (tmp / "injectPath").write_text("x")                    # patched: both start
+            calls.clear()
+            real_timer = v2.QTimer.singleShot
+            v2.QTimer.singleShot = staticmethod(lambda ms, fn: fn())
+            try:
+                w.launch_with_tool(0, game)
+            finally:
+                v2.QTimer.singleShot = real_timer
+            self.assertEqual(calls, [("tool", "{tooldir}"), ("through",)])
+        finally:
+            v2.QMessageBox.information = real
+
+    def test_unpatched_mtool_game_is_registered_then_only_mtool_starts(self):
+        import json, tempfile
+        tmp = Path(tempfile.mkdtemp())
+        tool = tmp / "Tool"
+        (tool / "gameLib").mkdir(parents=True); (tool / "loaders").mkdir()
+        (tool / "loaders" / "mzHook.dll").write_bytes(b"MZ")
+        (tool / "MTool.exe").write_bytes(b"MZ")
+        game = tmp / "g" / "Game.exe"; game.parent.mkdir(); game.write_bytes(b"MZ")
+        w = self.w
+        w.profiles["ui"]["tools"] = [{"name": "MTool", "path": str(tool / "MTool.exe"), "args": "", "prefix": "game",
+                                      "delay": 0, "game_exe": "", "dll_overrides": "", "prefix_dir": "",
+                                      "patched_file": ""}]
+        calls, shown = [], []
+        w.run_tool = lambda i, cfg=None: calls.append("tool") or True
+        w.launch_through = lambda cfg, g: calls.append("game")
+        w.tool_running = lambda cfg: False
+        real_detect, real_arch = v2.engines.detect, v2.engines.architecture
+        v2.engines.detect = lambda exe: {"engine": "RPG Maker MZ", "known": True, "notes": []}
+        v2.engines.architecture = lambda exe: "x64"
+        real_info = v2.QMessageBox.information
+        v2.QMessageBox.information = staticmethod(lambda *a, **k: shown.append(a[1]))
+        try:
+            w.launch_with_tool(0, game)
+            files = list((tool / "gameLib").glob("*.gljson"))
+            self.assertEqual(len(files), 1)
+            self.assertEqual(json.loads(files[0].read_text())["constArgs"]["dllPath"], "loaders\\mzHook.dll")
+            self.assertEqual(calls, ["tool"])                       # MTool alone: it starts the game itself
+            self.assertEqual(shown, ["MTool is ready"])
+            w.tool_running = lambda cfg: True                       # MTool open: nothing is written, user is told
+            calls.clear(); shown.clear()
+            w.launch_with_tool(0, game)
+            self.assertEqual((calls, shown), ([], ["Close MTool first"]))
+        finally:
+            v2.engines.detect, v2.engines.architecture = real_detect, real_arch
+            v2.QMessageBox.information = real_info
+
+    def test_a_tool_with_a_fixed_prefix_runs_the_game_there_too(self):
+        w = self.w
+        cfg = {"prefix": "custom", "prefix_dir": "/some/mtool-pfx"}
+        self.assertEqual(w.tool_prefix(cfg), Path("/some/mtool-pfx"))
+        self.assertIsNone(w.tool_prefix({"prefix": "game"}))
+        self.assertEqual(w.tool_prefix({"prefix": "shared"}), v2.P.shared_prefix)
+
+    def test_click_opens_game_page_and_arrows_step(self):
+        self.w.select_game(GAME_A)
+        self.w.select_game(GAME_B)
+        self.w.refresh_library()
+        self.w.tabs.setCurrentWidget(self.w.library_page)
+        view = self.w.library_list
+        item = next(view.item(i) for i in range(view.count()) if view.item(i).data(v2.Qt.UserRole) == str(GAME_A))
+        self.w.library_double_clicked(item)
+        self.assertIs(self.w.tabs.currentWidget(), self.w.game_page)
+        self.assertEqual(self.w.game, GAME_A)
+        self.assertEqual(self.w.page_tabs.currentIndex(), 0)            # Overview
+        self.assertEqual(self.w.hero_title.text(), self.w.library.get(GAME_A)["name"])
+        order = self.w.page_order()
+        self.assertEqual(self.w.page_pos.text(), f"{order.index(str(GAME_A)) + 1} of {len(order)}")
+        self.w.page_step(1)
+        self.assertNotEqual(self.w.game, GAME_A)
+        self.w.page_step(-1)
+        self.assertEqual(self.w.game, GAME_A)
+        self.w.back_to_library()
+        self.assertIs(self.w.tabs.currentWidget(), self.w.library_page)
+
+    def test_page_opens_on_launch_settings_after_a_failed_launch(self):
+        self.w.failed_launches = {str(GAME_B)}
+        self.w.open_game_page(str(GAME_B))
+        self.assertEqual(self.w.page_tabs.currentIndex(), 1)
+        self.w.open_game_page(str(GAME_A))
+        self.assertEqual(self.w.page_tabs.currentIndex(), 0)
+
+    def test_diagnose_warning_follows_the_failed_game(self):
+        self.w.select_game(str(GAME_B))
+        self.w.diag_flagged = {str(GAME_B)}         # what a launch that closed early leaves behind
+        self.w.diag_follow_game()
+        self.assertEqual(self.w.diag_button.property("role"), "attention")
+        self.w.set_status("Beta closed 5 s after launch · click Diagnose to see why", "bad")
+        self.w.select_game(str(GAME_A))
+        self.assertEqual(self.w.diag_button.property("role"), "secondary")
+        self.assertNotIn("Beta closed", self.w.status.text())
+        self.w.select_game(str(GAME_B))
+        self.assertEqual(self.w.diag_button.property("role"), "attention")
+        self.w.diag_flagged.discard(str(GAME_B))   # what opening Diagnose does
+        self.w.select_game(str(GAME_A))
+        self.w.select_game(str(GAME_B))
+        self.assertEqual(self.w.diag_button.property("role"), "secondary")
+
+    def test_finished_children_are_reaped(self):
+        import subprocess
+        proc = v2.track(subprocess.Popen(["true"]))
+        proc.wait()
+        v2.reap_children()
+        self.assertNotIn(proc, v2.CHILDREN)
+
+    def test_wheel_does_not_change_dropdowns_or_tabs(self):
+        from PySide6.QtCore import QPoint, QPointF
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtCore import Qt
+
+        def wheel(widget, dy=-120):                     # one notch (down by default)
+            ev = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, dy), Qt.NoButton,
+                             Qt.NoModifier, Qt.NoScrollPhase, False)
+            QApplication.sendEvent(widget, ev)
+
+        self.w.show()
+        self.w.tabs.setCurrentWidget(self.w.game_page)
+        tabs = self.w.page_tabs
+        tabs.setCurrentIndex(1)                         # Launch settings: the Runtime dropdown is visible
+        combo = self.w.runtime_combo
+        self.assertTrue(combo.isVisible())
+        self.assertGreater(combo.count(), 1)
+        before = combo.currentIndex()
+        wheel(combo, -120 if before < combo.count() - 1 else 120)     # toward an end that has room
+        self.assertEqual(combo.currentIndex(), before)
+        wheel(tabs.tabBar())
+        self.assertEqual(tabs.currentIndex(), 1)
+
+    def test_search_count_empty_state_and_esc(self):
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtCore import QEvent, Qt
+        self.w.refresh_library()
+        self.w.search_edit.setText("zzzz-no-such-game")
+        self.assertTrue(self.w.empty_box.isVisibleTo(self.w.library_list.viewport()))
+        self.assertIn("zzzz-no-such-game", self.w.empty_title.text())
+        total = len(self.w.library.games)
+        self.assertEqual(self.w.search_count.text(), f"0/{total}")
+        esc = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+        QApplication.sendEvent(self.w.search_edit, esc)
+        self.assertEqual(self.w.search_edit.text(), "")
+        self.assertFalse(self.w.empty_box.isVisibleTo(self.w.library_list.viewport()))
 
     def test_game_follows_dropdown_when_none_was_set(self):
         self.w.game = None                                   # e.g. first start: library filled by the wizard
@@ -252,6 +915,25 @@ class LauncherFlows(unittest.TestCase):
         item = next(view.item(i) for i in range(view.count()) if view.item(i).data(v2.Qt.UserRole) == str(GAME_B))
         view.setCurrentItem(item)
         self.assertEqual(self.w.game, GAME_B)
+
+    def test_folder_order_and_sub_sort(self):
+        self.w.library.games[str(GAME_B)]["group"] = "aaa"
+        self.w.sort_combo.setCurrentIndex(self.w.sort_combo.findData("folder"))
+        view = self.w.library_list
+
+        def headers():
+            return [view.item(i).text().split("   (")[0] for i in range(view.count())
+                    if not view.item(i).data(v2.Qt.UserRole)]
+        self.w.profiles.setdefault("ui", {})["folder_order"] = ["nov1", "aaa"]
+        self.w.refresh_library()
+        self.assertEqual(headers(), ["nov1", "aaa"])
+        self.w.profiles["ui"]["folder_order"] = ["aaa", "nov1"]
+        self.w.refresh_library()
+        self.assertEqual(headers(), ["aaa", "nov1"])
+        self.w.sub_combo.setCurrentIndex(self.w.sub_combo.findData("name"))       # every sub-sort runs
+        for i in range(self.w.sub_combo.count()):
+            self.w.sub_combo.setCurrentIndex(i)
+        self.assertEqual(self.w.profiles["ui"]["sub_sort"], self.w.sub_combo.currentData())
 
     def test_close_saves_pending_notes(self):
         self.w.select_game(GAME_A)
@@ -369,7 +1051,7 @@ class ToolButtonSettings(unittest.TestCase):
         self.assertEqual([t["name"] for t in saved], ["Luna", "MTool"])
         self.assertEqual(saved[1]["prefix"], "shared")
         self.w.tools_list.setCurrentRow(0)
-        self.w.tool_actions["remove"].click()          # QMessageBox.question answers Yes in these tests
+        self.w.tool_actions["remove"].click()          # ask() answers yes in these tests
         self.assertEqual([t["name"] for t in self.w.tools()], ["MTool"])
         self.assertEqual(self.w.tools_button.menu(), None)
 
@@ -435,7 +1117,8 @@ class SetupWizardFlows(unittest.TestCase):
         self.assertTrue(json.loads((CONFIG / "settings-v2.json").read_text())["setup_done"])
         profiles = json.loads(PROFILES.read_text())
         self.assertEqual(profiles["defaults"]["prefix"], "auto")
-        self.assertEqual(profiles["ui"]["theme"]["color_window"], "#3A1620")     # the preselected Cherry look
+        self.assertEqual(profiles["ui"]["theme"]["color_window"].lower(),
+                         v2.theme.preset_theme("cherry")["color_window"].lower())     # the preselected Cherry look
         self.assertTrue(profiles["ui"]["theme"]["colors_enabled"])
         self.assertTrue(profiles["ui"]["nsfw_sources"])
         self.assertFalse(profiles["ui"]["private_browser"])

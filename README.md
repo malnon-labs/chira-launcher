@@ -23,6 +23,8 @@ proper titles, filters and sorting. Your folders stay where they are; Chira does
 - **A visual library of your folders.** Covers and titles are fetched for you. Search, tags, filters, and
   sorting by name, date, rating or play time. Handy if you already have a big folder of games and want to
   see and organise what is in it.
+- **A page for each game,** with its description and screenshots from the store page it was found on, plus
+  your rating, status, play time and notes.
 - **Covers, titles and saves.** Pick the right cover and title from Steam, GOG, itch.io, VNDB and more, and
   find full (100 %) saves for a game on save-sharing sites.
 - **Runs them with Proton or Wine,** each game with its own settings. If you have no Proton, Chira can
@@ -36,7 +38,7 @@ proper titles, filters and sorting. Your folders stay where they are; Chira does
 
 Linux first. A Windows version is planned.
 
-> **Status:** early release (0.1). It works day to day, but expect rough edges. Bug reports are welcome.
+> **Status:** early release (0.2). It works day to day, but expect rough edges. Bug reports are welcome.
 
 ## Download
 
@@ -116,12 +118,12 @@ Most launchers just say "it crashed". Chira's **Diagnose** tells you why:
 
 <table>
   <tr>
-    <td align="center"><img src="screenshots/game.png" alt="The Game tab" width="380"><br>Per-game Proton, prefix and options</td>
-    <td align="center"><img src="screenshots/saves.png" alt="Find save game" width="380"><br>Find full saves on save-sharing sites</td>
+    <td align="center"><img src="screenshots/overview.png" alt="A game's page" width="380"><br>Each game's page: description and screenshots from its store page</td>
+    <td align="center"><img src="screenshots/launch.png" alt="Launch settings" width="380"><br>Per-game Proton, prefix and options</td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/tools.png" alt="The Tools tab" width="380"><br>Tools: Unity translator, saves, runtimes</td>
-    <td align="center"><img src="screenshots/add-tool.png" alt="Adding a tool button" width="380"><br>Add your own tools, like Translator++ or MTool</td>
+    <td align="center"><img src="screenshots/saves.png" alt="Find save game" width="380"><br>Find a full save and install it in one click</td>
+    <td align="center"><img src="screenshots/tools.png" alt="Saves and tools" width="380"><br>Saves, files and the Unity translator for each game</td>
   </tr>
 </table>
 
@@ -134,8 +136,13 @@ The full list of features is in [docs/FEATURES.md](docs/FEATURES.md).
 - **18+ games.** Many doujin games carry an 18+ rating. Chira can find them on the sites that list them, but
   this is **off by default**: the setup asks once, and Settings has the switch. While it is off, those sites
   are never contacted. Details in [docs/PRIVACY.md](docs/PRIVACY.md).
+- **Keyboard and controller.** Arrow keys move around every window and Enter presses; a gamepad works too
+  (D-pad or stick to move, A press, B back, X right-click menu, Y ⋯ menu or search, LB/RB tabs, Start
+  Launch, Select Game ⇄ Library), only while Chira's window is active. Settings → Games → Controller.
 - **Online and anti-cheat games** may not run under Proton at all. A launcher can't fix that.
-- **Planned:** a Windows version, installing a game from its setup `.exe`, and a build for older systems.
+- **Planned:** a Windows version, a build for older systems, installing a new game from its setup `.exe` (it
+  can already run any installer inside a game's prefix), updating from inside the launcher, and a Report a
+  bug button.
 
 ## Reporting problems
 

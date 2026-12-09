@@ -6,9 +6,22 @@ The full list. The [README](../README.md) has the short version.
 
 - Scans your game folders and finds the game's exe (it skips setup, redist and crash-handler exes).
 - Fetches covers, names and tags from Steam, GOG, Epic, itch.io, Lutris, VNDB and Bing. Japanese titles can
-  be translated.
-- List or cards view, search, tags, filters, sort by name, date, rating or play time, and a 🎲 random pick.
+  be translated. The title inside the game's own files (RPG Maker, Unity, Ren'Py, NW.js) is searched first,
+  and a close but not exact match becomes a "Cover?" suggestion you confirm. Every site can be switched off
+  (Settings → Library & web → Sites searched).
+- Cover & name window: a Names menu with every name the game has (files, folder, exe) to search with, and a
+  right-click on a result to open its page.
+- Cards that fill the window, or a list; search (Ctrl+F), tags, filters, sort by name, date, rating or play
+  time, a status per game (Not started, Playing, Completed, Dropped) and a 🎲 random pick.
 - Detects the engine: Unity, Unreal, RPG Maker, KiriKiri, Wolf RPG, Godot, Ren'Py and more.
+
+## Game page
+
+- A click on a game opens its page: the cover as a header with the title, status, rating and a Launch card,
+  then tabs: Overview · Launch settings · Saves & tools · Notes & tags.
+- Overview: the game's description and screenshots from the page it was found on (Steam, GOG, VNDB, DLsite,
+  and the download sites), translated to English on request. Choose page… picks another page or takes a
+  pasted link, and can bring that page's cover too.
 
 ## Play
 
@@ -30,19 +43,32 @@ The full list. The [README](../README.md) has the short version.
 
 ## Saves, notes and reviews
 
-- Find save game: looks for full (100 %) saves on save-sharing sites and opens the game's save folder. You download and copy them yourself; back up your own save first.
+- Find save game: looks for full (100 %) saves on save-sharing sites. Get this save downloads it and puts the
+  files in the game's save folder (shown file by file before anything is written; back up your own save
+  first). Save folders are found from the engine (Unity, Ren'Py, RPG Maker) and the Ludusavi manifest, even
+  before the game's first launch.
 - ★ ratings and notes per game, saved locally. Export them as Markdown, text, JSON, CSV, XML or HTML.
 
 ## Tools
 
-- Install into a prefix: Visual C++ runtimes, CJK fonts (winetricks), RPG Maker RTPs.
+- Install into a prefix: Visual C++ runtimes, CJK fonts (winetricks), RPG Maker RTPs, or any setup .exe a
+  game needs.
 - Unity Translator: installs BepInEx and XUnity.AutoTranslator into a Unity game, with undo.
 - Your own tool buttons (Settings → Tool buttons → Add): run Translator++, MTool, Textractor, LunaTranslator or any
   program, in the game's prefix or a shared one.
-- VR: per-game OpenVR / OpenXR runtime choice.
+- VR: per-game OpenVR / OpenXR runtime choice; games that ship Unity's VR simulator are marked as playable
+  without a headset.
+- Launch with MTool for RPG Maker and Wolf RPG games.
+
+## Keyboard and controller
+
+- Arrow keys move to the nearest control in every window, Enter presses it.
+- A game controller does the same: D-pad or stick to move, A to press, B to go back, Start to launch
+  (Settings → Games → Controller).
 
 ## Looks
 
+- Styles: Console (the default), Tactile 3D, or Classic, the look of version 0.1.
 - Seven preset themes (System, Cherry, Wine, Midnight, Pine, Graphite, Cream), picked in the first-run setup.
 - The selected game's cover (or your own image) as the window background, with blur, parallax, colours,
   fonts and see-through panels. Themes can be exported and shared.

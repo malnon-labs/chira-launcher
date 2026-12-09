@@ -10,7 +10,7 @@ import chira_saves as saves
 DOUJIN_PAGE = """<script>ld_blog_vars.articles.push({
        id : '31875828',
        permalink : 'https://doujin-savedata.blog.jp/archives/31875828.html',
-       title : '爆乳怪異帖2〜夢魔と終わらない搾精病棟〜　セーブデータ　[RJ01671334]',
+       title : '星空喫茶2〜終わらない夏の夜〜　セーブデータ　[RJ01000003]',
        date : '2026-11-08 17:00:05'
      });</script>
 <script>ld_blog_vars.articles.push({ permalink : 'https://doujin-savedata.blog.jp/', title : '同人ゲーム　セーブデータ' });</script>"""
@@ -40,17 +40,17 @@ class Saves(unittest.TestCase):
         covers._get, covers._json, covers.NSFW = self.real_get, self.real_json, self.nsfw
 
     def test_queries_order(self):
-        e = {"path": "/g/[RJ01671334] Game/Game.exe", "name": "Bakunyuu", "name_original": "爆乳怪異帖2〜夢魔〜"}
-        self.assertEqual(saves.queries(e)[:3], [("rj", "RJ01671334"), ("japanese", "爆乳怪異帖2〜夢魔〜"),
-                                                ("japanese", "爆乳怪異帖2")])
-        self.assertEqual(saves.queries(e)[-1], ("name", "Bakunyuu"))
+        e = {"path": "/g/[RJ01000003] Game/Game.exe", "name": "Hoshizora", "name_original": "星空喫茶2〜夏〜"}
+        self.assertEqual(saves.queries(e)[:3], [("rj", "RJ01000003"), ("japanese", "星空喫茶2〜夏〜"),
+                                                ("japanese", "星空喫茶2")])
+        self.assertEqual(saves.queries(e)[-1], ("name", "Hoshizora"))
 
     def test_adult_site_only_when_switch_on(self):
-        e = {"path": "/g/RJ01671334/Game.exe", "name": "Hollow Knight"}
+        e = {"path": "/g/RJ01000003/Game.exe", "name": "Hollow Knight"}
         covers.NSFW = False
         saves.search(e)
         self.assertFalse(any("doujin-savedata" in u for u in self.calls))
-        labels = [label for label, _ in saves.browser_searches("RJ01671334", "Hollow Knight", "ホロウ")]
+        labels = [label for label, _ in saves.browser_searches("RJ01000003", "Hollow Knight", "ホロウ")]
         self.assertFalse(any("f95zone" in l or "doujin-savedata" in l for l in labels))
         self.assertIn("Hollow Knight save download", labels)
         self.assertFalse(any("100%" in l for l in labels))
@@ -65,15 +65,15 @@ class Saves(unittest.TestCase):
         covers.NSFW = True
         for engine, host in (("Google", "google.com"), ("Bing", "bing.com"), ("DuckDuckGo", "duckduckgo.com"),
                              ("Yandex", "yandex.com")):
-            found = saves.browser_searches("RJ01671334", "Summer Witch", "なつまじょ", engine)
+            found = saves.browser_searches("RJ01000003", "Spring Breeze", "はるかぜ", engine)
             engine_items = found[:found.index(("", ""))]
             self.assertEqual(len(engine_items), 4)
             self.assertTrue(all(host in u for _, u in engine_items))
             f95 = [u for l, u in found if "f95zone" in l]
             self.assertEqual(len(f95), 1)
-            self.assertIn("site%3Af95zone.to+Summer+Witch+save", f95[0])
+            self.assertIn("site%3Af95zone.to+Spring+Breeze+save", f95[0])
         self.assertIn("safe=off", saves.browser_searches("x", engine="Google")[0][1])
-        self.assertIn("doujin-savedata.blog.jp: RJ01671334", [l for l, _ in found])
+        self.assertIn("doujin-savedata.blog.jp: RJ01000003", [l for l, _ in found])
         covers.NSFW = False
         self.assertIn("safe=active", saves.browser_searches("x", engine="Google")[0][1])
         self.assertEqual(len(saves.browser_searches("x", "X")[:saves.browser_searches("x", "X").index(("", ""))]), 1)

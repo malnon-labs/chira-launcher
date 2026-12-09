@@ -1,0 +1,85 @@
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from _env import HOME  # noqa: F401  (sets HOME first)
+import chira_mtool as mt
+
+
+def make_tool(tmp, with_sample=True):
+    tool = Path(tmp) / "Tool"
+    (tool / "gameLib").mkdir(parents=True)
+    (tool / "loaders").mkdir()
+    for dll in ("mzHook.dll", "mzHook32.dll", "wolfHook3.dll"):
+        (tool / "loaders" / dll).write_bytes(b"MZ")
+    (tool / "fakeLocalStorage.json").write_text(json.dumps({"engineSelVal": "Bing", "lastPath": "old"}))
+    if with_sample:
+        sample = json.loads(json.dumps(mt.DEFAULT_ENTRY))
+        sample["constArgs"].update(dllPath="loaders\\wolfHook3.dll", gameExe="Z:\\x\\Game.exe", futureField="kept")
+        sample["libConf"]["libConfKey"] = "aaaa"
+        (tool / "gameLib" / "aaaa.gljson").write_text(json.dumps(sample))
+    return tool
+
+
+class MToolLibrary(unittest.TestCase):
+
+    def test_hooks_only_for_combinations_seen_in_a_real_library(self):
+        self.assertEqual(mt.hook_for("RPG Maker MV", "x86"), "mzHook32.dll")
+        self.assertEqual(mt.hook_for("RPG Maker MZ", "x64"), "mzHook.dll")
+        self.assertEqual(mt.hook_for("Wolf RPG Editor", "x86"), "wolfHook3.dll")
+        self.assertIsNone(mt.hook_for("Wolf RPG Editor", "x64"))
+        self.assertIsNone(mt.hook_for("Unity (Mono)", "x64"))
+        self.assertIsNone(mt.hook_for("RPG Maker MV", None))
+
+    def test_key_is_md5_of_the_lower_case_windows_path(self):
+        win = r"Z:\Home\Me\Game.exe"
+        self.assertEqual(mt.lib_key(win), hashlib.md5(win.lower().encode()).hexdigest())
+        self.assertEqual(mt.windows_path("/home/me/My Game/Game.exe"), "Z:\\home\\me\\My Game\\Game.exe")
+
+    def test_register_game_writes_entry_and_last_game_and_backs_up_settings_once(self):
+        tmp = tempfile.mkdtemp()
+        tool = make_tool(tmp)
+        exe = Path(tmp) / "g" / "Game.exe"
+        key = mt.register_game(tool, exe, "wolfHook3.dll", False, "My Title")
+        win = mt.windows_path(exe)
+        self.assertEqual(key, mt.lib_key(win))
+        entry = json.loads((tool / "gameLib" / f"{key}.gljson").read_text())
+        self.assertEqual((entry["constArgs"]["gameExe"], entry["constArgs"]["dllPath"], entry["constArgs"]["is64Bit"]),
+                         (win, "loaders\\wolfHook3.dll", False))
+        self.assertEqual(entry["constArgs"]["futureField"], "kept")       # taken from MTool's own sample
+        self.assertEqual((entry["libConf"]["libConfKey"], entry["libConf"]["title"]), (key, "My Title"))
+        data = json.loads((tool / "fakeLocalStorage.json").read_text())
+        self.assertEqual((data["lastPath"], data["lastLaunchKey"], data["engineSelVal"]), (win, key, "Bing"))
+        self.assertEqual(json.loads(data["lastLaunchLibConfig"])["libConf"]["libConfKey"], key)
+        bak = tool / "fakeLocalStorage.json.chira-bak"
+        self.assertEqual(json.loads(bak.read_text())["lastPath"], "old")
+        mt.register_game(tool, exe, "wolfHook3.dll", False, "Again")
+        self.assertEqual(json.loads(bak.read_text())["lastPath"], "old")  # the first copy is kept
+
+    def test_without_a_sample_the_default_entry_is_used(self):
+        tmp = tempfile.mkdtemp()
+        tool = make_tool(tmp, with_sample=False)
+        key = mt.register_game(tool, Path(tmp) / "Game.exe", "mzHook.dll", True, "T")
+        entry = json.loads((tool / "gameLib" / f"{key}.gljson").read_text())
+        self.assertTrue(entry["constArgs"]["is64Bit"])
+        self.assertTrue(entry["injectAtOEP"] and entry["makeLaunchBat"])
+
+    def test_not_mtools_folder_or_unknown_hook_is_refused(self):
+        tmp = tempfile.mkdtemp()
+        with self.assertRaises(ValueError):
+            mt.register_game(tmp, Path(tmp) / "Game.exe", "mzHook.dll", True, "T")
+        tool = make_tool(tmp)
+        with self.assertRaises(ValueError):
+            mt.register_game(tool, Path(tmp) / "Game.exe", "nope.dll", True, "T")
+
+    def test_patched_means_injectpath_exists(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.assertFalse(mt.is_patched(tmp))
+        (tmp / "injectPath").write_text("x")
+        self.assertTrue(mt.is_patched(tmp))
+
+
+if __name__ == "__main__":
+    unittest.main()

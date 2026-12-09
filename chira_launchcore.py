@@ -101,19 +101,50 @@ def wine_dir(prefix):
     return prefix / "pfx"
 
 
-TOOL_PREFIXES = ("game", "shared")     # where a tool button's .exe runs: the selected game's prefix, or the shared one
+TOOL_PREFIXES = ("game", "shared", "custom")     # where a tool button's .exe runs: the selected game's prefix, the shared one, or a fixed folder (prefix_dir)
 
 
 def clean_tool(tool):
-    """One tool button as {name, path, args, prefix}; None when it has no program."""
+    """One tool button as {name, path, args, prefix, delay}; None when it has no program.
+    delay: seconds between the tool and the game when the game is launched with the tool.
+    game_exe: a file in the game folder to start instead of the game's exe (MTool_Game.exe); dll_overrides:
+    WINEDLLOVERRIDES for that start (winmm=n,b;version=n,b); prefix_dir: the prefix folder when prefix is
+    "custom"; patched_file: a file in the game folder that exists once the tool has patched the game."""
     if not isinstance(tool, dict):
         return None
     path = str(tool.get("path") or "").strip()
     if not path:
         return None
     prefix = tool.get("prefix") if tool.get("prefix") in TOOL_PREFIXES else "game"
+    try:
+        delay = min(max(int(tool.get("delay", 5)), 0), 60)
+    except (TypeError, ValueError):
+        delay = 5
     return {"name": str(tool.get("name") or "").strip() or Path(path).stem, "path": path,
-            "args": str(tool.get("args") or "").strip(), "prefix": prefix}
+            "args": str(tool.get("args") or "").strip(), "prefix": prefix, "delay": delay,
+            "game_exe": str(tool.get("game_exe") or "").strip(),
+            "dll_overrides": str(tool.get("dll_overrides") or "").strip(),
+            "prefix_dir": str(tool.get("prefix_dir") or "").strip(),
+            "patched_file": str(tool.get("patched_file") or "").strip()}
+
+
+def tool_defaults(path):
+    """Suggested {args, game_exe, dll_overrides} for a tool program (MTool patches a game folder with its own
+    MTool_Game.exe and loads through winmm/version DLLs; its generated StartWithTool.bat does just this)."""
+    if Path(str(path)).name.lower().startswith("mtool") and str(path).lower().endswith(".exe"):
+        return {"args": "{tooldir}", "game_exe": "MTool_Game.exe", "dll_overrides": "winmm=n,b;version=n,b",
+                "patched_file": "injectPath"}
+    return {}
+
+
+def effective_tool(tool):
+    """The tool with its program's suggested settings filled in where the saved button left them empty
+    (a button saved before those settings existed still launches an MTool game the right way)."""
+    out = dict(tool)
+    for key, value in tool_defaults(tool.get("path", "")).items():
+        if not out.get(key):
+            out[key] = value
+    return out
 
 
 def migrate_tools(ui):

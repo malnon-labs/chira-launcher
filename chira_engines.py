@@ -24,6 +24,29 @@ def architecture(exe):
     return {0x014C: "x86", 0x8664: "x64"}.get(machine)
 
 
+def is_dotnet(exe):
+    """A .NET program: its PE header has a CLI (COM descriptor) directory. The text "mscoree.dll" alone says
+    nothing: Visual C++'s runtime names it in every native program built since 2005."""
+    try:
+        with open(exe, "rb") as f:
+            if f.read(2) != b"MZ":
+                return False
+            f.seek(0x3C)
+            f.seek(int.from_bytes(f.read(4), "little"))
+            if f.read(4) != b"PE\0\0":
+                return False
+            f.seek(20, 1)                                    # the file header
+            magic = int.from_bytes(f.read(2), "little")
+            directories = {0x10B: 96, 0x20B: 112}.get(magic)
+            if directories is None:
+                return False
+            f.seek(directories - 2 + 14 * 8, 1)              # data directory 14: the CLI header
+            rva, size = struct.unpack("<II", f.read(8))
+            return bool(rva and size)
+    except (OSError, struct.error):
+        return False
+
+
 def _asar_has(asar, needle):
     """Electron app.asar starts with a JSON file index; look for a path in it."""
     try:
@@ -56,6 +79,40 @@ def _godot_pck(folder):
                         return True
     except OSError:
         pass
+    return False
+
+
+VR_SIMULATOR = "VR simulator"
+# Unity's XR Device Simulator (XR Interaction Toolkit): a game that ships it and finds no VR runtime can start it,
+# playable on the desktop (WASD, right-drag to look, click to select). Its class name is in the game's code:
+# il2cpp_data/Metadata/global-metadata.dat (IL2CPP) or Managed/Unity.XR.Interaction.Toolkit.dll (Mono).
+XR_SIM_NEEDLE = b"XRDeviceSimulator"
+
+
+def _file_contains(path, needle, chunk=8 << 20):
+    """needle in the file, read in chunks (global-metadata.dat can be 100 MB)."""
+    try:
+        with open(path, "rb") as f:
+            tail = b""
+            while True:
+                block = f.read(chunk)
+                if not block:
+                    return False
+                if needle in tail + block:
+                    return True
+                tail = block[-len(needle):]
+    except OSError:
+        return False
+
+
+def unity_vr_simulator(data_dirs):
+    """True when the Unity game ships Unity's XR Device Simulator. Shipping it does not prove the game starts it:
+    launch it with VR Off to see."""
+    for d in data_dirs:
+        for f in (d / "il2cpp_data" / "Metadata" / "global-metadata.dat",
+                  d / "Managed" / "Unity.XR.Interaction.Toolkit.dll"):
+            if f.is_file() and _file_contains(f, XR_SIM_NEEDLE):
+                return True
     return False
 
 
@@ -105,16 +162,37 @@ def detect(exe):
     engine = None
 
     # --- Unity ---
-    data_dirs = [p for n, p in entries.items() if n.endswith("_data") and p.is_dir()]
-    if has("unityplayer.dll") or any((d / "globalgamemanagers").exists()
-                                     or (d / "Managed").is_dir() for d in data_dirs):
-        il2cpp = has("gameassembly.dll") or any((d / "il2cpp_data").is_dir() for d in data_dirs)
+    def unity_data(folder, children):
+        # <exe>_Data, or a renamed one ("Data"): any folder with Unity's data files
+        return [p for n, p in children.items() if p.is_dir() and (
+            n.endswith("_data") or (p / "globalgamemanagers").exists() or (p / "Managed").is_dir()
+            or (p / "il2cpp_data").is_dir())]
+
+    data_dirs = unity_data(root, entries)
+    nested_unity = False
+    if not has("unityplayer.dll"):
+        # a starter program next to the Unity game in a subfolder (GameStart.exe + Game_Data/UnityPlayer.dll)
+        for p in entries.values():
+            try:
+                if p.is_dir() and (p / "UnityPlayer.dll").is_file():
+                    data_dirs = unity_data(p, {c.name.lower(): c for c in p.iterdir()})
+                    nested_unity = True
+                    break
+            except OSError:
+                continue
+    if has("unityplayer.dll") or nested_unity or any((d / "globalgamemanagers").exists()
+                                                     or (d / "Managed").is_dir() for d in data_dirs):
+        il2cpp = has("gameassembly.dll") or any(
+            (d / "il2cpp_data").is_dir() or (d.parent / "GameAssembly.dll").is_file() for d in data_dirs)
         engine = "Unity IL2CPP" if il2cpp else "Unity Mono"
-        if sub("BepInEx"):
+        core = root / "BepInEx" / "core"
+        if core.is_dir() and any(core.glob("BepInEx*.dll")):      # an empty BepInEx/core is no BepInEx
             notes.append("BepInEx")
             plugins = root / "BepInEx" / "plugins"
             if any(plugins.glob("XUnity*")) or any(plugins.glob("*/XUnity*")):
                 notes.append("XUnity")
+        if unity_vr_simulator(data_dirs):
+            notes.append(VR_SIMULATOR)
 
     # --- Unreal ---
     elif sub("Engine") and (any(n.startswith("manifest_") for n in names)
@@ -203,8 +281,10 @@ def detect(exe):
             (b"RGSS3", "RPG Maker VX Ace"),
             (b"Ren'Py", "Ren'Py"),
             (b"WOLF RPG", "Wolf RPG Editor"),
-            (b"mscoree.dll", ".NET game"),
+            (b"Game Maker", "GameMaker (classic)"),             # Game Maker 5–8: the game is inside the exe
         ])
+        if engine is None and is_dotnet(exe):
+            engine = ".NET game"
 
     known = engine is not None
     if not known:

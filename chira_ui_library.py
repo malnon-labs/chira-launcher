@@ -1,11 +1,465 @@
 """Library tab: list/cards, filters, sticky headers, reviews, names, tags and cover fetching."""
 from chira_common import *  # noqa: F401,F403
 from chira_dialogs import *  # noqa: F401,F403
+from PySide6.QtCore import QPointF, QRect
+from PySide6.QtGui import QFontMetrics, QLinearGradient, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
+from chira_icons import menu_icon
 
+
+CARD_MX, CARD_TOP, CARD_BOTTOM = 3, 2, 7     # room around a card for its shadow (item rect = card + these)
+CARD_RADIUS = 10
+CARD_TEXT_H = 46      # title + one detail line under the cover
+CARD_COVER_W, CARD_COVER_H = 3, 2     # cover shape on cards (most covers are 4:3 to 16:9)
+CARD_PAD = CARD_MX    # kept for callers: the smallest card is the cover width + 2 * CARD_PAD
+CARD_ROLE = Qt.UserRole + 1     # dict with what a card shows (title, sub, badges)
+STATUS_COLOURS = {"playing": None, "completed": "#3fb36b", "dropped": "#8a8a8a"}
+HOVER_MS = 120
+
+
+def card_metrics(viewport_width, scrollbar_width, spacing, min_width):
+    """Card size so the cards fill each row. The Size slider gives the smallest card width; the room for the
+    scroll bar is always kept, so a scroll bar coming or going never changes the column count."""
+    avail = max(60, viewport_width - scrollbar_width - spacing - 2)    # Qt wraps a few px early
+    cols = max(1, avail // (min_width + spacing))
+    width = max(60, avail // cols - spacing)
+    cover_h = (width - 2 * CARD_MX) * CARD_COVER_H // CARD_COVER_W
+    return cols, QSize(width, CARD_TOP + cover_h + CARD_TEXT_H + CARD_BOTTOM)
+
+
+def soft_shadow(size, radius, blur=9, alpha=120):
+    """A blurred rounded rectangle (drawn under a card); cached by size."""
+    from chira_ui_theme import blur_pixmap
+    pad = blur * 2
+    pm = QPixmap(size.width() + 2 * pad, size.height() + 2 * pad)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(0, 0, 0, alpha))
+    p.drawRoundedRect(QRectF(pad, pad, size.width(), size.height()), radius, radius)
+    p.end()
+    return blur_pixmap(pm, blur), pad
+
+
+class CardDelegate(QStyledItemDelegate):
+    """Draws library cards: full-bleed cover with badges, title and a detail line; on hover the card fades
+    to a lighter fill with a soft shadow and an accent title (nothing moves). List rows and group headers are
+    drawn by Qt, with a hover band."""
+
+    def __init__(self, window):
+        super().__init__(window.library_list)
+        self.window = window
+        self.scaled = {}            # icon key -> pixmap at the current cover size
+        self.scaled_size = None
+        self.shadows = {}
+        self.hover_path = None
+        self.progress = {}          # path -> 0..1 hover amount (animated)
+        self.timer = QTimer(self)
+        self.timer.setInterval(16)
+        self.timer.timeout.connect(self.tick)
+        self.last_tick = 0.0
+        window.library_list.viewport().installEventFilter(self)
+
+    # --- hover tracking + fade -------------------------------------------------
+    def eventFilter(self, obj, event):
+        t = event.type()
+        if t in (QEvent.MouseMove, QEvent.HoverMove, QEvent.Leave, QEvent.HoverLeave):
+            view = self.window.library_list
+            path = None
+            if t in (QEvent.MouseMove, QEvent.HoverMove):
+                index = view.indexAt(event.position().toPoint())
+                path = index.data(Qt.UserRole) if index.isValid() else None
+            if path != self.hover_path:
+                self.hover_path = path
+                if path is not None:
+                    self.progress.setdefault(path, 0.0)
+                if self.animations():
+                    if not self.timer.isActive():
+                        self.last_tick = time.monotonic()
+                        self.timer.start()
+                else:
+                    self.progress = {path: 1.0} if path else {}
+                    view.viewport().update()
+        return False
+
+    def animations(self):
+        return bool(getattr(self.window, "theme_cfg", {}).get("animations", True))
+
+    def tick(self):
+        now = time.monotonic()
+        step = (now - self.last_tick) * 1000 / HOVER_MS
+        self.last_tick = now
+        done = True
+        for path in list(self.progress):
+            target = 1.0 if path == self.hover_path else 0.0
+            value = self.progress[path]
+            value = min(target, value + step) if value < target else max(target, value - step)
+            if value == 0.0 and target == 0.0:
+                del self.progress[path]
+                continue
+            self.progress[path] = value
+            if value != target:
+                done = False
+        if done:
+            self.timer.stop()
+        self.window.library_list.viewport().update()
+
+    def hover_amount(self, index):
+        x = self.progress.get(index.data(Qt.UserRole), 0.0)
+        return 1 - (1 - x) ** 3                              # ease-out cubic
+
+    # --- geometry -------------------------------------------------------------
+    def is_card(self, index):
+        view = self.window.library_list
+        return view.viewMode() == QListWidget.IconMode and index.data(Qt.UserRole)
+
+    def sizeHint(self, option, index):
+        if self.is_card(index):
+            return getattr(self.window, "card_size", QSize(200, 180))
+        return super().sizeHint(option, index)
+
+    @staticmethod
+    def card_rect(rect):
+        return rect.adjusted(CARD_MX, CARD_TOP, -CARD_MX, -CARD_BOTTOM)
+
+    @staticmethod
+    def cover_rect(rect):
+        card = CardDelegate.card_rect(rect)
+        return QRect(card.x(), card.y(), card.width(), card.width() * CARD_COVER_H // CARD_COVER_W)
+
+    def cover_pixmap(self, icon, size):
+        if self.scaled_size != (size.width(), size.height()):
+            self.scaled.clear()
+            self.scaled_size = (size.width(), size.height())
+        key = icon.cacheKey()
+        pm = self.scaled.get(key)
+        if pm is None:
+            sizes = icon.availableSizes()
+            source = icon.pixmap(max(sizes, key=lambda s: s.width()) if sizes else size)
+            pm = source.scaled(size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            if len(self.scaled) > 600:
+                self.scaled.clear()
+            self.scaled[key] = pm
+        return pm
+
+    def shadow(self, size):
+        key = (size.width(), size.height())
+        if key not in self.shadows:
+            if len(self.shadows) > 8:
+                self.shadows.clear()
+            self.shadows[key] = soft_shadow(size, CARD_RADIUS)
+        return self.shadows[key]
+
+    # --- painting -------------------------------------------------------------
+    @staticmethod
+    def raised_key():
+        """True in the Tactile style: the selected game is drawn as a raised accent key like the open tab."""
+        import chira_styles
+        return chira_styles.CURRENT[0] == "tactile"
+
+    @staticmethod
+    def paint_key(painter, rect, radius, clip=None):
+        """The Tactile key (chira_styles' primary_* tokens): a dark lip under it, a top-to-bottom gradient,
+        a dark rim and a light line at the top edge."""
+        from chira_styles import _mix
+        primary = theme.color("primary")
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        if clip is not None:
+            painter.setClipPath(clip)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(_mix(primary, "#000000", 0.52)))              # lip
+        painter.drawRoundedRect(rect, radius, radius)
+        body = rect.adjusted(0, 0, 0, -2)
+        grad = QLinearGradient(0, body.top(), 0, body.bottom())
+        grad.setColorAt(0, QColor(_mix(primary, "#ffffff", 0.12)))
+        grad.setColorAt(1, QColor(_mix(primary, "#000000", 0.12)))
+        painter.setBrush(grad)
+        painter.setPen(QPen(QColor(_mix(primary, "#000000", 0.30)), 1))     # rim
+        painter.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        painter.setPen(QPen(QColor(_mix(primary, "#ffffff", 0.32)), 1))     # light catch on top
+        painter.drawLine(QPointF(body.left() + radius, body.top() + 1.5),
+                         QPointF(body.right() - radius, body.top() + 1.5))
+        painter.restore()
+
+    def paint_row_hover(self, painter, option, index):
+        amount = self.hover_amount(index)
+        if amount <= 0 or option.state & QStyle.State_Selected:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        accent = QColor(theme.color("accent"))     # the theme's accent (the view palette can be reset)
+        fill = QColor(accent)
+        fill.setAlpha(int(40 * amount))
+        accent.setAlpha(int(150 * amount))
+        painter.setPen(QPen(accent, 1))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(QRectF(option.rect).adjusted(1.5, 1.5, -1.5, -1.5), 8, 8)
+        painter.restore()
+
+    def paint(self, painter, option, index):
+        if not self.is_card(index):
+            if index.data(Qt.UserRole):
+                self.paint_row_hover(painter, option, index)
+            if option.state & QStyle.State_Selected and index.data(Qt.UserRole) and self.raised_key():
+                self.paint_key(painter, QRectF(option.rect).adjusted(1, 1, -1, -1), 8)
+                opt = QStyleOptionViewItem(option)
+                opt.state &= ~QStyle.State_Selected          # the key is the selection: no flat highlight on it
+                opt.palette.setColor(QPalette.Text, QColor(theme.color("on_primary")))
+                super().paint(painter, opt, index)
+                return
+            super().paint(painter, option, index)
+            return
+        info = index.data(CARD_ROLE) or {}
+        pal = option.palette
+        card = self.card_rect(option.rect)
+        cardf = QRectF(card)
+        selected = bool(option.state & QStyle.State_Selected)
+        hover = self.hover_amount(index)
+        accent = QColor(theme.color("accent"))     # the theme's accent (the view palette can be reset)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+
+        # soft shadow under a hovered / selected card
+        lift = max(hover, 0.7 if selected else 0.0)
+        if lift > 0:
+            pm, pad = self.shadow(card.size())
+            painter.setOpacity(lift)
+            painter.drawPixmap(card.x() - pad, card.y() - pad + 4, pm)
+            painter.setOpacity(1.0)
+
+        # card face: panel colour, one step lighter on hover; 1 px light line at the top
+        base = QColor(pal.base().color())
+        face = QColor(base)
+        lighter = QColor(theme.ladder(base.name(), 0.06))
+        face = QColor(round(base.red() + (lighter.red() - base.red()) * hover),
+                      round(base.green() + (lighter.green() - base.green()) * hover),
+                      round(base.blue() + (lighter.blue() - base.blue()) * hover))
+        alpha = round(2.55 * getattr(self.window, "theme_cfg", {}).get("card_opacity", 75))
+        face.setAlpha(alpha)
+        tint = index.data(Qt.BackgroundRole)            # liked / disliked tags tint the face
+        if tint is not None and tint.color().alpha():
+            t = tint.color()
+            face = QColor((face.red() + t.red()) // 2, (face.green() + t.green()) // 2,
+                          (face.blue() + t.blue()) // 2, alpha)
+        shape = QPainterPath()
+        shape.addRoundedRect(cardf, CARD_RADIUS, CARD_RADIUS)
+        painter.fillPath(shape, face)
+
+        # cover: full width, top corners follow the card
+        cover = self.cover_rect(option.rect)
+        painter.save()
+        top = QPainterPath()
+        top.addRect(QRectF(cover))
+        painter.setClipPath(shape.intersected(top))
+        painter.fillRect(cover, QColor(0, 0, 0, 90))
+        icon = index.data(Qt.DecorationRole)
+        if isinstance(icon, QIcon) and not icon.isNull():
+            pm = self.cover_pixmap(icon, cover.size())
+            painter.drawPixmap(cover.x() + (cover.width() - pm.width()) // 2,
+                               cover.y() + (cover.height() - pm.height()) // 2, pm)
+        if info.get("dim"):
+            painter.fillRect(cover, QColor(0, 0, 0, 110))
+        elif hover > 0:
+            painter.fillRect(cover, QColor(255, 255, 255, int(20 * hover)))
+
+        small = QFont(option.font)
+        small.setPointSizeF(max(7.0, option.font.pointSizeF() - 1.5))
+        fm = QFontMetrics(small)
+        bottom_l, bottom_r = info.get("bottom_left", ""), info.get("bottom_right", "")
+        if bottom_l or bottom_r:
+            shade_h = int((fm.height() + 10) * 1.6)
+            grad = QLinearGradient(0, cover.bottom() - shade_h, 0, cover.bottom())
+            grad.setColorAt(0, QColor(0, 0, 0, 0))
+            grad.setColorAt(1, QColor(0, 0, 0, 200))
+            painter.fillRect(QRect(cover.x(), cover.bottom() - shade_h, cover.width(), shade_h + 1), grad)
+            painter.setFont(small)
+            text_r = cover.adjusted(9, 0, -9, -6)
+            if bottom_l:
+                painter.setPen(QColor("#ffd257"))
+                painter.drawText(text_r, Qt.AlignLeft | Qt.AlignBottom, bottom_l)
+            if bottom_r:
+                painter.setPen(QColor(255, 255, 255, 230))
+                painter.drawText(text_r, Qt.AlignRight | Qt.AlignBottom,
+                                 fm.elidedText(bottom_r, Qt.ElideRight, text_r.width() // 2))
+
+        # badges: small chips with a coloured dot
+        x = cover.x() + 7
+        painter.setFont(small)
+        window = QColor(pal.window().color())
+        for text, colour in info.get("badges", []):
+            w = fm.horizontalAdvance(text) + 22
+            badge = QRectF(x, cover.y() + 7, w, fm.height() + 6)
+            if badge.right() > cover.right() - 7:
+                break
+            chip = QColor(window)
+            chip.setAlpha(225)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(chip)
+            painter.drawRoundedRect(badge, 6, 6)
+            dot = QColor(colour) if colour else QColor(accent)
+            painter.setBrush(dot)
+            painter.drawEllipse(QPointF(badge.x() + 9, badge.center().y()), 3, 3)
+            painter.setPen(QColor(pal.text().color()))
+            painter.drawText(badge.adjusted(15, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
+            x += w + 4
+        painter.restore()
+
+        # thin light line at the top edge, selection ring
+        painter.setPen(QPen(QColor(255, 255, 255, 16), 1))
+        painter.drawLine(QPointF(card.x() + CARD_RADIUS, card.y() + 0.5),
+                         QPointF(card.right() - CARD_RADIUS, card.y() + 0.5))
+        key = selected and self.raised_key()
+        if key:                                          # the title area becomes a raised accent key
+            band = QRectF(card.x(), cover.bottom() + 1, card.width(), card.bottom() - cover.bottom())
+            self.paint_key(painter, band.adjusted(0, -CARD_RADIUS, 0, 0), CARD_RADIUS, clip=shape)
+            painter.setRenderHint(QPainter.Antialiasing)
+        if selected:
+            painter.setPen(QPen(accent, 2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(cardf.adjusted(1, 1, -1, -1), CARD_RADIUS - 1, CARD_RADIUS - 1)
+
+        # title + detail line
+        text_rect = QRect(card.x() + 9, cover.bottom() + 6, card.width() - 18, card.bottom() - cover.bottom() - 8)
+        title_font = QFont(option.font)
+        title_font.setWeight(QFont.DemiBold)
+        title_font.setPointSizeF(option.font.pointSizeF() + 0.5)
+        title_font.setLetterSpacing(QFont.PercentageSpacing, 98)
+        tfm = QFontMetrics(title_font)
+        fg = index.data(Qt.ForegroundRole)
+        fg = fg.color() if fg is not None else pal.text().color()
+        if key:
+            fg = QColor(theme.color("on_primary"))
+        title_colour = QColor(fg)
+        if hover > 0 and not info.get("dim") and not key:
+            a = accent.lighter(115)
+            title_colour = QColor(round(fg.red() + (a.red() - fg.red()) * hover),
+                                  round(fg.green() + (a.green() - fg.green()) * hover),
+                                  round(fg.blue() + (a.blue() - fg.blue()) * hover))
+        painter.setFont(title_font)
+        painter.setPen(title_colour)
+        painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignTop,
+                         tfm.elidedText(info.get("title", ""), Qt.ElideRight, text_rect.width()))
+        sub = QColor(fg)
+        sub.setAlphaF(sub.alphaF() * 0.6)
+        painter.setFont(small)
+        painter.setPen(sub)
+        painter.drawText(text_rect.adjusted(0, tfm.height() + 2, 0, 0), Qt.AlignLeft | Qt.AlignTop,
+                         fm.elidedText(info.get("sub", ""), Qt.ElideRight, text_rect.width()))
+        painter.restore()
 
 
 class LibraryMixin:
     """Methods of Launcher (mixed in; self is the Launcher window)."""
+
+    # ------------------------------------------------------
+    # Search field extras + empty states
+    # ------------------------------------------------------
+
+    def build_search_extras(self):
+        """Live "shown/total" count inside the search field (fixed width, so the text never jumps), Ctrl+F
+        and "/" to search, Esc to clear (then to the list); and the message shown over an empty list."""
+        from PySide6.QtGui import QKeySequence, QShortcut
+        edit = self.search_edit
+        self.search_count = set_role(QLabel(edit), "status")
+        self.search_count.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.search_count.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        edit.installEventFilter(self)
+        for keys in (QKeySequence.Find, QKeySequence("/")):
+            sc = QShortcut(keys, self)
+            sc.activated.connect(self.focus_search)
+
+
+    def build_empty_box(self):
+        """Message over the library when nothing is shown (called once the list exists)."""
+        box = QFrame(self.library_list.viewport())
+        box.setObjectName("emptyBox")
+        box.setStyleSheet(f"QFrame#emptyBox {{ border: 1px dashed {theme.color('border_subtle')}; "
+                          "border-radius: 12px; }")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.setSpacing(6)
+        self.empty_title = QLabel()
+        f = self.empty_title.font()
+        f.setPointSizeF(f.pointSizeF() + 2)
+        f.setWeight(QFont.DemiBold)
+        self.empty_title.setFont(f)
+        self.empty_title.setAlignment(Qt.AlignCenter)
+        self.empty_title.setWordWrap(True)
+        self.empty_hint = set_role(QLabel(), "muted")
+        self.empty_hint.setAlignment(Qt.AlignCenter)
+        self.empty_hint.setWordWrap(True)
+        self.empty_button = set_role(QPushButton(), "secondary")
+        self.empty_button.clicked.connect(lambda: self.empty_action and self.empty_action())
+        lay.addWidget(self.empty_title)
+        lay.addWidget(self.empty_hint)
+        lay.addSpacing(6)
+        lay.addWidget(self.empty_button, 0, Qt.AlignCenter)
+        box.setMaximumWidth(380)
+        self.empty_box = box
+        self.empty_action = None
+        box.hide()
+
+    def update_empty_box(self, shown, total):
+        if not hasattr(self, "empty_title"):
+            self.build_empty_box()
+        text = self.search_edit.text().strip()
+        if shown:
+            self.empty_box.hide()
+            return
+        if not total:
+            title, hint, button, action = ("No games yet", "Add a folder of games, or drop a game's .exe on the "
+                                           "window.", "Add folder…", self.add_folder)
+        elif text:
+            title, hint, button, action = (f"Nothing found for “{text}”", "Check the spelling or try a shorter "
+                                           "name.", "Clear search", self.search_edit.clear)
+        else:
+            title, hint, button, action = ("No games match the filters", "Hidden games and filters can hide "
+                                           "everything.", "Clear filters", self.clear_all_filters)
+        self.empty_title.setText(title)
+        self.empty_hint.setText(hint)
+        self.empty_button.setText(button)
+        self.empty_action = action
+        self.empty_box.show()
+        self.place_empty_box()
+
+    def clear_all_filters(self):
+        self.tag_combo.setCurrentIndex(0)
+        self.show_hidden = False
+        self.clear_filters()
+
+    def place_empty_box(self):
+        box = getattr(self, "empty_box", None)
+        if box is None or not box.isVisible():
+            return
+        vp = self.library_list.viewport()
+        width = min(380, vp.width() - 32)
+        box.setFixedWidth(max(200, width))
+        box.adjustSize()
+        box.move((vp.width() - box.width()) // 2, max(16, (vp.height() - box.height()) // 3))
+
+    def update_search_count(self, shown, total):
+        label = getattr(self, "search_count", None)
+        if label is None:
+            return
+        label.setText(f"{shown}/{total}" if self.search_edit.text().strip() or shown != total else "")
+        widest = label.fontMetrics().horizontalAdvance(f"{max(total, 999)}/{max(total, 999)}") + 4
+        label.setFixedWidth(widest)
+        self.place_search_count()
+
+    def place_search_count(self):
+        edit, label = self.search_edit, self.search_count
+        clear = 26 if edit.text() else 4                 # room for the ✕ clear button
+        label.setFixedHeight(edit.height())
+        label.move(edit.width() - clear - label.width() - 6, 0)
+        edit.setTextMargins(0, 0, label.width() + clear + 4 if label.text() else 0, 0)
+
+    def focus_search(self):
+        self.tabs.setCurrentWidget(self.library_page)
+        self.search_edit.setFocus(Qt.ShortcutFocusReason)
+        self.search_edit.selectAll()
 
     # ------------------------------------------------------
     # Library tab
@@ -27,12 +481,26 @@ class LibraryMixin:
         v = self.library_list
         return max(100, v.viewport().width() - 2 * v.spacing() - 2)
 
+    def card_min_width(self):
+        return self.cover_size().width() + 2 * CARD_PAD
+
+    def update_card_size(self):
+        v = self.library_list
+        bar = v.style().pixelMetric(QStyle.PM_ScrollBarExtent)
+        visible_bar = v.verticalScrollBar().isVisible()
+        _, size = card_metrics(v.viewport().width() + (bar if visible_bar else 0), bar, v.spacing(),
+                               self.card_min_width())
+        changed = size != getattr(self, "card_size", None)
+        self.card_size = size
+        return changed
+
     def fit_card_headers(self):
-        """Card view: group headers span the viewport width (called when the list is resized)."""
+        """Card view: cards stretch to fill each row and group headers span the viewport width
+        (called when the list is resized)."""
         v = self.library_list
         if v.viewMode() != QListWidget.IconMode:
             return
-        changed = False
+        changed = self.update_card_size()
         for i in range(v.count()):
             it = v.item(i)
             if not it.data(Qt.UserRole) and it.sizeHint().width() != self.header_width():
@@ -40,6 +508,7 @@ class LibraryMixin:
                 changed = True
         if changed:
             v.doItemsLayout()
+            v.viewport().update()
 
     def fill_library_item(self, item, entry, cards, sort, size):
         """Text, icon, colours and tooltip of one library row / card."""
@@ -49,10 +518,42 @@ class LibraryMixin:
         rating = int(entry.get("rating") or 0)
         hidden = "  (hidden)" if entry.get("hidden") else ""
         if cards:
-            label = entry["name"] + missing + hidden + (f"\n{'★' * rating}" if rating else "")
-            item.setSizeHint(getattr(self, "card_size", QSize(size.width() + 16, size.height() + 46)))
+            label = entry["name"]
+            badges = []
+            status = lib.status_of(entry)
+            if status != "not_started":
+                badges.append((lib.STATUS_NAMES[status], STATUS_COLOURS.get(status)))
+            if self.play_now.get(entry["path"]):
+                badges.append(("Running", theme.color("success")))
+            if missing:
+                badges.append(("Exe missing", theme.color("danger")))
+            if entry.get("hidden"):
+                badges.append(("Hidden", "#8a8a8a"))
+            if entry.get("cover_suggestion") and not self.library.cover(entry["path"]):
+                badges.append(("Cover?", theme.color("accent")))
+            sub = [entry.get("engine", "?").split(" · ")[0]]
+            if sort != "folder" and entry.get("group"):
+                sub.insert(0, entry["group"])
+            if entry.get("notes", "").strip():
+                sub.append("📝")
+            if liked:
+                sub.append("♥ " + ", ".join(liked[:2]))
+            if disliked:
+                sub.append("✕ " + ", ".join(disliked[:2]))
+            last = entry.get("last_played")
+            item.setData(CARD_ROLE, {
+                "title": entry["name"],
+                "sub": " · ".join(sub),
+                "badges": badges,
+                "bottom_left": "★" * rating if rating else "",
+                "bottom_right": lib.ago(last) if last else "Not played yet",
+                "dim": bool(entry.get("hidden") or missing),
+            })
+            item.setSizeHint(QSize())             # the card delegate sizes cards
         else:
             details = [entry.get("engine", "?"), lib.ago(entry.get("last_played"))]
+            if lib.status_of(entry) in ("completed", "dropped"):
+                details.insert(0, lib.STATUS_NAMES[lib.status_of(entry)])
             if entry.get("play_count"):
                 details.append(play_stats(entry))
             if rating:
@@ -63,11 +564,17 @@ class LibraryMixin:
                 details.append("♥ " + ", ".join(liked[:3]))
             if disliked:
                 details.append("✕ " + ", ".join(disliked[:3]))
+            if entry.get("cover_suggestion") and not self.library.cover(entry["path"]):
+                details.append("cover suggestion to check")
             if sort != "folder":
                 details.insert(0, entry.get("group", ""))
             label = f"{entry['name']}{missing}{hidden}\n" + " · ".join(details) + (f"   {tags}" if tags else "")
         item.setText(label)
-        item.setIcon(self.icon_for(entry, size))
+        if cards:     # made 1.5x the smallest card, since cards stretch; cropped to the card's cover shape
+            w = size.width() * 3 // 2
+            item.setIcon(self.icon_for(entry, QSize(w, w * CARD_COVER_H // CARD_COVER_W), fill=True))
+        else:
+            item.setIcon(self.icon_for(entry, size))
         item.setData(Qt.UserRole, entry["path"])
         fg = QColor(theme.color('danger_text')) if missing else self.palette().text().color()
         if entry.get("hidden") or disliked:
@@ -80,29 +587,23 @@ class LibraryMixin:
             item.setBackground(tint)
         else:
             item.setBackground(QColor(0, 0, 0, 0))
-        origin = ""
-        if entry.get("site_name") and not entry.get("custom_name"):
-            origin = f"\nName from {entry.get('site_name_source', 'site')}"
-            if entry.get("name_original"):
-                origin += f" · original: {entry['name_original']}"
-        stats = f" · {play_stats(entry, long=True)}" if entry.get("play_count") else ""
-        if self.play_now.get(entry["path"]):
-            stats += " · ● running"
-        notes = (entry.get("notes") or "").strip()
-        if len(notes) > 300:
-            notes = notes[:300] + "…"
-        item.setToolTip(f"{entry['name']}{origin}\n{entry.get('engine', '?')} · "
-                        f"{lib.ago(entry.get('last_played'))}{stats}"
-                        + (f"\n{'★' * rating}{'☆' * (5 - rating)}" if rating else "")
-                        + (f"\n{tags}" if tags else "")
-                        + (f"\n\n{notes}\n" if notes else "") + f"\n{entry['path']}")
+        # Short tooltip (the game page has the rest): name, original name, status · engine · last played.
+        original = ""
+        if entry.get("name_original") and entry.get("name_original") != entry["name"]:
+            original = f"\n{entry['name_original']}"
+        running = " · ● running" if self.play_now.get(entry["path"]) else ""
+        item.setToolTip(f"{entry['name']}{original}\n{lib.STATUS_NAMES[lib.status_of(entry)]} · "
+                        f"{(entry.get('engine') or '?').split(' · ')[0]} · "
+                        f"{lib.ago(entry.get('last_played'))}{running}"
+                        + (f"\n{'★' * rating}{'☆' * (5 - rating)}" if rating else ""))
 
     def update_library_entry(self, entry, changed=()):
         """Refresh one game's row in place. Falls back to a full rebuild only when the change can move the
         game (rating sort, rated/notes filters) or the row is not shown."""
         f = self.filters()
         sort = self.sort_combo.currentData()
-        if ("rating" in changed and (sort == "rating" or "rated" in f["only"])) or \
+        if ("status" in changed and f["status"]) or \
+                ("rating" in changed and (sort == "rating" or "rated" in f["only"])) or \
                 ("notes" in changed and "notes" in f["only"]):
             self.refresh_library()
             return
@@ -111,11 +612,13 @@ class LibraryMixin:
             it = v.item(i)
             if it.data(Qt.UserRole) == entry["path"]:
                 self.fill_library_item(it, entry, *self.library_item_args())
-                return
+                break
+        if self.game and entry["path"] == str(self.game):
+            self.update_hero()
 
     ICON_CACHE_MAX = 2000
 
-    def icon_for(self, entry, size):
+    def icon_for(self, entry, size, fill=False):
         cover = self.library.cover(entry["path"])
         try:
             mtime = cover.stat().st_mtime if cover else None
@@ -124,10 +627,11 @@ class LibraryMixin:
         if getattr(self, "icons_size", None) != (size.width(), size.height()):
             self.icons.clear()                  # icons of other sizes are never shown again
             self.icons_size = (size.width(), size.height())
-        key = (entry["path"], mtime, entry["name"] if not cover else "")
+        key = (entry["path"], mtime, entry["name"] if not cover else "", fill)
         icon = self.icons.pop(key, None)
         if icon is None:
-            icon = (cover_icon(cover, size) if cover else None) or placeholder_icon(entry["name"], size)
+            make = cover_fill_icon if fill else cover_icon
+            icon = (make(cover, size) if cover else None) or placeholder_icon(entry["name"], size)
             while len(self.icons) >= self.ICON_CACHE_MAX:
                 self.icons.pop(next(iter(self.icons)))
         self.icons[key] = icon                   # most recently used last
@@ -149,9 +653,26 @@ class LibraryMixin:
         ui["view"] = self.view_group.checkedButton().property("view")
         ui["size"] = self.size_slider.value()
         ui["sort"] = self.sort_combo.currentData()
+        ui["sub_sort"] = self.sub_combo.currentData()
         ui["tag"] = self.tag_combo.currentData()
         write_json(PROFILES_FILE, self.profiles)
         self.refresh_library()
+
+    def edit_folder_order(self):
+        groups = sorted({e.get("group", "?") for e in self.library.games.values()}, key=self.folder_key)
+        dialog = FolderOrderDialog(self, groups)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self.profiles.setdefault("ui", {})["folder_order"] = dialog.order()
+        write_json(PROFILES_FILE, self.profiles)
+        self.refresh_library()
+
+    def folder_key(self, group):
+        """Folders in the user's dragged order first, any other folder after them in the automatic order."""
+        order = self.profiles.get("ui", {}).get("folder_order") or []
+        if group in order:
+            return (0, order.index(group), (0,))
+        return (1, 0, lib.group_sort_key(group))
 
     def fill_tag_combo(self):
         wanted = self.profiles.get("ui", {}).get("tag")
@@ -174,13 +695,16 @@ class LibraryMixin:
         text = self.search_edit.text().strip().lower()
         tag_filter = self.tag_combo.currentData()
         sort = self.sort_combo.currentData()
+        sub = self.sub_combo.currentData()
+        self.sub_combo.setVisible(sort == "folder")
+        self.folder_order_button.setVisible(sort == "folder")
         cards = self.view_group.checkedButton().property("view") == "cards"
         size = self.cover_size()
 
         view = self.library_list
         # Same search/tag/sort/view as last time (a cover, name or play-time update): keep where the user
         # was scrolled to and what they had selected. A new view starts at the current game instead.
-        state = (text, tag_filter, sort, cards, size.width(), size.height(), json.dumps(self.filters()),
+        state = (text, tag_filter, sort, sub, json.dumps(self.profiles.get("ui", {}).get("folder_order")), cards, size.width(), size.height(), json.dumps(self.filters()),
                  self.show_hidden)
         same_view = state == getattr(self, "library_state", None)
         self.library_state = state
@@ -193,7 +717,7 @@ class LibraryMixin:
             view.setResizeMode(QListWidget.Adjust)
             view.setMovement(QListWidget.Static)
             view.setWordWrap(True)
-            view.setSpacing(4)
+            view.setSpacing(4)                    # + the cards' own shadow margins: about 10 px between cards
             view.setGridSize(QSize())             # cards set their own size, so group headers can span a row
         else:
             view.setViewMode(QListWidget.ListMode)
@@ -203,7 +727,7 @@ class LibraryMixin:
         view.setIconSize(size)
         # Smooth wheel: one notch (3 steps) moves about half a row, not 3 rows.
         view.setVerticalScrollMode(QListWidget.ScrollPerPixel)
-        row_h = size.height() + (46 if cards else 8)
+        row_h = getattr(self, "card_size", size).height() if cards else size.height() + 8
         view.verticalScrollBar().setSingleStep(max(6, row_h // 6))
 
         entries = []
@@ -225,8 +749,16 @@ class LibraryMixin:
             groups = {}
             for e in entries:
                 groups.setdefault(e.get("group", "?"), []).append(e)
-            ordered = [(g, sorted(groups[g], key=lambda e: (played(e), e["name"].lower())))
-                       for g in sorted(groups, key=lib.group_sort_key)]
+            if sub == "added":
+                self.fill_folder_dates(entries)
+            when = lambda e: e.get("folder_date") or e.get("added") or 0        # noqa: E731
+            name = lambda e: e["name"].lower()                                  # noqa: E731
+            inner = {"played": lambda e: (played(e), name(e)),
+                     "name": name,
+                     "added": lambda e: (-when(e), name(e)),
+                     "time": lambda e: (-(e.get("play_seconds") or 0), played(e)),
+                     "rating": lambda e: (-int(e.get("rating") or 0), name(e))}[sub]
+            ordered = [(g, sorted(groups[g], key=inner)) for g in sorted(groups, key=self.folder_key)]
         elif sort == "engine":
             groups = {}
             for e in entries:
@@ -266,7 +798,8 @@ class LibraryMixin:
         bold.setBold(True)
         current = None
         reselect = []
-        self.card_size = QSize(size.width() + 16, size.height() + 46)
+        if cards:
+            self.update_card_size()
         for group, members in ordered:
             if group is not None:
                 header = QListWidgetItem(f"{group}   ({len(members)})")
@@ -305,11 +838,16 @@ class LibraryMixin:
         view.setUpdatesEnabled(True)
         n_active = self.active_filter_count()
         self.filter_button.setText(f"Filter ● {n_active}" if n_active else "Filter")
+        self.filter_button.setMinimumWidth(max(self.filter_button.minimumWidth(),
+                                               self.filter_button.fontMetrics().horizontalAdvance("Filter ● 99") + 26))
         QTimer.singleShot(0, self.update_sticky_header)
         total = len(self.library.games)
         shown = len(entries)
-        self.tabs.setTabText(self.tabs.indexOf(self.library_page),
-                             f"Library ({shown}/{total})" if shown != total else f"Library ({total})")
+        self.update_hero()
+        self.update_search_count(shown, total)
+        self.update_empty_box(shown, total)
+        # The count is in the search field; the tab keeps one width so the tabs to its right never move.
+        self.tabs.setTabText(self.tabs.indexOf(self.library_page), "Library")
 
     # ------------------------------------------------------
     # Reviews: rating + notes + play info (Game tab)
@@ -333,6 +871,7 @@ class LibraryMixin:
         self.stars.setEnabled(self.game is not None)
         self.notes_edit.setEnabled(self.game is not None)
         self.stars.set_value(entry.get("rating") if entry else 0)
+        self.show_game_status()
         self.notes_edit.blockSignals(True)
         self.notes_edit.setPlainText(entry.get("notes", "") if entry else "")
         self.notes_edit.blockSignals(False)
@@ -341,7 +880,7 @@ class LibraryMixin:
     def update_play_info(self):
         entry = self.review_entry()
         if not entry:
-            self.play_info.setText("")
+            self.hero_facts.setToolTip("")
             return
         parts = []
         if entry.get("first_played"):
@@ -352,7 +891,7 @@ class LibraryMixin:
             parts.append(f"last {date_text(entry['last_played'])}")
         if entry.get("play_count"):
             parts.append(play_stats(entry))
-        self.play_info.setText(" · ".join(parts) if parts else "Never played")
+        self.hero_facts.setToolTip(" · ".join(parts) if parts else "Never played")
 
     def set_rating(self, n, entry=None):
         entry = entry or self.review_entry(create=True)
@@ -366,6 +905,27 @@ class LibraryMixin:
         if self.game and entry["path"] == str(self.game):
             self.stars.set_value(n)
         self.update_library_entry(entry, ("rating",))
+
+    def set_game_status(self, key, entries=None):
+        """Library status (Not started / Playing / Completed / Dropped) of one or more games."""
+        if entries is None:
+            entry = self.review_entry(create=True)
+            entries = [entry] if entry else []
+        for entry in entries:
+            entry["status"] = key
+        if not entries:
+            return
+        self.library.save()
+        if self.game and any(e["path"] == str(self.game) for e in entries):
+            self.show_game_status()
+        if len(entries) == 1:
+            self.update_library_entry(entries[0], ("status",))
+        else:
+            self.refresh_library()
+
+    def show_game_status(self):
+        if hasattr(self, "hero_status"):
+            self.update_status_chip()
 
     def notes_changed(self):
         self.notes_timer.start()
@@ -464,12 +1024,14 @@ class LibraryMixin:
         f.setdefault("played", "")           # "", "played", "unplayed"
         f.setdefault("only", [])             # rated, notes, missing, liked
         f.setdefault("engines", [])
+        f.setdefault("status", [])           # lib.STATUSES keys
         f.setdefault("hide_disliked", False)
         return f
 
     def active_filter_count(self):
         f = self.filters()
-        return (bool(f["played"]) + len(f["only"]) + bool(f["engines"]) + bool(f["hide_disliked"])
+        return (bool(f["played"]) + len(f["only"]) + bool(f["engines"]) + bool(f["status"])
+                + bool(f["hide_disliked"])
                 + bool(self.show_hidden))
 
     @staticmethod
@@ -491,12 +1053,16 @@ class LibraryMixin:
             return False
         if "missing" in only and Path(e["path"]).is_file():
             return False
+        if "vr_simulator" in only and engines.VR_SIMULATOR not in (e.get("engine") or "").split(" · "):
+            return False
         liked, disliked = self.tag_marks(e)
         if "liked" in only and not liked:
             return False
         if f["hide_disliked"] and disliked:
             return False
         if f["engines"] and self.engine_family(e) not in f["engines"]:
+            return False
+        if f["status"] and lib.status_of(e) not in f["status"]:
             return False
         return True
 
@@ -529,6 +1095,10 @@ class LibraryMixin:
             f["engines"] = [k for k in f["engines"] if k != name] + ([name] if on else [])
             changed()
 
+        def set_status_filter(key, on):
+            f["status"] = [k for k in f["status"] if k != key] + ([key] if on else [])
+            changed()
+
         def set_flag(key, on):
             f[key] = on
             changed()
@@ -548,6 +1118,16 @@ class LibraryMixin:
         toggle("With a liked tag ♥", "liked" in f["only"], lambda on: set_only("liked", on))
         toggle("Exe missing ⚠", "missing" in f["only"], lambda on: set_only("missing", on),
                sum(1 for e in games if not Path(e["path"]).is_file()))
+        sim = sum(1 for e in games if engines.VR_SIMULATOR in (e.get("engine") or "").split(" · "))
+        act = toggle("VR games playable without a headset 🥽", "vr_simulator" in f["only"],
+                     lambda on: set_only("vr_simulator", on), sim)
+        act.setToolTip("Unity VR games that ship Unity's built-in VR simulator: with VR mode Off they can start "
+                       "it and play on the desktop (W A S D, right-drag to look, click to select). Library → ⋯ → "
+                       "Re-detect engines finds it in games added before.")
+        m.addSection("Status")
+        for key, name in lib.STATUSES:
+            toggle(name, key in f["status"], lambda on, key=key: set_status_filter(key, on),
+                   sum(1 for e in games if lib.status_of(e) == key))
         m.addSection("Engine")
         counts = {}
         for e in games:
@@ -560,7 +1140,7 @@ class LibraryMixin:
                sum(1 for e in games if e.get("hidden")))
         hidden = [e for e in games if e.get("hidden")]
         if hidden:
-            m.addAction(f"Unhide all {len(hidden)} hidden games", lambda: self.set_hidden(hidden, False))
+            m.addAction(menu_icon("eye"), f"Unhide all {len(hidden)} hidden games", lambda: self.set_hidden(hidden, False))
         m.addSeparator()
         clear = m.addAction("Clear all filters")
         clear.setEnabled(self.active_filter_count() > 0)
@@ -718,7 +1298,8 @@ class LibraryMixin:
                 else:
                     e["folder_date_tried"] = now        # no date: don't ask again on every refresh
             self.library.save()
-            if self.sort_combo.currentData() == "added":
+            if self.sort_combo.currentData() == "added" or (
+                    self.sort_combo.currentData() == "folder" and self.sub_combo.currentData() == "added"):
                 self.refresh_library()
 
         bridge().run(work, done)
@@ -766,8 +1347,13 @@ class LibraryMixin:
         label.raise_()
 
     def library_clicked(self, item):
+        """A click only picks the game (the page opens on a double-click). Ctrl/Shift-clicks select several."""
         path = item.data(Qt.UserRole)
-        if path and Path(path).is_file():
+        if not (path and Path(path).is_file()):
+            return
+        if QApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+            return
+        if str(self.game) != path:
             self.select_game(path, bump=False)
 
     def library_current_changed(self, item, _previous=None):
@@ -779,6 +1365,12 @@ class LibraryMixin:
             self.select_game(path, bump=False)
 
     def library_double_clicked(self, item):
+        """A double-click opens the game's page (Launch is on the page and in the right-click menu)."""
+        path = item.data(Qt.UserRole)
+        if path and Path(path).is_file():
+            self.open_game_page(path)
+
+    def library_launch(self, item):
         path = item.data(Qt.UserRole)
         if path and Path(path).is_file():
             self.select_game(path, bump=False)
@@ -798,34 +1390,53 @@ class LibraryMixin:
         hide_all = not all(e.get("hidden") for e in selected)
         hide_text = ("Hide" if hide_all else "Unhide") + (f" {len(selected)} games" if len(selected) > 1 else "")
         if len(selected) > 1:
-            menu.addAction(f"Tags for {len(selected)} games…", lambda: self.edit_tags(selected))
-            menu.addAction(hide_text, lambda: self.set_hidden(selected, hide_all))
-            menu.addAction(f"Remove {len(selected)} games from library…", lambda: self.remove_entries(selected))
+            menu.addAction(menu_icon("tag"), f"Tags for {len(selected)} games…", lambda: self.edit_tags(selected))
+            self.add_status_menu(menu, selected)
+            menu.addAction(menu_icon("eye-off" if hide_all else "eye"), hide_text,
+                           lambda: self.set_hidden(selected, hide_all))
+            menu.addAction(menu_icon("trash"), f"Remove {len(selected)} games from library…",
+                           lambda: self.remove_entries(selected))
             menu.exec(self.library_list.viewport().mapToGlobal(position))
             return
-        menu.addAction("▶  Launch", lambda: self.library_double_clicked(item))
+        menu.addAction(menu_icon("play"), "Launch", lambda: self.library_launch(item))
+        self.add_launch_with_menu(menu, path)
         self.add_name_menu(menu, entry)
-        menu.addAction("Tags…", lambda: self.edit_tags([entry]))
-        rate = menu.addMenu("Rating")
+        menu.addAction(menu_icon("tag"), "Tags…", lambda: self.edit_tags([entry]))
+        self.add_status_menu(menu, [entry])
+        rate = menu.addMenu(menu_icon("star"), "Rating")
         for n in range(6):
             act = rate.addAction(("★" * n + "☆" * (5 - n)) if n else "No rating",
                                  lambda n=n: self.set_rating(n, entry))
             act.setCheckable(True)
             act.setChecked(int(entry.get("rating") or 0) == n)
-        menu.addAction("Edit play time…", lambda: self.edit_play_time(entry))
-        menu.addAction(hide_text, lambda: self.set_hidden([entry], hide_all))
+        menu.addAction(menu_icon("clock"), "Edit play time…", lambda: self.edit_play_time(entry))
+        menu.addAction(menu_icon("eye-off" if hide_all else "eye"), hide_text,
+                       lambda: self.set_hidden([entry], hide_all))
         menu.addSeparator()
-        menu.addAction("Find cover && name…", lambda: self.find_cover(entry))
-        menu.addAction("Find save game…", lambda: self.find_saves(entry))
+        menu.addAction(menu_icon("image"), "Find cover && name…", lambda: self.find_cover(entry))
+        if entry.get("cover_suggestion") and not self.library.cover(path):
+            menu.addAction(menu_icon("image"), "Suggested cover…", lambda: self.check_suggested_cover(entry))
+        if (entry.get("cover_page") or {}).get("link") and self.library.cover(path):
+            menu.addAction(menu_icon("globe"), "Open the cover's page ↗",
+                           lambda: open_private(entry["cover_page"]["link"]))
+        menu.addAction(menu_icon("save"), "Find save game…", lambda: self.find_saves(entry))
         if self.library.cover(path):
-            menu.addAction("Remove cover", lambda: self.remove_cover(entry))
+            menu.addAction(menu_icon("image-off"), "Remove cover", lambda: self.remove_cover(entry))
         menu.addSeparator()
         if Path(path).is_file():
-            menu.addAction("Open game folder", lambda: open_path(Path(path).parent))
+            menu.addAction(menu_icon("folder-open"), "Open game folder", lambda: open_path(Path(path).parent))
         else:
-            menu.addAction("Locate exe… (game was moved)", lambda: self.locate_exe(entry))
-        menu.addAction("Remove from library…", lambda: self.remove_entries([entry]))
+            menu.addAction(menu_icon("file-search"), "Locate exe… (game was moved)", lambda: self.locate_exe(entry))
+        menu.addAction(menu_icon("trash"), "Remove from library…", lambda: self.remove_entries([entry]))
         menu.exec(self.library_list.viewport().mapToGlobal(position))
+
+    def add_status_menu(self, menu, entries):
+        sub = menu.addMenu(menu_icon("circle-check"), "Status")
+        current = {lib.status_of(e) for e in entries}
+        for key, name in lib.STATUSES:
+            act = sub.addAction(name, lambda key=key: self.set_game_status(key, entries))
+            act.setCheckable(True)
+            act.setChecked(current == {key})
 
     def edit_tags(self, entries):
         dialog = TagDialog(self, entries, self.all_tags())
@@ -924,7 +1535,7 @@ class LibraryMixin:
 
     def add_name_menu(self, menu, entry):
         """Name ▸ submenu: every choice shows the name it would give."""
-        sub = menu.addMenu("Name")
+        sub = menu.addMenu(menu_icon("pencil"), "Name")
         current = entry["name"]
         short = lambda t: t if len(t) <= 50 else t[:48] + "…"     # noqa: E731
         if entry.get("site_name"):
@@ -943,17 +1554,17 @@ class LibraryMixin:
             sub.addAction(f"Use original title: {short(original)}", lambda: self.set_name(entry, original))
         english_source = entry.get("site_name_source") in ("Steam", "F95zone", "machine translation")
         if covers.has_japanese(current) or (original and not english_source):
-            sub.addAction("Machine-translate to English",
+            sub.addAction(menu_icon("languages"), "Machine-translate to English",
                           lambda: self.translate_name(entry, current if covers.has_japanese(current)
                                                       else original))
         if entry.get("name_romaji") and entry["name_romaji"] != current:
             sub.addAction(f"Use romaji title: {short(entry['name_romaji'])}",
                           lambda: self.set_name(entry, lib.title_name(entry["name_romaji"])))
         if not covers.has_japanese(current) and entry.get("site_name_source") not in STORE_SOURCES:
-            sub.addAction("English name with AI", lambda: self.ai_names([entry], manual=True))
+            sub.addAction(menu_icon("sparkles"), "English name with AI", lambda: self.ai_names([entry], manual=True))
         sub.addSeparator()
         sub.addAction("Type a name…", lambda: self.rename_entry(entry))
-        sub.addAction("Look up the site title again", lambda: self.lookup_name(entry))
+        sub.addAction(menu_icon("refresh-cw"), "Look up the site title again", lambda: self.lookup_name(entry))
 
     def set_name(self, entry, name, follow_site=False):
         entry["name"] = name
@@ -997,20 +1608,21 @@ class LibraryMixin:
             names = "\n".join("• " + e["name"] for e in entries[:8]) + ("\n…" if len(entries) > 8 else "")
             extra = (f"\n\n{kept} of them have a rating, notes or play time (Undo remove brings those back)."
                      if kept else "")
-            box = QMessageBox(QMessageBox.Question, "Remove from library",
+            box = QMessageBox(QMessageBox.Warning, "Remove from library",
                               f"Remove {len(entries)} game{'s' * (len(entries) > 1)} from the library?\n\n"
-                              f"{names}{extra}", QMessageBox.Yes | QMessageBox.No, self)
-            box.setDefaultButton(QMessageBox.No)
+                              f"{names}{extra}", parent=self)
+            remove = yes_no_buttons(box, "Remove", "Keep", danger=True)
             check = QCheckBox("Delete the game files (moved to the trash)")
             check.setToolTip("Also moves each game's folder to the trash. Undo remove does not bring files back.")
             pal = check.palette()
             pal.setColor(QPalette.WindowText, QColor(theme.color("danger_text")))
             check.setPalette(pal)
             box.setCheckBox(check)
-            answer = box.exec()
+            box.exec()
             delete = check.isChecked()
+            agreed = box.clickedButton() is remove
             box.deleteLater()
-            if answer != QMessageBox.Yes:
+            if not agreed:
                 return
         self.removed_last = list(entries)          # the entries themselves: late fetch results still land
         self.library.undo = list(entries)          # saved, so Undo remove also works after a restart
@@ -1109,17 +1721,55 @@ class LibraryMixin:
         dialog = CoverPicker(self, entry)
         accepted = dialog.exec() == QDialog.Accepted
         data, name = dialog.result_bytes, dialog.new_name()
+        page, about_page = dialog.result_page, dialog.about_choice
         dialog.deleteLater()
         if not accepted:
             return
+        if not about_page and data and page and page.get("source") in covers.ABOUT_ORDER \
+                and self.profiles.get("ui", {}).get("about_from_cover", True):
+            about_page = page                        # Settings: Description from the cover's page
+        if about_page:                               # (or right-click → Use this page for the description)
+            entry["about_page"] = about_page
+            entry.pop("about", None)
         if data:
+            if page:
+                entry["cover_page"] = page
+            else:
+                entry.pop("cover_page", None)       # a pasted / file image: no page
             self.save_cover(entry, data)
+        if about_page and hasattr(self, "update_about"):
+            self.update_about(force=True)
         if name:
             self.set_name(entry, name)
         else:
             self.refresh_library()
 
-    COVER_WORKERS = 3
+    def check_suggested_cover(self, entry):
+        """A near title match from the background fetch: show it, the user says whether it's this game."""
+        found = entry.get("cover_suggestion")
+        if not found:
+            return
+        dialog = SuggestedCoverDialog(self, entry, found)
+        answer = dialog.exec()
+        data = dialog.data
+        dialog.deleteLater()
+        if answer == SuggestedCoverDialog.USE and data:
+            entry.pop("cover_suggestion", None)
+            page = covers.page_of(found)
+            if page:
+                entry["cover_page"] = page
+            self.save_cover(entry, data)
+            self.set_status(f"Cover set from {found['source']}", "ok")
+        elif answer == SuggestedCoverDialog.NOT_THIS:
+            entry.pop("cover_suggestion", None)
+            rejected = entry.setdefault("cover_rejected", [])
+            if found["url"] not in rejected:
+                rejected.append(found["url"])          # never suggested again for this game
+            self.library.save()
+            self.update_library_entry(entry, ("cover",))
+            self.set_status("Suggestion dropped: right-click → Find cover & name… to search yourself", "info")
+
+    COVER_WORKERS = 5
 
     def auto_covers(self, entries=None, force=False):
         """Background fetch of missing covers (exact matches only) and site tags.
@@ -1135,6 +1785,8 @@ class LibraryMixin:
             return
         now = time.time()
         queued = set(self.cover_pending)
+        if not hasattr(self, "cover_about"):
+            self.cover_about = set()                         # paths whose description is looked up too
         jobs = []
         for e in (entries or list(self.library.games.values())):
             if e is None or e["path"] in queued:
@@ -1147,7 +1799,10 @@ class LibraryMixin:
                      and e.get("site_name_source") not in STORE_SOURCES)
             want_name = not e.get("custom_name") and (stale or not e.get("site_name") and (
                 force or now - (e.get("site_name_tried") or 0) > 3 * 86400))
-            if want_cover or want_tags or want_name:
+            want_about = force and not e.get("about")        # the menu's Fetch …: descriptions too
+            if want_about:
+                self.cover_about.add(e["path"])
+            if want_cover or want_tags or want_name or want_about:
                 jobs.append((e, want_cover, want_tags, want_name))
         if not jobs:
             if not force:
@@ -1156,7 +1811,7 @@ class LibraryMixin:
                 self.set_status(f"Already fetching covers / site tags: "
                                 f"{self.cover_stats['done']}/{self.cover_stats['total']} done…", "info")
             else:
-                self.set_status("Nothing left to fetch: every game has a cover and site tags "
+                self.set_status("Nothing left to fetch: every game has a cover, a description and site tags "
                                 "(missing covers: right-click → Find cover & name…)", "info")
             return
         if self.cover_job:
@@ -1191,13 +1846,18 @@ class LibraryMixin:
                             "wanted_covers": sum(j[1] for j in jobs),
                             "wanted_tags": sum(j[2] for j in jobs)}
         self.set_status(f"Fetching covers / site tags for {len(jobs)} games in the background…", "info")
+        use_cover_page = self.profiles.get("ui", {}).get("about_from_cover", True)
 
         def fetch_one(path, queries, want_cover, want_tags, want_name):
-            got_cover, tags, title = False, None, None
-            found = []
+            got_cover, tags, title, suggestion, page, about = False, None, None, None, None, None
+            found, near = [], []
+            try:
+                queries = lib.cover_queries(self.library.get(path) or {"path": path, "name": ""})
+            except Exception as error:          # the game's own title is a help: keep the old names
+                note_error(error)
             if want_cover or want_name:
                 try:
-                    found = covers.confident(path, queries)
+                    found = covers.confident(path, queries, near)
                 except Exception as error:
                     note_error(error)
                     found = []
@@ -1219,14 +1879,28 @@ class LibraryMixin:
                     if not data:
                         continue
                     got_cover = data             # written on the GUI thread (cover_one_done)
+                    page = covers.page_of(candidate)
                     break
+                if not got_cover:                # the closest near title, for the user to confirm
+                    skip = set((self.library.get(path) or {}).get("cover_rejected", []))
+                    for _score, c in sorted(near, key=lambda n: -n[0]):
+                        if c["url"] not in skip and not covers.is_ad(c["url"]):
+                            suggestion = {"url": c["url"], "title": c["title"], "source": c["source"],
+                                          "link": covers.page_link(c), "id": c.get("id")}
+                            break
             if want_tags and not self.cover_cancel.is_set():
                 try:
                     tags = covers.site_tags(path, queries)
                 except Exception as error:
                     note_error(error)
                     tags = {}
-            return got_cover, tags, title
+            if path in self.cover_about and not self.cover_cancel.is_set():
+                entry = self.library.get(path)
+                try:
+                    about = lib.find_about(dict(entry or {"path": path, "name": ""}), use_cover_page)
+                except Exception as error:
+                    note_error(error)
+            return got_cover, tags, title, suggestion, page, about
 
         state = {"alive": self.COVER_WORKERS}
 
@@ -1248,7 +1922,7 @@ class LibraryMixin:
                     result = fetch_one(path, queries, want_cover, want_tags, want_name)
                 except Exception as error:
                     note_error(error)
-                    result = (False, None, None)
+                    result = (False, None, None, None, None, None)
                 if not self.cover_cancel.is_set():
                     bridge().post(lambda p=path, r=result: self.cover_one_done(p, r))
             if last:
@@ -1268,7 +1942,16 @@ class LibraryMixin:
         if job is None:
             return
         entry, want_cover, want_tags, want_name = job
-        got_cover, tags, title = result
+        got_cover, tags, title, suggestion, page, about = result
+        if path in self.cover_about:
+            self.cover_about.discard(path)
+            if about is not None and lib.store_about(entry, *about):
+                self.cover_stats["described"] = self.cover_stats.get("described", 0) + 1
+                current = self.review_entry() if hasattr(self, "review_entry") else None
+                if current is not None and current.get("path") == path and hasattr(self, "show_about"):
+                    self.show_about(current)
+            elif about is not None:
+                self.cover_stats["no_description"] = self.cover_stats.get("no_description", 0) + 1
         if got_cover:
             # The user may have picked or removed a cover meanwhile: never overwrite their choice.
             if self.library.cover(entry["path"]) or entry.get("cover_user_set"):
@@ -1277,6 +1960,8 @@ class LibraryMixin:
                 try:
                     lib.atomic_write(lib.cover_path(entry["path"]), got_cover)
                     got_cover = True
+                    if page:
+                        entry["cover_page"] = page   # Open the cover's page; the Overview reads it first
                 except OSError as error:
                     note_error(error, "cover save")
                     got_cover = False
@@ -1286,6 +1971,11 @@ class LibraryMixin:
         if want_cover:
             entry["cover_tried"] = now
             st["covers"] += got_cover
+            if got_cover or self.library.cover(entry["path"]):
+                entry.pop("cover_suggestion", None)
+            elif suggestion:
+                entry["cover_suggestion"] = suggestion
+                st["suggested"] = st.get("suggested", 0) + 1
         if tags is not None:
             entry["site_tags"] = tags
             entry["site_tags_fetched"] = now
@@ -1317,12 +2007,13 @@ class LibraryMixin:
             self.fill_game_combo_keep()
         if tags or renamed:
             self.refresh_library()            # tags/names can change grouping, filters and sorting
-        elif got_cover:
+        elif got_cover or (want_cover and suggestion):
             self.update_library_entry(entry, ("cover",))
             if self.game and entry["path"] == str(self.game):
                 self.update_game_cover()
 
     def cover_all_done(self):
+        getattr(self, "cover_about", set()).clear()     # a stopped fetch leaves none for the next one
         self.cover_job = False
         self.cover_accepting = False
         cancelled = self.cover_cancel.is_set()
@@ -1337,6 +2028,12 @@ class LibraryMixin:
             parts.append(f"site tags for {st['tagged']}/{st['wanted_tags']}")
         if st.get("renamed"):
             parts.append(f"{st['renamed']} renamed to their site title")
+        if st.get("described") or st.get("no_description"):
+            parts.append(f"descriptions for {st.get('described', 0)}/"
+                         f"{st.get('described', 0) + st.get('no_description', 0)}")
+        if st.get("suggested"):
+            parts.append(f"{st['suggested']} cover suggestion{'s' * (st['suggested'] != 1)} to check "
+                         "(right-click → Suggested cover…)")
         head = (f"Fetch stopped after {st['done']}/{st['total']} games" if cancelled
                 else "Background fetch done")
         complete = not cancelled and st["covers"] >= st["wanted_covers"]
@@ -1495,10 +2192,10 @@ class LibraryMixin:
                 moves.append((match[0], exe))
         if moves:
             names = "\n".join(f"• {e['name']}  →  {short_path(exe)}" for e, exe in moves[:10])
-            if QMessageBox.question(self, "Moved games?",
-                                    f"These look like games already in the library whose folder moved:\n\n"
-                                    f"{names}\n\nMove their library entries (keeps rating, notes, play time, "
-                                    "settings, cover and prefix)?") == QMessageBox.Yes:
+            if ask(self, "Moved games?",
+                   f"These look like games already in the library whose folder moved:\n\n"
+                   f"{names}\n\nMove their library entries (keeps rating, notes, play time, "
+                   "settings, cover and prefix)?", "Move their entries", "Add them as new games"):
                 for e, exe in moves:
                     self.relink_entry(e, exe)
                 chosen = [exe for exe in chosen if str(exe) not in {str(x) for _, x in moves}]

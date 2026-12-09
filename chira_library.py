@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from chira_settings import P, HOME, CONFIG_DIR, DATA_DIR
+from chira_log import note_error
 
 LIBRARY_FILE = CONFIG_DIR / "library.json"
 COVER_DIR = DATA_DIR / "covers"
@@ -54,18 +55,23 @@ MONTHS = {m: i for i, m in enumerate(
 # Names
 # ----------------------------------------------------------
 
+JAPANESE_TEXT = re.compile(r"[぀-ヿ㐀-鿿]")
+
+
 def clean_name(text):
     s = text
-    s = re.sub(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)", " ", s)          # [Ryuugames] 【English】 (EN)
-    s = re.sub(r"(?<![A-Za-z0-9])RY-(?:RJ|RA)?\d+", " ", s, flags=re.I)  # RY-RJ01324539, RY-3700350
+    s = re.sub(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）", " ", s)   # [Ryuugames] 【English】 (EN) （ver1.00）
+    s = re.sub(r"(?<![A-Za-z0-9])RY-(?:RJ|RA)?\d+", " ", s, flags=re.I)  # RY-RJ01000006, RY-3700350
     s = re.sub(r"[\w-]+\.(?:com|info|net|org|to|me|io)(?![A-Za-z])", " ", s)  # otomi-games.com
     s = re.sub(r"(?<![A-Za-z0-9])(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{8}(?![A-Za-z0-9])", " ", s)  # K6JJINS0
     s = re.sub(r"(?<![A-Za-z0-9])(?:RJ|RA|VJ|BJ)\d{6,8}(?!\d)", " ", s, flags=re.I)  # DLsite codes
+    s = re.sub(r"\s+gm[5-8]$", " ", s, flags=re.I)        # GameMaker builds: "herocore gm5", "castle gm7"
     s = re.sub(r"(?:(?<=[\s_\-])|^)v(?:er)?[ ._]?\d+(?:[._]\d+)*\w*", " ", s, flags=re.I)  # v1.0.3, _V26.09.16
     s = re.sub(r"(?<![A-Za-z])\d{6,8}(?![A-Za-z])", " ", s)          # bare Steam ids
     # Release tags only at the end ("Game_Name-EN-Uncen"), so real words stay ("Eng Kingdom", "Demo Disc").
     tag = (r"(?:EN|ENG|English|eng-uncen|uncen(?:sored)?|Pre-patched|Translated|Repack|64bit|32bit|"
-           r"Cracked|Export|Demo|Ver)")
+           r"Cracked|Export|Demo|Ver|windows|win(?:64|32)?|x64|x86|linux|trial|dlsite(?:[\s_-]+trial)?|"
+           r"(?:Demo|Full|Trial)[\s_-]+Version|o?v\d+(?:\.\d+)+|体験版|製品版|完全版)")
     while True:
         new = re.sub(r"[\s_\-.]+" + tag + r"[\s_\-.]*$", " ", s, flags=re.I)
         if new == s:
@@ -74,7 +80,9 @@ def clean_name(text):
     s = re.sub(r"\s*\+\s*DLCs?\b", " ", s, flags=re.I)              # "+ DLC"
     s = s.strip(" _-–—")
     s = re.sub(r"(?<=[^\W\d_])\d+(?:[._]\d+)+$", " ", s)             # Stealth1_0_5, 試験1.4
-    s = re.sub(r"[\s_]\d+(?:[._ ]\d+)+$", " ", s)                    # trailing 1.2.0 / 1 40
+    s = re.sub(r"[\s_-]\d+(?:[._ ]\d+)+$", " ", s)                   # trailing 1.2.0 / 1 40 / -1.4
+    if JAPANESE_TEXT.search(s):                  # uploader tags after a Japanese title: "…遊び sh hj"
+        s = re.sub(r"(?:\s+[a-z]{1,4}){1,3}\s*$", "", s)
     s = re.sub(r"[_]+", " ", s)
     s = re.sub(r"\s*-\s*$|^\s*-\s*", " ", s)
     s = re.sub(r"\s+", " ", s).strip(" -._–—~:")
@@ -115,7 +123,19 @@ def entry_name(entry, group_dir=None):
 
 
 def display_name(exe, group_dir=None):
-    """Best human name: nearest meaningful folder name, else the exe name."""
+    """Best human name: nearest meaningful folder name, else the exe name. When that name is only a squashed
+    form of the game's top folder ("herocore" in "Hero Core/"), the top folder's spelling wins."""
+    name = _display_name(exe, group_dir)
+    if group_dir:
+        top = apply_name_rules(clean_name(Path(group_dir).name))
+        squash = lambda text: re.sub(r"[\W_]+", "", text).lower()
+        better = top != top.lower() or name == name.lower() and " " in top     # capitals, or the spaces
+        if better and len(squash(name)) >= 3 and top.lower() not in GENERIC_NAMES and squash(name) in squash(top):
+            return top
+    return name
+
+
+def _display_name(exe, group_dir=None):
     exe = Path(exe)
     stop = Path(group_dir) if group_dir else None
     folder = exe.parent
@@ -138,11 +158,14 @@ def display_name(exe, group_dir=None):
 def search_query(entry):
     """Name for cover search (exe stem helps when the folder has a nickname)."""
     exe = Path(entry["path"])
-    found = [entry.get("name", "")]
+    name = entry.get("name", "")
+    found = [name]
+    if " " not in name:                                         # HoshizoraKissa -> Hoshizora Kissa
+        found.append(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name))
     stem = clean_name(exe.stem)
     found.append(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", stem))      # AgentNocturne -> Agent Nocturne
     folder = exe.parent
-    for _ in range(3):                                          # Summer_Witch-v1.0.0/Natsumajo
+    for _ in range(3):                                          # Spring_Breeze-v1.0.0/Harukaze
         if folder.name == entry.get("group") or folder in P.games_dirs:
             break
         found.append(clean_name(folder.name))
@@ -153,6 +176,130 @@ def search_query(entry):
             seen.add(q.lower())
             queries.append(q)
     return queries[:3]
+
+
+# Titles a game's files give that name nothing (engine and tool defaults)
+GENERIC_TITLES = {"project1", "game", "rmmz-game", "rmmv-game", "rpg maker mz", "rpg maker mv", "my project",
+                  "new unity project", "unity project", "untitled", "nw", "test", "sample"}
+RENPY_NAME = re.compile(rb"config\.name\s*=\s*_?\(?\s*u?[\"']([^\"'\r\n\x00]{2,120})[\"']")
+
+
+def _read_text(path):
+    data = Path(path).read_bytes()[:1024 * 1024]
+    for codec in ("utf-8-sig", "cp932"):
+        try:
+            return data.decode(codec)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", "replace")
+
+
+def game_titles(exe):
+    """The title the game itself stores, read from its files (no network): RPG Maker MV/MZ System.json
+    gameTitle, RPG Maker VX/Ace/XP Game.ini Title, Unity app.info product, Ren'Py config.name, NW.js window
+    title. Usually the store's exact title (often Japanese), which the cover sites match. [] when unknown."""
+    exe = Path(exe)
+    root = exe.parent
+    found = []
+
+    def add(title):
+        title = re.sub(r"\s+", " ", (title or "").replace("\x00", "")).strip()
+        if len(title) >= 2 and title.lower() not in GENERIC_TITLES and title not in found:
+            found.append(title)
+    try:
+        for system in (root / "www" / "data" / "System.json", root / "data" / "System.json"):
+            if system.is_file():
+                add(json.loads(_read_text(system)).get("gameTitle"))
+                break
+        for ini in (root / "Game.ini", root / "RPG_RT.ini"):
+            if ini.is_file():
+                m = re.search(r"^\s*(?:Title|GameTitle)\s*=\s*(.+?)\s*$", _read_text(ini), re.M | re.I)
+                if m:
+                    add(m.group(1))
+        for data_dir in [root / (exe.stem + "_Data"), root / "Data"] + sorted(root.glob("*_Data")):
+            info = data_dir / "app.info"
+            if info.is_file():
+                lines = _read_text(info).splitlines()
+                if len(lines) >= 2:
+                    add(lines[1])
+                break
+        package = root / "package.json"
+        if package.is_file():
+            add((json.loads(_read_text(package)).get("window") or {}).get("title"))
+        game_dir = root / "game"
+        if game_dir.is_dir() and (any(game_dir.glob("*.rp*")) or (root / "renpy").is_dir()):
+            import chira_savepaths as savepaths           # its .rpyc / .rpa readers
+            sources = [(n, (game_dir / n).read_bytes()) for n in ("options.rpy", "options.rpyc")
+                       if (game_dir / n).is_file()]
+            if not sources:
+                for archive in sorted(game_dir.glob("*.rpa"))[:3]:
+                    sources = list(savepaths._rpa_files(archive, ("options.rpy", "options.rpyc")).items())
+                    if sources:
+                        break
+            for name, data in sources:
+                text = data if name.endswith(".rpy") else savepaths._rpyc_text(data)
+                m = RENPY_NAME.search(text)
+                if m:
+                    add(m.group(1).decode("utf-8", "replace"))
+                    break
+    except Exception as error:          # a damaged or odd file: the other names still work
+        note_error(error)
+    return found
+
+
+def name_sources(entry):
+    """[(where, name)] of every name known for a game, for the Cover & name window's Names ▾ menu: the
+    title stored in the game's files, the library name, the exe name, the folders above it; each cleaned,
+    with the raw form too when cleaning changed it."""
+    exe = Path(entry["path"])
+    out, seen = [], set()
+
+    def add(where, name):
+        name = (name or "").strip()
+        generic = name.lower() in GENERIC_NAMES | GENERIC_EXES | GENERIC_TITLES
+        if len(name) >= 2 and not generic and name.lower() not in seen:
+            seen.add(name.lower())
+            out.append((where, name))
+
+    def both(where, raw):
+        clean = clean_name(raw)
+        add(where, clean)
+        if " " not in clean:
+            add(where + ", words split", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", clean))
+        add(where + ", as it is", raw)
+    for title in game_titles(exe):
+        both("Game files", title)
+    add("Library name", entry.get("name"))
+    if entry.get("name_original"):
+        add("Original title", entry["name_original"])
+    both("Exe name", exe.stem)
+    folder = exe.parent
+    for _ in range(3):                  # up to the library group (nov27) or the games folder, not including it
+        if folder in P.games_dirs or folder == folder.parent or folder.name == entry.get("group"):
+            break
+        both("Folder", folder.name)
+        folder = folder.parent
+    return out
+
+
+def cover_queries(entry):
+    """Names to search covers with, best first: the game's own title, then search_query's names. Reads the
+    game's files: call it off the GUI thread for many games."""
+    names = []
+    for title in game_titles(entry["path"]):
+        clean = clean_name(title)
+        names.append(clean)
+        if " " not in clean:                                   # GoldenCatPrincess -> Golden Cat Princess
+            names.append(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", clean))
+    for q in search_query(entry):
+        names += [clean_name(q), q]
+    out, seen = [], set()
+    for q in names:
+        key = q.lower().strip()
+        if len(key) >= 3 and key not in seen and key not in GENERIC_NAMES:
+            seen.add(key)
+            out.append(q)
+    return out[:5]
 
 
 # ----------------------------------------------------------
@@ -282,6 +429,68 @@ _backed_up = set()
 
 BACKUP_KEEP = 10
 ON_SAVE_ERROR = None      # set by the launcher: called with (path, error text) when a save fails
+
+
+def about_dir(exe):
+    """Where a game's screenshots from its store/site page are kept (shot0.img, shot1.img, …): in the cache,
+    since they can be fetched again."""
+    import chira_settings
+    return chira_settings.CACHE_DIR / "about" / hashlib.sha1(str(exe).encode()).hexdigest()[:16]
+
+
+def find_about(entry, use_cover_page=True):
+    """A game's description and screenshots, looked up in order: the page the user chose (Choose page…),
+    the page its cover came from (when use_cover_page), then a fresh name search. A page that gives no text
+    and no pictures counts as not found. Returns (info, images) or (None, []). Runs off the GUI thread."""
+    import chira_covers as covers
+    path = entry["path"]
+    rj = (covers.ids_from_path(path)[0] or [None])[0]
+    pages = [entry.get("about_page")]
+    if use_cover_page and (entry.get("cover_page") or {}).get("source") in covers.ABOUT_ORDER:
+        pages.append(entry["cover_page"])
+    info = None
+    for page in pages:
+        if not page or not covers.allowed(page.get("source", "")) and page.get("source") != "Web page":
+            continue
+        try:
+            info = covers.about_from(page, rj)
+        except Exception as error:
+            covers.note_error(error)
+            info = None
+        if info and (info.get("text") or info.get("shots")):
+            break
+        info = None
+    if info is None:
+        info = covers.about(covers.confident(path, cover_queries(entry)), path)
+    images = []
+    for url in (info or {}).get("shots", []):
+        try:
+            images.append(covers.download(url))
+        except Exception as error:          # a missing sample (smp5 of 4) or a dead image host
+            covers.note_error(error)
+    return info, images
+
+
+def store_about(entry, info, images):
+    """GUI thread: keep what find_about found (the text in the entry, the pictures in about_dir)."""
+    import shutil
+    entry["about_tried"] = time.time()
+    if not info:
+        return False
+    folder = about_dir(entry["path"])
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    for i, data in enumerate(images):
+        atomic_write(folder / f"shot{i}.img", data)
+    entry["about"] = {"source": info["source"], "title": info.get("title", ""), "link": info.get("link", ""),
+                      "text": info.get("text", ""), "shots": len(images), "fetched": time.time()}
+    return True
+
+
+def about_shots(exe, entry):
+    folder = about_dir(exe)
+    count = int(((entry or {}).get("about") or {}).get("shots") or 0)
+    return [p for p in (folder / f"shot{i}.img" for i in range(count)) if p.is_file()]
 
 
 def atomic_write(path, data):
@@ -432,6 +641,19 @@ class Library:
             return path if path.stat().st_size > 0 else None
         except OSError:
             return None
+
+
+STATUSES = (("not_started", "Not started"), ("playing", "Playing"), ("completed", "Completed"),
+            ("dropped", "Dropped"))
+STATUS_NAMES = dict(STATUSES)
+
+
+def status_of(entry):
+    """The game's library status. Without one set by hand, a played game counts as Playing."""
+    status = entry.get("status")
+    if status in STATUS_NAMES:
+        return status
+    return "playing" if entry.get("play_count") or entry.get("last_played") else "not_started"
 
 
 def ago(timestamp):

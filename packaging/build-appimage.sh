@@ -31,6 +31,7 @@ echo "== PyInstaller"
 "$BUILD/venv/bin/pyinstaller" --noconfirm --clean --onedir --name chira \
     --distpath "$BUILD/dist" --workpath "$BUILD/work" --specpath "$BUILD" \
     --add-data "$ROOT/packaging/chira.png:." \
+    --add-data "$ROOT/icons:icons" \
     --paths "$ROOT" "$ROOT/launcher.py"
 
 echo "== AppDir"

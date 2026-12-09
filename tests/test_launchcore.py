@@ -445,12 +445,40 @@ class Downloads(unittest.TestCase):
 
 
 
+class ToolDefaults(unittest.TestCase):
+    def test_mtool_gets_its_exe_dlls_and_folder_argument(self):
+        d = core.tool_defaults("/x/MTool/Tool/MTool.exe")
+        self.assertEqual(d, {"args": "{tooldir}", "game_exe": "MTool_Game.exe",
+                             "dll_overrides": "winmm=n,b;version=n,b", "patched_file": "injectPath"})
+        self.assertEqual(core.tool_defaults("/x/MTool/Tool/MTool.exe")["patched_file"], "injectPath")
+        self.assertEqual(core.tool_defaults("/x/Textractor.exe"), {})
+        self.assertEqual(core.tool_defaults("/x/mtool.sh"), {})
+
+
+class EffectiveTool(unittest.TestCase):
+    def test_an_old_mtool_button_gets_the_mtool_settings_but_keeps_what_the_user_set(self):
+        old = core.clean_tool({"name": "MTool", "path": "/t/MTool.exe", "args": "", "prefix": "game"})
+        eff = core.effective_tool(old)
+        self.assertEqual((eff["args"], eff["game_exe"], eff["dll_overrides"], eff["patched_file"]),
+                         ("{tooldir}", "MTool_Game.exe", "winmm=n,b;version=n,b", "injectPath"))
+        mine = core.clean_tool({"name": "M", "path": "/t/MTool.exe", "args": "-x", "dll_overrides": "a=n"})
+        eff = core.effective_tool(mine)
+        self.assertEqual((eff["args"], eff["dll_overrides"]), ("-x", "a=n"))
+        other = core.clean_tool({"path": "/t/Textractor.exe"})
+        self.assertEqual(core.effective_tool(other), other)
+
+    def test_custom_prefix_is_kept_and_unknown_modes_fall_back(self):
+        t = core.clean_tool({"path": "/t/a.exe", "prefix": "custom", "prefix_dir": " /p/pfx-home "})
+        self.assertEqual((t["prefix"], t["prefix_dir"]), ("custom", "/p/pfx-home"))
+        self.assertEqual(core.clean_tool({"path": "/t/a.exe", "prefix": "bogus"})["prefix"], "game")
+
+
 class ToolButtons(unittest.TestCase):
 
     def test_old_translator_button_moves_into_the_list_once(self):
         ui = {"translator": {"path": "/t/Luna.exe", "args": "-x", "name": ""}}
         self.assertTrue(core.migrate_tools(ui))
-        self.assertEqual(ui, {"tools": [{"name": "Luna", "path": "/t/Luna.exe", "args": "-x", "prefix": "game"}]})
+        self.assertEqual(ui, {"tools": [{"name": "Luna", "path": "/t/Luna.exe", "args": "-x", "prefix": "game", "delay": 5, "game_exe": "", "dll_overrides": "", "prefix_dir": "", "patched_file": ""}]})
         self.assertFalse(core.migrate_tools(ui))
 
     def test_empty_translator_gives_no_tool(self):
@@ -461,7 +489,7 @@ class ToolButtons(unittest.TestCase):
     def test_bad_entries_are_dropped_or_fixed(self):
         ui = {"tools": [{"path": ""}, "junk", {"path": "/a/MTool.exe", "prefix": "weird", "name": " MTool "}]}
         self.assertTrue(core.migrate_tools(ui))
-        self.assertEqual(ui["tools"], [{"name": "MTool", "path": "/a/MTool.exe", "args": "", "prefix": "game"}])
+        self.assertEqual(ui["tools"], [{"name": "MTool", "path": "/a/MTool.exe", "args": "", "prefix": "game", "delay": 5, "game_exe": "", "dll_overrides": "", "prefix_dir": "", "patched_file": ""}])
 
 
 if __name__ == "__main__":

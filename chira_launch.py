@@ -1,6 +1,7 @@
 """Launching games and tools, play tracking, Stop, Diagnose, prefix installs and the tool buttons."""
 from chira_common import *  # noqa: F401,F403
 from chira_dialogs import *  # noqa: F401,F403
+from chira_icons import menu_icon, set_icon
 
 
 
@@ -11,8 +12,8 @@ class LaunchMixin:
     # Install into prefix: Visual C++, Japanese fonts, RPG Maker RTP
     # ------------------------------------------------------
 
-    def build_install_menu(self):
-        m = self.install_menu
+    def build_install_menu(self, menu):
+        m = menu
         m.clear()
         prefix = self.current_prefix()
         m.addSection(f"Into {short_path(prefix)}")
@@ -30,6 +31,30 @@ class LaunchMixin:
                 act.setFont(f)
         note = m.addAction("MV / MZ games need no RTP")
         note.setEnabled(False)
+        m.addSection("Other")
+        m.addAction(menu_icon("file-plus"), "Run a setup .exe in this prefix…", self.install_setup_exe)
+
+    def install_setup_exe(self):
+        """Any installer the game needs (a runtime, a codec, a font pack, the game's own setup), run in the
+        game's prefix with its runtime, like the RTP installers."""
+        if not self.game:
+            return
+        if self.prefix_wine_env() is None:          # prefix made yet, runtime found, nothing else running
+            return
+        prefix = self.current_prefix()
+        backend = self.runtime_combo.currentData()
+        settings = self.current_settings()
+        path, _ = QFileDialog.getOpenFileName(self, "Setup to run in the game's prefix", str(self.game.parent),
+                                              "Windows programs (*.exe);;All files (*)")
+        if not path:
+            return
+        shared = "\n\nThis prefix is shared with other games." if prefix == P.shared_prefix else ""
+        if not ask(self, "Run setup in prefix",
+                   f"Run {Path(path).name} in {short_path(prefix)}?{shared}\n\nIt runs like a "
+                   "Windows installer: click through its wizard. Only run setups you trust.", "Run setup"):
+            return
+        self.launch(Path(path), f"{Path(path).name} started in the game's prefix", is_tool=True,
+                    prefix=prefix, backend=backend, settings=settings)
 
     # ------------------------------------------------------
     # Runtime / prefix rules shared by games, tools and installers
@@ -77,23 +102,26 @@ class LaunchMixin:
         if pair in self.prefix_ok:
             return True
         ver = core.prefix_version(prefix)
-        question = None
+        question, yes = None, "Continue"
         if backend == "wine":
             if ver:
                 question = (f"{short_path(prefix)} was set up by Proton ({ver}). System Wine updates it to its "
                             "own Wine version, and Proton redoes that on its next launch, so games sharing "
                             "this prefix can break.\n\nRun with System Wine anyway?")
+                yes = "Run with System Wine"
         else:
             runtime_ver = core.runtime_version(rdir) if rdir else None
             if ver and core.is_older(runtime_ver, ver):
                 question = (f"{short_path(prefix)} was last updated by {ver}; {runtime_ver} is older.\n\n"
                             "Wine does not support going back to an older version: games in this prefix "
                             "may break. A per-game prefix avoids that.\n\nLaunch anyway?")
+                yes = "Launch anyway"
             elif not ver and (wine_dir(prefix) / "system.reg").is_file():
                 question = (f"{short_path(prefix)} was made by System Wine. {label} will convert it into a "
                             "Proton prefix.\n\nContinue?")
+                yes = "Convert and launch"
         if question:
-            if QMessageBox.question(self, "Prefix and runtime", question) != QMessageBox.Yes:
+            if not ask(self, "Prefix and runtime", question, yes, "Don't launch", danger=True):
                 return False
             self.prefix_ok.add(pair)
         return True
@@ -130,10 +158,10 @@ class LaunchMixin:
             return None
         key = str(prefix).rstrip("/")
         if prefix_wineserver(running_prefixes().get(key, set())):
-            if QMessageBox.question(self, "Prefix in use",
-                                    f"Something is running in {short_path(prefix)}.\n\nInstalling while a game "
-                                    "runs can break it, and winetricks waits until everything in the prefix "
-                                    "has closed. Continue anyway?") != QMessageBox.Yes:
+            if not ask(self, "Prefix in use",
+                       f"Something is running in {short_path(prefix)}.\n\nInstalling while a game "
+                       "runs can break it, and winetricks waits until everything in the prefix "
+                       "has closed. Continue anyway?", "Install anyway", danger=True):
                 return None
         env.update(WINEPREFIX=str(pfx), WINE=str(wine), WINESERVER=str(server))
         if (pfx / "drive_c" / "users" / "steamuser").is_dir() and backend == "wine":
@@ -152,9 +180,9 @@ class LaunchMixin:
             return
         env, prefix, runtime = prepared
         shared = " It is shared with other games." if prefix == P.shared_prefix else ""
-        if QMessageBox.question(self, "Install into prefix",
-                                f"Install {label} into {short_path(prefix)} with {runtime}?{shared}\n\n"
-                                f"winetricks -q {' '.join(verbs)}") != QMessageBox.Yes:
+        if not ask(self, "Install into prefix",
+                   f"Install {label} into {short_path(prefix)} with {runtime}?{shared}\n\n"
+                   f"winetricks -q {' '.join(verbs)}", "Install"):
             return
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         log = LOG_DIR / "winetricks.log"
@@ -206,10 +234,10 @@ class LaunchMixin:
         prefix = self.current_prefix()
         backend = self.runtime_combo.currentData()
         settings = self.current_settings()
-        if QMessageBox.question(self, "Install RPG Maker RTP",
-                                f"Download {label} from rpgmakerweb.com and run its installer in "
-                                f"{short_path(prefix)}?\n\nThe installer is a normal setup wizard: click Next "
-                                "until it finishes.") != QMessageBox.Yes:
+        if not ask(self, "Install RPG Maker RTP",
+                   f"Download {label} from rpgmakerweb.com and run its installer in "
+                   f"{short_path(prefix)}?\n\nThe installer is a normal setup wizard: click Next "
+                   "until it finishes.", "Download and install"):
             return
         self.set_status(f"Downloading {label}…", "info")
 
@@ -227,6 +255,11 @@ class LaunchMixin:
                 return error
 
         bridge().run(work, finished)
+
+    def future_appdata(self, prefix):
+        """Where AppData will be once the prefix is made by the game's first launch (Proton: steamuser)."""
+        user = os.environ.get("USER", "") if self.runtime_combo.currentData() == "wine" else "steamuser"
+        return wine_dir(prefix) / "drive_c" / "users" / (user or "steamuser") / "AppData"
 
     def appdata_dir(self, prefix):
         """AppData of the Windows user the selected runtime uses (Proton: steamuser)."""
@@ -253,10 +286,25 @@ class LaunchMixin:
         if self.game and entry["path"] == str(self.game):
             prefix = self.effective_prefix(self.game)[0]
             appdata = self.appdata_dir(prefix) if prefix else None
+            if prefix and appdata is None:
+                # not launched yet: the save folders inside the prefix are still known, Install save lists them
+                appdata = self.future_appdata(prefix)
         folders = saves.save_folders(entry["path"], appdata)
-        dialog = SaveFinder(self, entry, folders, self.profiles.get("ui", {}).get("search_engine", "Google"))
+        try:        # engine rules + a quick crawl (the online list is only read by Install save)
+            folders += [f for f, _, exists in savepaths.locate(entry, appdata, use_manifest=False)
+                        if exists and f not in folders and f != Path(entry["path"]).parent]
+        except OSError as error:
+            note_error(error)
+        ui = self.profiles.setdefault("ui", {})
+        dialog = SaveFinder(self, entry, folders, ui.get("search_engine", "Google"), appdata=appdata, ui=ui,
+                            save_ui=lambda: write_json(PROFILES_FILE, self.profiles))
         dialog.exec()
         dialog.deleteLater()
+        box = getattr(self, "ask_save_cb", None)        # "Don't ask me again" may have changed the setting
+        if box is not None and alive(box):
+            box.blockSignals(True)
+            box.setChecked(ui.get("save_install_ask", True))
+            box.blockSignals(False)
 
     def open_appdata(self, prefix):
         appdata = self.appdata_dir(prefix) if prefix else None
@@ -283,6 +331,7 @@ class LaunchMixin:
     # ------------------------------------------------------
 
     def check_running(self):
+        reap_children()
         if not hasattr(self, "run_label"):
             return
         self.running = running_prefixes()
@@ -388,6 +437,7 @@ class LaunchMixin:
             w["seen"] = True
             if age > 90:
                 self.watch = None          # ran normally
+                getattr(self, "failed_launches", set()).discard(str(w["exe"]))
             return
         name = (self.library.get(w["exe"]) or {}).get("name") or w["exe"].stem
         if w["seen"]:
@@ -397,16 +447,37 @@ class LaunchMixin:
         else:
             return
         self.watch = None
+        if not hasattr(self, "failed_launches"):
+            self.failed_launches = set()
+        self.failed_launches.add(str(w["exe"]))       # its page opens on Launch settings
         self.set_status(message + " · click Diagnose to see why", "bad")
-        self.diag_button.setText("⚠  Diagnose")
+        self.diag_flagged = getattr(self, "diag_flagged", set()) | {str(w["exe"])}
+        if str(self.game) == str(w["exe"]):
+            self.diag_flag()
+
+    def diag_flag(self):
+        set_icon(self.diag_button, "triangle-alert")
         set_role(self.diag_button, "attention")
 
     def diag_normal(self):
-        self.diag_button.setText("Diagnose")
+        set_icon(self.diag_button, "stethoscope")
         set_role(self.diag_button, "secondary")
+
+    def diag_follow_game(self):
+        """The ⚠ on Diagnose (and the red status line) belong to the game whose launch failed: switching to
+        another game clears them, switching back shows the ⚠ again until Diagnose is opened."""
+        flagged = getattr(self, "diag_flagged", set())
+        if self.game and str(self.game) in flagged:
+            self.diag_flag()
+            return
+        self.diag_normal()
+        if flagged and self.status.property("kind") == "bad":
+            self.set_status("", "info")
 
     def diagnose(self):
         self.diag_normal()
+        if self.game:
+            getattr(self, "diag_flagged", set()).discard(str(self.game))
         if not self.game:
             return
         entry = self.library.get(self.game) or {}
@@ -495,11 +566,12 @@ class LaunchMixin:
             lines = [f"• {n}" for n in programs[:10]]
             if tool_running:
                 lines.append("• winetricks (an install is still running: stopping it can leave it half done)")
-            if QMessageBox.question(
+            if not ask(
                     self, "Stop prefix",
                     f"Stop everything running in {short_path(prefix)}?"
                     + (" Other games use this prefix too." if shared else "") + "\n\n"
-                    + "\n".join(lines or ["• (Wine background processes)"])) != QMessageBox.Yes:
+                    + "\n".join(lines or ["• (Wine background processes)"]),
+                    "Stop everything", "Keep running", danger=True):
                 return
         if (getattr(self, "watch", None) or {}).get("key") == key:
             self.watch = None                # stopped on purpose: not "closed after launch"
@@ -517,9 +589,9 @@ class LaunchMixin:
         if wine_bin and wine_bin.is_file() and env and programs:
             for name in programs:
                 try:
-                    subprocess.Popen([str(wine_bin), "taskkill", "/im", name], env=env,
+                    track(subprocess.Popen([str(wine_bin), "taskkill", "/im", name], env=env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     stdin=subprocess.DEVNULL, start_new_session=True)
+                                     stdin=subprocess.DEVNULL, start_new_session=True))
                 except OSError:
                     pass
         self.set_status(f"Stopping {short_path(prefix)}…", "warn")
@@ -540,8 +612,8 @@ class LaunchMixin:
                 return
             if ws and os.path.exists(ws):
                 try:
-                    subprocess.Popen([ws, "-k15"], env=wine_env, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                    track(subprocess.Popen([ws, "-k15"], env=wine_env, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True))
                 except OSError:
                     pass
             else:
@@ -591,9 +663,9 @@ class LaunchMixin:
         s = dict(settings or self.current_settings())
         missing = self.runtime_missing
         if not is_tool and missing and missing[0] == exe:
-            if QMessageBox.question(self, "Runtime not installed",
-                                    f"{missing[1]}, this game's runtime, is not installed.\n\n"
-                                    f"Launch with {missing[2]} and keep that for this game?") != QMessageBox.Yes:
+            if not ask(self, "Runtime not installed",
+                       f"{missing[1]}, this game's runtime, is not installed.\n\n"
+                       f"Launch with {missing[2]} and keep that for this game?", f"Launch with {missing[2]}"):
                 return
             self.runtime_missing = None
             s["runtime"] = backend
@@ -679,6 +751,7 @@ class LaunchMixin:
             QMessageBox.critical(self, "Launch failed", str(error))
             return
         self.sessions.add(proc.pid)
+        track(proc)
         key = str(prefix).rstrip("/")
         if not is_tool:
             self.launched[str(exe)] = {"key": key, "prefix": prefix, "sid": proc.pid}
@@ -695,8 +768,10 @@ class LaunchMixin:
         if not is_tool:
             self.watch = {"exe": exe, "key": key, "t": time.time(), "seen": False}
             self.play_launch = {"path": str(exe), "key": key, "t": time.time()}
+            getattr(self, "diag_flagged", set()).discard(str(exe))
             self.diag_normal()
         QTimer.singleShot(1500, self.check_running)
+        return True
 
     def launch_game(self):
         if not self.game:
@@ -730,7 +805,7 @@ class LaunchMixin:
             row = self.tools_list.currentRow() if select is None else select
             self.tools_list.clear()
             for tool in tools:
-                where = "game's prefix" if tool["prefix"] == "game" else "shared prefix"
+                where = {"game": "game's prefix", "custom": "fixed prefix"}.get(tool["prefix"], "shared prefix")
                 if not tool["path"].lower().endswith(".exe"):
                     where = "Linux program"
                 self.tools_list.addItem(f"{tool['name']}   —   {short_path(tool['path'])}   ({where})")
@@ -754,7 +829,9 @@ class LaunchMixin:
         else:
             button.setMenu(None)
             if tools:
-                button.setText(tools[0]["name"])
+                fm = button.fontMetrics()           # a long name is shortened with … (the card's width is fixed)
+                width = fm.horizontalAdvance("⚠  Diagnose") + 6
+                button.setText(fm.elidedText(tools[0]["name"], Qt.ElideRight, width))
                 button.setToolTip(self.tool_tip(tools[0]) + "\n(Settings → Tool buttons)")
         if old is not None:
             old.deleteLater()
@@ -763,7 +840,8 @@ class LaunchMixin:
     def tool_tip(tool):
         if not tool["path"].lower().endswith(".exe"):
             return f"Run {short_path(tool['path'])} as a Linux program"
-        where = "the selected game's prefix" if tool["prefix"] == "game" else "the shared prefix"
+        where = {"game": "the selected game's prefix", "custom": "its fixed prefix"}.get(tool["prefix"],
+                                                                                     "the shared prefix")
         return f"Run {short_path(tool['path'])} in {where}"
 
     def update_tool_actions(self, *_):
@@ -797,8 +875,8 @@ class LaunchMixin:
         if row < 0:
             return
         name = self.tools()[row]["name"]
-        if QMessageBox.question(self, "Remove tool button",
-                                f"Remove the {name} button?\n\nThe program itself is not deleted.") != QMessageBox.Yes:
+        if not ask(self, "Remove tool button", f"Remove the {name} button?\n\nThe program itself is not deleted.",
+                   "Remove", "Keep", danger=True):
             return
         del self.tools()[row]
         self.save_tools(select=row)
@@ -814,8 +892,123 @@ class LaunchMixin:
         if len(self.tools()) == 1:       # with several the button opens its menu instead
             self.run_tool(0)
 
-    def run_tool(self, index):
-        cfg = self.tools()[index]
+    def add_launch_with_menu(self, menu, path):
+        """"Launch with <tool>" entries for the Windows tools that run in the game's prefix."""
+        tools = [(i, t) for i, t in enumerate(self.tools())
+                 if t["path"].lower().endswith(".exe") and t["prefix"] in ("game", "custom")]
+        if not tools or not path or not Path(path).is_file():
+            return
+        if len(tools) == 1:
+            i, t = tools[0]
+            menu.addAction(menu_icon("play"), f"Launch with {t['name']}",
+                           lambda i=i: self.launch_with_tool(i, path))
+            return
+        sub = menu.addMenu(menu_icon("play"), "Launch with…")
+        for i, t in tools:
+            sub.addAction(t["name"], lambda i=i: self.launch_with_tool(i, path))
+
+    def tool_prefix(self, cfg):
+        """The prefix a tool runs in: None = the selected game's, else the shared or the tool's fixed folder."""
+        if cfg.get("prefix") == "shared":
+            return P.shared_prefix
+        if cfg.get("prefix") == "custom" and cfg.get("prefix_dir"):
+            return Path(cfg["prefix_dir"]).expanduser()
+        return None
+
+    def launch_with_tool(self, index, path=None):
+        """Start the tool (MTool, Textractor…) and then the game, both in one prefix with the game's Proton,
+        so the tool sees the game's process. The wait between them is the tool's own setting. A game the tool
+        has not patched yet (MTool: its Start Game does that once) cannot be connected by launching alone:
+        only the tool starts, and a message says what to do."""
+        path = str(path or self.game or "")
+        if not path or not Path(path).is_file():
+            QMessageBox.warning(self, "No game selected", "Pick a game first.")
+            return
+        if str(self.game) != path:
+            self.select_game(path, bump=False)
+        game = Path(path)
+        cfg = core.effective_tool(self.tools()[index])
+        marker = cfg.get("patched_file")
+        if marker and not (game.parent / marker).exists():
+            self.prepare_unpatched(index, cfg, game)
+            return
+        if not self.run_tool(index, cfg):
+            return
+        delay = int(cfg.get("delay", 5))
+        self.set_status(f"{cfg['name']} started, the game follows in {delay} s…", "info")
+
+        def start_game():
+            if self.game == game:            # the user may have picked another game meanwhile
+                self.launch_through(cfg, game)
+        QTimer.singleShot(delay * 1000, start_game)
+
+    def tool_running(self, cfg):
+        """True while the tool's program runs under Wine/Proton (its settings files are then not ours to edit)."""
+        name = Path(cfg["path"]).name.lower()
+        self.running = running_prefixes()
+        return any(name in cmd.lower() for cmd in wine_cmdlines(self.running).values())
+
+    def prepare_unpatched(self, index, cfg, game):
+        """A game the tool has not patched yet. MTool: put the game into MTool's library and make it the last
+        game, start MTool, and say which one button patches and starts it. Other cases: say what to do."""
+        tool_dir = Path(cfg["path"]).parent
+        info = engines.detect(game)
+        hook = mtool.hook_for(info["engine"], engines.architecture(game))
+        if not (hook and mtool.is_tool_dir(tool_dir)):
+            if self.run_tool(index, cfg):
+                QApplication.clipboard().setText(windows_path(game))
+                QMessageBox.information(
+                    self, f"{cfg['name']} has not patched this game yet",
+                    f"{cfg['name']} connects to a game it has patched once ({info['engine']} cannot be set "
+                    f"up from here).\n\nIn {cfg['name']}: drag the game's exe into it (its Windows path is on "
+                    f"the clipboard:\n{windows_path(game)}) and press Start Game.\n\n"
+                    f"After that, Launch with {cfg['name']} starts it by itself.")
+            return
+        if self.tool_running(cfg):
+            QMessageBox.information(
+                self, f"Close {cfg['name']} first",
+                f"{cfg['name']} is open, and it keeps its settings in memory, so the launcher can't set the game "
+                f"for it.\n\nClose {cfg['name']} and use Launch with {cfg['name']} again.")
+            return
+        entry = self.library.get(game) or {}
+        try:
+            mtool.register_game(tool_dir, game, hook, engines.architecture(game) == "x64",
+                                entry.get("site_name") or entry.get("name") or game.parent.name)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, f"Could not set up {cfg['name']}", str(error))
+            return
+        if self.run_tool(index, cfg):
+            QMessageBox.information(
+                self, f"{cfg['name']} is ready",
+                f"{cfg['name']} is open with this game selected.\n\nPress \"re-Launch Last Game\" in "
+                f"{cfg['name']} once: it patches the game and starts it. From then on, Launch with "
+                f"{cfg['name']} starts it by itself, with no click.")
+
+    def launch_through(self, cfg, game):
+        """Start the game the way a tool wants: its patched exe (MTool_Game.exe) with the tool's DLL overrides,
+        else the normal exe. Play time and the "closed soon after launch" check stay with the library game."""
+        name, dlls = cfg.get("game_exe", ""), cfg.get("dll_overrides", "")
+        target = game.parent / name if name else game
+        if name and not target.is_file():
+            target = game                    # e.g. MTool leaves NW.js / RPG Maker games with their own exe
+        if target == game and not dlls:
+            self.launch_game()
+            return
+        s = self.current_settings()
+        if dlls:
+            s["launch_options"] = (f"WINEDLLOVERRIDES={shlex.quote(dlls)} " + (s.get("launch_options") or "")).strip()
+        if not self.runtime_missing:
+            self.save_profile()
+        self.add_to_library(game)
+        entry = self.library.get(game)
+        started = self.launch(target, f"Launched {entry['name']} with {cfg['name']}", settings=s,
+                              prefix=self.tool_prefix(cfg) or self.current_prefix())
+        if started and getattr(self, "watch", None):
+            self.watch["exe"] = game                 # tracking and failure messages belong to the library game
+            self.play_launch["path"] = str(game)
+
+    def run_tool(self, index, cfg=None):
+        cfg = cfg or self.tools()[index]
         exe = Path(cfg["path"]).expanduser()
         if not exe.is_file():
             QMessageBox.warning(self, "Tool not found", f"Could not find:\n{exe}\n\nFix it in Settings → Tool buttons.")
@@ -824,7 +1017,8 @@ class LaunchMixin:
         windows = exe.suffix.lower() == ".exe"
         # .exe tools get Windows paths (Z:\...), so they work even when the tool lives inside drive_c
         conv = windows_path if windows else str
-        values = {"game": conv(game) if game else "", "dir": conv(game.parent) if game else ""}
+        values = {"game": conv(game) if game else "", "dir": conv(game.parent) if game else "",
+                  "tooldir": conv(exe.parent)}
         try:
             args = expand_template(cfg["args"], values)
         except ValueError as error:
@@ -832,9 +1026,8 @@ class LaunchMixin:
             return
         name = cfg["name"] or exe.stem
         if windows:
-            prefix = P.shared_prefix if cfg["prefix"] == "shared" else None     # None = the selected game's
-            self.launch(exe, f"{name} started", is_tool=True, tool_args=args, prefix=prefix)
-            return
+            prefix = self.tool_prefix(cfg)                                      # None = the selected game's
+            return bool(self.launch(exe, f"{name} started", is_tool=True, tool_args=args, prefix=prefix))
         if exe.suffix.lower() in (".bat", ".cmd"):
             QMessageBox.warning(self, "Can't run this file", f"{exe.name} is a Windows batch file. Point the "
                                 "button at the program it starts (.exe), which then runs in the game's prefix.")
@@ -855,9 +1048,9 @@ class LaunchMixin:
             with open(log, "a") as handle:
                 handle.write(f"\n# {datetime.now():%Y-%m-%d %H:%M:%S}  {shlex.join(command + args)}\n")
                 handle.flush()
-                proc = subprocess.Popen(command + args, cwd=str(exe.parent), stdout=handle,
+                proc = track(subprocess.Popen(command + args, cwd=str(exe.parent), stdout=handle,
                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                        start_new_session=True, env=child_env())
+                                        start_new_session=True, env=child_env()))
         except OSError as error:
             QMessageBox.critical(self, f"{name} failed", str(error))
             return
@@ -904,9 +1097,9 @@ class LaunchMixin:
                                     f"{unity_type.upper()} {arch} games. Put one in\n{package}")
                 return
             names = "\n".join("• " + core.UNITY_PACKAGES[k][0] for k in missing)
-            if QMessageBox.question(self, "Download Unity Translator",
-                                    f"Download the official packages (GitHub / builds.bepinex.dev, checksum "
-                                    f"checked) into\n{short_path(P.unity_tools_dir)}?\n\n{names}") != QMessageBox.Yes:
+            if not ask(self, "Download Unity Translator",
+                       f"Download the official packages (GitHub / builds.bepinex.dev, checksum "
+                       f"checked) into\n{short_path(P.unity_tools_dir)}?\n\n{names}", "Download"):
                 return
             self.set_status("Downloading BepInEx / XUnity…", "info")
 
@@ -946,7 +1139,7 @@ class LaunchMixin:
         lines += ["", "Every file that gets replaced is backed up first; Tools → Undo Unity Translator "
                   "puts the game folder back. Your BepInEx config and translations are not touched.", "",
                   "Copy BepInEx / XUnity into this game folder?"]
-        if QMessageBox.question(self, "Install Unity Translator", "\n".join(lines)) != QMessageBox.Yes:
+        if not ask(self, "Install Unity Translator", "\n".join(lines), "Install"):
             return
         try:
             backup = core.install_packages(game.parent, plan["copy"])
@@ -983,10 +1176,10 @@ class LaunchMixin:
         if not ok:
             return
         backup = backups[names.index(choice)]
-        if QMessageBox.question(self, "Undo Unity Translator",
-                                f"Remove the files that install added and put back the files it replaced "
-                                f"({choice})?\n\nFiles the game made since (configs, logs, translations) "
-                                "stay.") != QMessageBox.Yes:
+        if not ask(self, "Undo Unity Translator",
+                   f"Remove the files that install added and put back the files it replaced "
+                   f"({choice})?\n\nFiles the game made since (configs, logs, translations) "
+                   "stay.", "Undo install", "Keep it"):
             return
         try:
             manifest = core.restore_install(game.parent, backup)

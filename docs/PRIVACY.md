@@ -4,6 +4,8 @@ Chira has no account, no telemetry and no update check.
 
 It goes online only to:
 - fetch covers, names and tags from the sites named in [FEATURES.md](FEATURES.md) (only the game's name or ID is sent);
+- read a game's description and screenshots from the page its cover or title was found on, or from a page
+  whose link you paste into Choose page… (Chira reads only that page);
 - translate titles with Google Translate;
 - search for save games;
 - download what you ask for: Proton builds, RPG Maker RTPs, BepInEx / XUnity, opencode (checked against

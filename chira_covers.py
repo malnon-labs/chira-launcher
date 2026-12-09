@@ -12,8 +12,10 @@ Google Images refuses automated requests, so google_url() is for the browser.
 import html
 import json
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from chira_log import note_error
 
 UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
@@ -25,8 +27,14 @@ NSFW = False
 NSFW_SOURCES = {"DLsite", "F95zone", "Ryuugames", "Otomi", "Kimochi"}
 
 
+# Sites the user switched off (Settings → Library → Sites searched); the launcher sets it at start.
+OFF = set()
+SITES = ["Steam", "GOG", "Epic", "itch.io", "VNDB", "Lutris", "Web (Bing)",
+         "DLsite", "F95zone", "Ryuugames", "Otomi", "Kimochi"]      # every source, for the Settings list
+
+
 def allowed(source):
-    return NSFW or source not in NSFW_SOURCES
+    return (NSFW or source not in NSFW_SOURCES) and source not in OFF
 JAPANESE = re.compile(r"[぀-ヿ㐀-鿿]")
 RJ_RE = re.compile(r"(?<![A-Za-z0-9])RJ\d{6,8}(?!\d)", re.I)
 
@@ -51,6 +59,24 @@ def _get(url, data=None, headers=None, limit=MAX_RESPONSE):
         return body
 
 
+def parallel(calls):
+    """Run zero-argument callables at once (each is a network round trip); results in the order given.
+    A call that raises gives None, after being logged."""
+    calls = list(calls)
+    if len(calls) < 2:
+        return [_safe(c) for c in calls]
+    with ThreadPoolExecutor(max_workers=min(len(calls), 8)) as pool:
+        return list(pool.map(_safe, calls))
+
+
+def _safe(call):
+    try:
+        return call()
+    except Exception as error:
+        note_error(error)
+        return None
+
+
 def _json(url, data=None, headers=None):
     return json.loads(_get(url, data, headers))
 
@@ -59,10 +85,66 @@ def _q(text):
     return urllib.parse.quote(text)
 
 
+# Site furniture that is not a game's cover: ad banners (OtakuFans "otkf" GIFs on Kimochi, 971x120 strips on
+# Ryuugames), logos, headers. Matched on the image URL, before anything is downloaded.
+AD_URL = re.compile(r"/(?:otkf|ads?|banners?|sponsors?|promo)/|/(?:\d+_)?(?:new[-_])?(?:otkf|banner|logo|advert)[^/]*$"
+                    r"|[_-]\d{3,4}x\d{2,3}(?:_[a-z]{2})?\.gif$|/ryuu-ui/", re.I)
+BANNER_RATIO = 4.5        # wider (or taller) than this is a strip ad, not a cover; real wide covers reach ~3.7
+MIN_SIDE = 100
+
+
+def is_ad(url):
+    return bool(AD_URL.search(urllib.parse.urlsplit(url or "").path))
+
+
+def image_size(data):
+    """(width, height) from a PNG, GIF, JPEG or WebP header, or None when it can't be read."""
+    import struct
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return struct.unpack(">II", data[16:24])
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return struct.unpack("<HH", data[6:10])
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            kind = data[12:16]
+            if kind == b"VP8X":
+                return (int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1)
+            if kind == b"VP8 ":
+                w, h = struct.unpack("<HH", data[26:30])
+                return w & 0x3FFF, h & 0x3FFF
+            if kind == b"VP8L":
+                b = int.from_bytes(data[21:25], "little")
+                return (b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1
+        if data[:2] == b"\xff\xd8":
+            i = 2
+            while i + 9 < len(data):
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                    return w, h
+                if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+                    i += 2
+                    continue
+                i += 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
+    except Exception:
+        return None
+    return None
+
+
 def download(url):
+    if is_ad(url):
+        raise ValueError("an ad or site banner, not a cover")
     data = _get(url)
     if len(data) < 1500:          # error pages / 1x1 placeholders
         raise ValueError("not an image")
+    size = image_size(data)
+    if size and all(size):
+        w, h = size
+        if min(w, h) < MIN_SIDE or max(w / h, h / w) > BANNER_RATIO:
+            raise ValueError(f"a {w}x{h} banner or icon, not a cover")
     return data
 
 
@@ -72,6 +154,59 @@ def has_japanese(text):
 
 def norm(text):
     return re.sub(r"[^a-z0-9぀-ヿ㐀-鿿]+", "", (text or "").lower())
+
+
+# ----------------------------------------------------------
+# Kana titles as romaji, so "Harukaze" can be matched to DLsite's "はるかぜ！"
+# ----------------------------------------------------------
+
+_KANA = ("a i u e o ka ki ku ke ko sa shi su se so ta chi tsu te to na ni nu ne no ha hi fu he ho "
+         "ma mi mu me mo ya yu yo ra ri ru re ro wa wo n ga gi gu ge go za ji zu ze zo da ji zu de do "
+         "ba bi bu be bo pa pi pu pe po").split()
+_KANA_ROWS = {}
+for _i, _ch in enumerate("あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん"
+                         "がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽ"):
+    _KANA_ROWS[_ch] = _KANA[_i]
+_KANA_ROWS.update({"ぁ": "a", "ぃ": "i", "ぅ": "u", "ぇ": "e", "ぉ": "o", "ゔ": "vu"})
+_SMALL_Y = {"ゃ": "a", "ゅ": "u", "ょ": "o"}
+
+
+def romaji(text):
+    """Hepburn-ish romaji of a hiragana/katakana text, or None when it holds anything else readable
+    (kanji, latin letters): then the reading is unknown and no match is claimed."""
+    text = re.split(r"[！!？?～~―\-]|\s-", re.sub(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）", "", text or ""))[0].strip()
+    text = "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in text)      # katakana -> hiragana
+    out, double = [], False
+    for c in text:
+        if c == "っ":
+            double = True
+        elif c == "ー":
+            out.append(out[-1][-1] if out else "")
+        elif c in _SMALL_Y and out:
+            base = out.pop()
+            if base.endswith("i"):                  # ki + ya -> kya, shi + yo -> sho, ji + yu -> ju
+                base = base[:-1]
+                out.append(base + ("" if base in ("j", "sh", "ch") else "y") + _SMALL_Y[c])
+            else:
+                out.append(base + _SMALL_Y[c])
+        elif c in _KANA_ROWS:
+            syllable = _KANA_ROWS[c]
+            if double:
+                syllable = syllable[0] + syllable
+                double = False
+            out.append(syllable)
+        elif re.match(r"[A-Za-z0-9㐀-鿿]", c):
+            return None
+    return "".join(out)
+
+
+def reading_key(text):
+    """Spelling variants of one reading made equal: shi/si, tsu/tu, long vowels, jo/zyo, ..."""
+    text = re.sub(r"[^a-z]", "", (text or "").lower())
+    for a, b in (("sh", "s"), ("ch", "t"), ("ts", "t"), ("j", "zy"), ("fu", "hu"), ("zyi", "zi"),
+                 ("ou", "o"), ("oo", "o"), ("uu", "u"), ("aa", "a"), ("ii", "i"), ("ee", "e")):
+        text = text.replace(a, b)
+    return text.replace("syi", "si").replace("tyi", "ti")
 
 
 def google_url(query):
@@ -144,7 +279,8 @@ def dlsite_candidates(codes):
 
 
 def dlsite_search(query, limit=4):
-    page = _get("https://www.dlsite.com/maniax/fsr/=/language/jp/keyword/" + _q(query)
+    """DLsite's own search. Spaces must be "+": "%20" gets 403 Forbidden."""
+    page = _get("https://www.dlsite.com/maniax/fsr/=/language/jp/keyword/" + urllib.parse.quote_plus(query)
                 + "/per_page/30/from/fs.header").decode("utf-8", "ignore")
     codes = list(dict.fromkeys(re.findall(r"product_id/(RJ\d{6,8})", page)))[:limit]
     return dlsite_candidates(codes)
@@ -182,15 +318,31 @@ def steam_search(query, limit=2):
 
 
 # ----------------------------------------------------------
-# F95zone (public "latest updates" search, no login needed)
+# F95zone ("latest updates" search). Since late 2026 it wants a login (403 "You have to be logged in"):
+# after the first refusal it is not asked again until the launcher restarts.
 # ----------------------------------------------------------
 
+F95_REFUSED = [False]
+
+
 def f95_search(query, limit=4):
-    data = _json("https://f95zone.to/sam/latest_alpha/latest_data.php?cmd=list&cat=games"
-                 "&page=1&sort=likes&rows=10&search=" + _q(query))
+    if F95_REFUSED[0]:
+        return []
+    try:
+        data = _f95_list(query)
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            F95_REFUSED[0] = True
+            return []
+        raise
     items = data.get("msg", {}).get("data", []) if isinstance(data, dict) else []
     return [_cand("F95zone", i.get("title"), i.get("cover"), id=str(i.get("thread_id")))
             for i in items[:limit] if i.get("cover")]
+
+
+def _f95_list(query):
+    return _json("https://f95zone.to/sam/latest_alpha/latest_data.php?cmd=list&cat=games"
+                 "&page=1&sort=likes&rows=10&search=" + _q(query))
 
 
 # ----------------------------------------------------------
@@ -210,7 +362,7 @@ def _wp_search(site, label, query, limit=3):
             note_error(error)
             continue
         title = html.unescape(post["title"]["rendered"])
-        result.append(_cand(label, title, media.get("source_url"), link=post.get("link")))
+        result.append(_cand(label, title, media.get("source_url"), link=post.get("link"), id=post.get("id")))
     return result
 
 
@@ -230,7 +382,7 @@ def kimochi_search(query, limit=3):
                          page, re.S):
         link, inner = m.groups()
         img = re.search(r'<img[^>]+src="(https://kimochi\.info/wp-content/uploads/[^"]+)"', inner)
-        if not img or "kimochi-" in img.group(1):
+        if not img or "kimochi-" in img.group(1) or is_ad(img.group(1)):
             continue
         alt = re.search(r'alt="([^"]*)"', inner)
         slug = urllib.parse.unquote(link.rstrip("/").rsplit("/", 1)[-1])
@@ -240,8 +392,9 @@ def kimochi_search(query, limit=3):
             break
     if not result:      # fall back to any upload that looks like a cover
         for src in re.findall(r'<img[^>]+src="(https://kimochi\.info/wp-content/uploads/[^"]+)"', page):
-            if "kimochi-" not in src and not re.search(r"-\d{2,3}x\d{2,3}\.", src):
-                result.append(_cand("Kimochi", query, src))
+            if ("kimochi-" not in src and not re.search(r"-\d{2,3}x\d{2,3}\.", src) and not is_ad(src)
+                    and re.search(r"/uploads/\d{4}/\d{2}/", src)):
+                result.append(_cand("Kimochi", query, src, guess=True))   # title unknown: never auto-picked
                 if len(result) >= limit:
                     break
     return result
@@ -382,7 +535,7 @@ def candidates(path, queries, progress=None, want=8):
     def take(items):
         nonlocal count
         for c in items:
-            if not c or not c.get("url") or c["url"] in seen_urls:
+            if not c or not c.get("url") or c["url"] in seen_urls or is_ad(c["url"]):
                 continue
             seen_urls.add(c["url"])
             if c.get("ja") and c["ja"] not in ja_titles:
@@ -408,19 +561,21 @@ def candidates(path, queries, progress=None, want=8):
                 code = code.upper()
                 if code not in seen_rj and code not in codes:
                     codes.append(code)
-        return dlsite_candidates(codes[:3]) if codes and NSFW else []
+        return dlsite_candidates(codes[:3]) if codes and allowed("DLsite") else []
 
     # 1. exact ids
     rj, steam = ids_from_path(path)
     if not NSFW:
         rj = []
     if rj:
-        yield from take(run("DLsite", dlsite_candidates, rj))
+        if allowed("DLsite"):
+            yield from take(run("DLsite", dlsite_candidates, rj))
         for code in rj[:1]:                 # mirrors, in case DLsite's image is gone
             for label, func in (("Ryuugames", ryuugames_search), ("Otomi", otomi_search),
                                 ("Kimochi", kimochi_search)):
-                yield from take(run(label, func, code))
-    for appid in steam:
+                if allowed(label):
+                    yield from take(run(label, func, code))
+    for appid in steam if allowed("Steam") else ():
         yield from take(run("Steam", lambda a=appid: [steam_app(a)]))
 
     # 2. names
@@ -448,7 +603,7 @@ def candidates(path, queries, progress=None, want=8):
             yield from take(rj_followups(items))
 
     # 4. web image search when the sites found little
-    if count < want:
+    if count < want and allowed("Web (Bing)"):
         for q in (ja_titles[:1] + [q for q in queries if q])[:2]:
             items = run("Bing Images", bing_images, f"{q} game")
             yield from take(rj_followups(items))
@@ -456,41 +611,83 @@ def candidates(path, queries, progress=None, want=8):
     note("")
 
 
-def confident(path, queries):
-    """Covers safe to pick without asking, best first: exact ids, exact title matches."""
+VERSION_TAIL = re.compile(r"[\s_-]+(?:v(?:er)?\.?\s?\d[\w.]*|\d+(?:\.\d+){1,3}[a-z]?)\s*$", re.I)
+
+
+def bare_title(title):
+    """A download site's post title without its tags: "[ENG] Moonlit Shrine (V1.05) (RJ100001)" ->
+    "Moonlit Shrine". Brackets of every kind, RJ codes and a trailing version go; a sequel number stays."""
+    title = re.sub(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）", " ", title or "")
+    title = CODE_ONLY.sub(" ", title)
+    for _ in range(2):
+        title = VERSION_TAIL.sub("", title.strip())
+    return title.strip()
+
+
+def near_score(title, target):
+    """How close a site title is to the search name when they are not equal (0 = not near): one or two
+    letters off (a typo, a missing word ending), the name followed by a subtitle, or the name inside a
+    slightly longer title. Normalised
+    (norm()) strings; short names never count, they match too much."""
+    a, b = norm(title), norm(target)
+    if not a or not b or a == b or min(len(a), len(b)) < 6:
+        return 0.0
+    head = (title or "").strip().lower()
+    name = (target or "").strip().lower()
+    if head.startswith(name) and re.match(r"\s*[~〜～:：\-–—(（\[【「『]", head[len(name):]):
+        return 0.85                    # the name, then a subtitle: "Sunset Arcade ~A Long Summer…~"
+    from difflib import SequenceMatcher
+    ratio = SequenceMatcher(None, a, b).ratio()
+    if ratio >= 0.86:
+        return ratio
+    short, long_ = sorted((a, b), key=len)
+    if short in long_ and len(short) / len(long_) >= 0.6:
+        return 0.8 + 0.1 * len(short) / len(long_)
+    return 0.0
+
+
+def confident(path, queries, near=None):
+    """Covers safe to pick without asking, best first: exact ids, exact title matches. near: a list that
+    gets the close-but-not-exact title matches [(score, candidate)] (suggestions for the user, never picked
+    automatically)."""
     found = []
     rj, steam = ids_from_path(path)
     try:
-        for appid in steam[:1]:
+        for appid in steam[:1] if allowed("Steam") else ():
             app = steam_app(appid)
             if app and app["url"]:
                 found.append(app)
         if rj and NSFW:
-            found += dlsite_candidates(rj[:1])
-            for func in (ryuugames_search, otomi_search, kimochi_search):
-                try:
-                    found += [c for c in func(rj[0]) if rj[0].lower() in
-                              f"{c['title']} {c.get('link', '')} {c['url']}".lower()][:1]
-                except Exception as error:
-                    note_error(error)
-                    pass
-        for q in queries[:2]:
+            if allowed("DLsite"):
+                found += dlsite_candidates(rj[:1])
+            mirrors = parallel(lambda f=func: f(rj[0]) for label, func in (
+                ("Ryuugames", ryuugames_search), ("Otomi", otomi_search), ("Kimochi", kimochi_search)) if allowed(label))
+            for items in mirrors:
+                found += [c for c in items or [] if rj[0].lower() in
+                          f"{c['title']} {c.get('link', '')} {c['url']}".lower()][:1]
+        for q in queries[:2]:          # a third name (a sub-folder like "blackscreen") matched wrong games
             target = norm(q)
             if len(target) < 4:
                 continue
-            for label, func in (("F95zone", f95_search), ("Steam", steam_search), ("GOG", gog_search),
-                                ("Epic", epic_search), ("itch.io", itch_search), ("VNDB", vndb_search),
-                                ("Lutris", lutris_search)):
-                if not allowed(label) or has_japanese(q) and label in LATIN_ONLY:
-                    continue
-                try:
-                    for c in func(q):
-                        title = norm(re.sub(r"\[[^\]]*\]|\([^)]*\)", "", c["title"]))
-                        if title == target or norm(c.get("ja")) == target:
-                            found.append(c)
-                except Exception as error:
-                    note_error(error)
-                    pass
+            sources = [(label, func) for label, func in (
+                ("F95zone", f95_search), ("Steam", steam_search), ("GOG", gog_search),
+                ("Epic", epic_search), ("itch.io", itch_search), ("VNDB", vndb_search),
+                ("Lutris", lutris_search), ("DLsite", dlsite_search), ("Ryuugames", ryuugames_search),
+                ("Otomi", otomi_search), ("Kimochi", kimochi_search))
+                if allowed(label) and not (has_japanese(q) and label in LATIN_ONLY)]
+            key = reading_key(q)
+            for items in parallel(lambda f=func: f(q) for _, func in sources):
+                for c in items or []:
+                    if is_ad(c.get("url")) or c.get("guess"):
+                        continue
+                    title = norm(bare_title(c["title"]))
+                    kana = romaji(c.get("ja") or "") if len(key) >= 4 else None
+                    if title == target or norm(c.get("ja")) == target or kana and reading_key(kana) == key:
+                        found.append(c)
+                    elif near is not None:
+                        score = max(near_score(bare_title(c["title"]), q), near_score(c.get("ja") or "", q))
+                        if score:
+                            near.append((score, c))
             if found:
                 break
     except Exception as error:
@@ -505,6 +702,301 @@ def confident(path, queries):
 
 ENG_MARK = re.compile(r"\[(?:ENG|English)\]|【(?:ENG|English)】|\(ENG\)", re.I)
 CODE_ONLY = re.compile(r"\s*(?:RJ|RA|VJ|BJ)\d{6,8}\s*", re.I)
+
+
+# ----------------------------------------------------------
+# About: a found game's description and screenshots (game page → Overview)
+# ----------------------------------------------------------
+
+ABOUT_ORDER = ("Steam", "GOG", "VNDB", "Ryuugames", "Otomi", "DLsite")   # clean store text first
+ABOUT_SHOTS = 6
+ABOUT_TEXT = 3000
+
+
+def html_text(markup):
+    """Readable lines from an HTML fragment."""
+    t = re.sub(r"<(script|style)[^>]*>.*?</\1>", "", markup or "", flags=re.S | re.I)
+    t = re.sub(r"<br\s*/?>|</p>|</h\d>|</li>|</div>|</tr>", "\n", t, flags=re.I)
+    t = html.unescape(re.sub(r"<[^>]+>", "", t))
+    return [re.sub(r"\s+", " ", line).strip() for line in t.splitlines() if line.strip()]
+
+
+def _cut(lines):
+    text = "\n".join(lines).strip()
+    if len(text) > ABOUT_TEXT:
+        text = text[:ABOUT_TEXT].rsplit(" ", 1)[0] + "…"
+    return text
+
+
+POST_START = re.compile(r"^(?:description|about(?: this game)?|overview|story|synopsis|introduction|"
+                        r"info\s*/\s*about.*)\s*:?$", re.I)
+POST_STOP = re.compile(r"download|mirror|server\s*\d|password|changelog|screenshots?$|how to install|"
+                       r"^(?:title|developer|publisher|release(?:d)? date|version|language|censored|store|"
+                       r"genre|size|original title)\s*:", re.I)
+
+
+def post_description(lines):
+    """The story text of a download-site post: after its DESCRIPTION / INFO heading, up to the info table or
+    the download links. Without a heading: the longer lines before the first download link."""
+    out, started = [], False
+    for line in lines:
+        if not started and POST_START.match(line):
+            started, out = True, []
+            continue
+        if POST_STOP.search(line) or line.startswith("http"):
+            if out:                          # the text is over; before it ("… Free Download"): skip the line
+                break
+            continue
+        if started or len(line) >= 25 or (JAPANESE.search(line) and len(line) >= 10):
+            out.append(line)
+    return _cut(out)
+
+
+def dlsite_samples(rj, limit=ABOUT_SHOTS):
+    """DLsite's sample images (…_img_smp1.jpg, 2, …): their addresses follow the cover's."""
+    base = dlsite_image(rj).replace("_img_main.jpg", "")
+    return [f"{base}_img_smp{n}.jpg" for n in range(1, limit + 1)]
+
+
+def about_steam(c):
+    data = _json(f"https://store.steampowered.com/api/appdetails?appids={c['id']}")[str(c["id"])]["data"]
+    text = _cut(html_text(data.get("about_the_game") or data.get("detailed_description") or "")) \
+        or data.get("short_description", "")
+    shots = [s["path_full"] for s in data.get("screenshots", []) if s.get("path_full")]
+    return {"text": text, "shots": shots[:ABOUT_SHOTS],
+            "link": f"https://store.steampowered.com/app/{c['id']}/"}
+
+
+def about_gog(c):
+    d = _json(f"https://api.gog.com/products/{int(c['id'])}?expand=description,screenshots")
+    desc = d.get("description") or {}
+    text = _cut(html_text(desc.get("full") or desc.get("lead") or ""))
+    shots = [s["formatter_template_url"].replace("{formatter}", "ggvgl_2x")
+             for s in d.get("screenshots") or [] if s.get("formatter_template_url")]
+    return {"text": text, "shots": shots[:ABOUT_SHOTS], "link": c.get("link", "")}
+
+
+def about_vndb(c):
+    body = json.dumps({"filters": ["id", "=", c["id"]],
+                       "fields": "description,screenshots.url,screenshots.sexual", "results": 1}).encode()
+    r = _json("https://api.vndb.org/kana/vn", body, {"Content-Type": "application/json"})["results"][0]
+    text = re.sub(r"\[url=[^\]]*\]|\[/url\]|\[/?(?:b|i|u|s|spoiler|raw|quote)\]", "", r.get("description") or "")
+    text = re.sub(r"\n?\[(?:From|Source)[^\]]*\]\s*$", "", text.strip())
+    shots = [s["url"] for s in r.get("screenshots") or []
+             if NSFW or (s.get("sexual") or 0) < VNDB_SAFE_COVER]
+    return {"text": _cut(text.splitlines()), "shots": shots[:ABOUT_SHOTS],
+            "link": f"https://vndb.org/{c['id']}"}
+
+
+def about_post(c):
+    site = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(c.get("link") or ""))
+    if not c.get("id") or not site.startswith("http"):
+        return None
+    markup = _json(f"{site}/wp-json/wp/v2/posts/{int(c['id'])}?_fields=content")["content"]["rendered"]
+    shots = []
+    for url in re.findall(r'<img[^>]+?src="([^"]+)"', markup):
+        url = html.unescape(url)
+        if url != c.get("url") and not is_ad(url) and "_img_main" not in url and not url.endswith((".gif", ".svg")) \
+                and url.startswith("http") and url not in shots:
+            shots.append(url)
+    rj = RJ_RE.findall(markup)
+    return {"text": post_description(html_text(markup)), "shots": shots[:ABOUT_SHOTS],
+            "link": c.get("link", ""), "rj": rj[0].upper() if rj else None}
+
+
+def about_dlsite(c):
+    """DLsite's work page: the whole description (its catchphrase and every text block of the "作品内容"
+    section, in the page's new layout) and the pictures placed in it, then the standard sample images. Pages
+    without those blocks give their short preview text (og:description)."""
+    rj = c["id"]
+    page = _get(f"https://www.dlsite.com/maniax/work/=/product_id/{rj}.html",
+                headers={"Cookie": "adultchecked=1"}).decode("utf-8", "ignore")
+    blocks = re.split(r'<div class="c-productContent__text"[^>]*>', page)
+    lines = []
+    if len(blocks) > 1:
+        head = blocks[0][blocks[0].rfind('class="c-productContent"'):]       # the catchphrase heading
+        head = head[head.find(">") + 1:]
+        lines += [line for line in html_text(head) if not line.startswith(("<", "作品内容"))][-1:]
+        for block in blocks[1:]:
+            block = re.split(r'<div class="c-productContent(?:__file|__imageList)?"|<div id="w|</section>', block)[0]
+            text = html_text(block)
+            if text:
+                lines += text + [""]
+    if lines:
+        text = _cut(lines).strip()
+    else:
+        m = re.search(r'<meta property="og:description" content="([^"]*)"', page)
+        text = html.unescape(m.group(1)) if m else ""
+        text = re.split(r'\s*"?DLsite[^"]*"? is a download shop|\s*「DLsite', text)[0].strip()
+    own = []
+    for url in re.findall(r'//img\.dlsite\.jp/modpub/images2/parts/[^"\'\s]+\.(?:jpg|png)', page):
+        if "https:" + url not in own:
+            own.append("https:" + url)
+    return {"text": text, "shots": (own + dlsite_samples(rj))[:ABOUT_SHOTS],
+            "link": f"https://www.dlsite.com/maniax/work/=/product_id/{rj}.html"}
+
+
+ABOUT_READERS = {"Steam": about_steam, "GOG": about_gog, "VNDB": about_vndb,
+                 "Ryuugames": about_post, "Otomi": about_post, "DLsite": about_dlsite}
+
+
+def about_from(c, rj=None):
+    """Description and screenshots from one page (a candidate dict: source, id, link, title), or None.
+    A post naming its DLsite work borrows DLsite's sample images when it has few of its own."""
+    info = ABOUT_READERS[c["source"]](c)
+    if not info:
+        return None
+    rj = rj or info.pop("rj", None)
+    info.pop("rj", None)
+    title = info.pop("title_found", None) or c.get("title", "")
+    if len(info["shots"]) < 4 and rj and allowed("DLsite"):     # a post shows only a few of DLsite's
+        info["shots"] = ([u for u in info["shots"] if "img.dlsite.jp" not in u] + dlsite_samples(rj))[:ABOUT_SHOTS]
+    return {"source": c["source"], "title": title, **info}
+
+
+PAGE_SITES = "Steam, GOG, VNDB, DLsite, Ryuugames or Otomi"      # read fully; other pages roughly
+
+
+def page_link(c):
+    """The web page a candidate came from (its store or post page), or "" when there is none."""
+    if c.get("link"):
+        return c["link"]
+    source, ident = c.get("source"), c.get("id")
+    if not ident:
+        return ""
+    return {"Steam": f"https://store.steampowered.com/app/{ident}/",
+            "VNDB": f"https://vndb.org/{ident}",
+            "DLsite": f"https://www.dlsite.com/maniax/work/=/product_id/{ident}.html",
+            "F95zone": f"https://f95zone.to/threads/{ident}/"}.get(source, "")
+
+
+def page_cover(c):
+    """The cover picture of a chosen page: the candidate's own image when it came from a search, else the
+    store's cover (Steam header, DLsite main image) or the page's link-preview image (og:image). None when
+    the page has no usable picture (a generated preview card, a logo)."""
+    if c.get("url"):
+        return c["url"]
+    source, ident = c.get("source"), c.get("id")
+    if source == "Steam" and ident:
+        app = steam_app(ident)
+        return app and app.get("url")
+    if source == "DLsite" and ident:
+        return dlsite_image(ident)
+    if source == "VNDB" and ident:
+        body = json.dumps({"filters": ["id", "=", ident], "fields": "image.url"}).encode()
+        found = _json("https://api.vndb.org/kana/vn", body, {"Content-Type": "application/json"})
+        return ((found.get("results") or [{}])[0].get("image") or {}).get("url")
+    link = page_link(c)
+    if not link:
+        return None
+    page = _get(link).decode("utf-8", "ignore")
+    for tag in re.findall(r"<meta\b[^>]*>", page, re.I):
+        if re.search(r'(?:property|name)\s*=\s*["\'](?:og:image|twitter:image)["\']', tag, re.I):
+            m = re.search(r'content\s*=\s*["\']([^"\']+)', tag, re.I)
+            url = html.unescape(m.group(1)) if m else ""
+            if url.startswith("//"):
+                url = "https:" + url
+            if url.startswith("http") and not is_ad(url) and not re.search(
+                    r"opengraph-image|logo|icon|avatar|default", url, re.I):
+                return url
+    return None
+
+
+def page_of(c):
+    """What Chira keeps about the page a cover or description came from: {source, id, link, title}, or
+    None when the candidate has no page (a Bing image)."""
+    link = page_link(c)
+    if not link:
+        return None
+    return {"source": c.get("source", ""), "id": c.get("id"), "link": link, "title": c.get("title", "")}
+
+
+def about_webpage(c):
+    """Any other page: what it says about itself for link previews (og:description, og:image) and the big
+    pictures in it. Rougher than the store readers; only used for a link the user pasted."""
+    page = _get(c["link"]).decode("utf-8", "ignore")
+    meta = {}
+    for tag in re.findall(r"<meta\b[^>]*>", page, re.I):
+        key = re.search(r'(?:property|name)\s*=\s*["\']([^"\']+)', tag, re.I)
+        value = re.search(r'content\s*=\s*["\']([^"\']*)', tag, re.I)
+        if key and value:
+            meta.setdefault(key.group(1).lower(), html.unescape(value.group(1)))
+    text = meta.get("og:description") or meta.get("description") or meta.get("twitter:description") or ""
+    shots = []
+    for url in [meta.get("og:image", "")] + re.findall(r'<img[^>]+?src="(https?://[^"]+)"', page):
+        url = html.unescape(url)
+        if url.startswith("http") and not is_ad(url) and not re.search(r"logo|icon|avatar|sprite|\.svg|\.gif|"
+                                                                      r"opengraph-image", url, re.I) \
+                and url not in shots:
+            shots.append(url)
+    title = meta.get("og:title") or html.unescape((re.search(r"<title>([^<]*)", page) or [None, ""])[1]).strip()
+    return {"text": _cut([text]), "shots": shots[:ABOUT_SHOTS], "link": c["link"], "title_found": title}
+
+
+ABOUT_READERS["Web page"] = about_webpage
+
+
+def page_from_link(url):
+    """A store / site link the user pasted -> the candidate about_from() reads. Steam, GOG, VNDB, DLsite,
+    Ryuugames and Otomi are read properly; any other http(s) page as a "Web page" (about_webpage)."""
+    url = (url or "").strip()
+    parts = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
+    host = (parts.hostname or "").lower().removeprefix("www.")
+    path = parts.path
+    if host == "store.steampowered.com":
+        m = re.search(r"/app/(\d+)", path)
+        return m and {"source": "Steam", "id": m.group(1), "link": url, "title": ""}
+    if host == "vndb.org":
+        m = re.match(r"/(v\d+)", path)
+        return m and {"source": "VNDB", "id": m.group(1), "link": url, "title": ""}
+    if host.endswith("dlsite.com"):
+        m = RJ_RE.search(path)
+        return m and {"source": "DLsite", "id": m.group(0).upper(), "link": url, "title": m.group(0).upper()}
+    if host in ("ryuugames.com", "otomi-games.com"):
+        slug = [p for p in path.split("/") if p]
+        if not slug:
+            return None
+        site = "https://" + parts.hostname
+        posts = _json(f"{site}/wp-json/wp/v2/posts?slug={_q(slug[-1])}&_fields=id,link,title")
+        if isinstance(posts, list) and posts:
+            return {"source": "Ryuugames" if "ryuu" in host else "Otomi", "id": posts[0]["id"],
+                    "link": posts[0].get("link") or url, "title": html.unescape(posts[0]["title"]["rendered"])}
+        return None
+    if host == "gog.com":
+        slug = [p for p in path.split("/") if p]
+        if "game" in slug and slug[-1] != "game":
+            words = slug[-1].replace("_", " ").replace("-", " ")
+            for c in gog_search(words, limit=8):
+                if (c.get("link") or "").rstrip("/").endswith("/" + slug[-1]):
+                    return c
+        return None
+    if parts.scheme in ("http", "https") and "." in host:
+        return {"source": "Web page", "id": host, "link": parts.geturl(), "title": host}
+    return None
+
+
+def about(found, path=""):
+    """Description and screenshot addresses for a game from the exact matches confident() found:
+    {"source", "title", "link", "text", "shots": [urls]} or None. Store text first (Steam, VNDB), then the
+    download sites' posts, then DLsite; a post naming its DLsite work borrows DLsite's sample images."""
+    order = {name: i for i, name in enumerate(ABOUT_ORDER)}
+    picks = sorted((c for c in found if c.get("source") in order and allowed(c["source"])),
+                   key=lambda c: order[c["source"]])
+    rj = (ids_from_path(path)[0] or [None])[0] if path else None
+    for c in picks:
+        try:
+            info = about_from(c, rj)
+        except Exception as error:
+            note_error(error)
+            continue
+        if info and (info["text"] or info["shots"]):
+            return info
+    if rj and allowed("DLsite"):
+        try:
+            return {"source": "DLsite", "title": rj, **about_dlsite({"id": rj})}
+        except Exception as error:
+            note_error(error)
+    return None
 
 
 def translate(text, target="en"):
@@ -652,11 +1144,15 @@ def vndb_tags(query, limit=12):
 
 
 def site_tags(path, queries, progress=None):
-    """{source: [tags]} from sites where this exact game was found (by id or exact title)."""
-    result = {}
+    """{source: [tags]} from sites where this exact game was found (by id or exact title).
+    Sites are asked at the same time: each is a few network round trips, so one after another they
+    were most of the time spent per game."""
     rj, steam = ids_from_path(path)
+    found = {}                          # source -> tags, filled by the tasks (one task per source, so no clash)
 
     def add(source, func, *args):
+        if not allowed(source):
+            return
         if progress:
             progress(source)
         try:
@@ -665,63 +1161,71 @@ def site_tags(path, queries, progress=None):
             note_error(error)
             return
         if tags:
-            result.setdefault(source, [])
-            result[source] += [t for t in tags if t not in result[source]]
+            found.setdefault(source, [])
+            found[source] += [t for t in tags if t not in found[source]]
 
+    # 1. exact ids (and the Steam title, which is one more name to search with)
+    first = []
     if rj and NSFW:
-        add("DLsite", dlsite_genres, rj[0])
-        add("Ryuugames", _wp_tags, "https://www.ryuugames.com", rj[0], rj[0])
-        add("Otomi", _wp_tags, "https://otomi-games.com", rj[0], rj[0])
-    for appid in steam[:1]:
-        add("Steam", steam_genres, appid)
-        try:
-            app = steam_app(appid)
-            if app and app["title"] not in queries:
-                queries = [app["title"]] + list(queries)
-        except Exception as error:
-            note_error(error)
-            pass
+        first += [lambda: add("DLsite", dlsite_genres, rj[0]),
+                  lambda: add("Ryuugames", _wp_tags, "https://www.ryuugames.com", rj[0], rj[0]),
+                  lambda: add("Otomi", _wp_tags, "https://otomi-games.com", rj[0], rj[0])]
+    if steam:
+        first.append(lambda: add("Steam", steam_genres, steam[0]))
+    app_title = []
+    if steam:
+        first.append(lambda: app_title.append((steam_app(steam[0]) or {}).get("title")))
+    parallel(first)
+    queries = [t for t in app_title if t and t not in queries] + list(queries)
 
-    for q in queries[:3]:
-        target = _clean_title(q)
-        if len(target) < 4:
-            continue
-        if "Steam" not in result and not has_japanese(q):
-            try:
-                for item in steam_search(q):
-                    if _clean_title(item["title"]) == target:
-                        add("Steam", steam_genres, item["id"])
-                        break
-            except Exception as error:
-                note_error(error)
-                pass
-        for label, func in (("GOG", gog_search), ("Epic", epic_search), ("itch.io", itch_search)):
-            if label in result or has_japanese(q):
-                continue
-            try:
-                for item in func(q):
-                    if _clean_title(item["title"]) == target:
-                        if label == "itch.io":
-                            add(label, itch_tags, item["link"])
-                        elif item.get("tags"):
-                            add(label, lambda t=item["tags"]: t)
-                        break
-            except Exception as error:
-                note_error(error)
-                pass
-        if "F95zone" not in result and NSFW:
-            try:
-                for item in f95_search(q, limit=6):
-                    if _clean_title(item["title"]) == target:
-                        add("F95zone", f95_thread_tags, item["id"])
-                        break
-            except Exception as error:
-                note_error(error)
-                pass
-        if "Ryuugames" not in result and NSFW:
-            add("Ryuugames", _wp_tags, "https://www.ryuugames.com", q, None, target)
-        if "Otomi" not in result and NSFW:
-            add("Otomi", _wp_tags, "https://otomi-games.com", q, None, target)
-        if "VNDB" not in result:
+    # 2. names: every site walks the queries by itself and stops at its first hit
+    targets = [(q, _clean_title(q)) for q in queries[:3]]
+    targets = [(q, t) for q, t in targets if len(t) >= 4]
+
+    def by_title(label, search, take, latin_only=True):
+        def task():
+            for q, target in targets:
+                if label in found or not allowed(label):
+                    return
+                if latin_only and has_japanese(q):
+                    continue
+                try:
+                    for item in search(q):
+                        if _clean_title(item["title"]) == target:
+                            take(item)
+                            break
+                except Exception as error:
+                    note_error(error)
+        return task
+
+    def store(label, func, key):
+        return lambda item: add(label, func, item[key])
+
+    tasks = []
+    if "Steam" not in found:
+        tasks.append(by_title("Steam", steam_search, store("Steam", steam_genres, "id")))
+    tasks.append(by_title("GOG", gog_search, lambda i: i.get("tags") and add("GOG", lambda: i["tags"])))
+    tasks.append(by_title("Epic", epic_search, lambda i: i.get("tags") and add("Epic", lambda: i["tags"])))
+    tasks.append(by_title("itch.io", itch_search, store("itch.io", itch_tags, "link")))
+    if NSFW:
+        tasks.append(by_title("F95zone", lambda q: f95_search(q, limit=6),
+                              store("F95zone", f95_thread_tags, "id"), latin_only=False))
+
+        def wp(label, site):
+            def task():
+                for q, target in targets:
+                    if label in found or not allowed(label):
+                        return
+                    add(label, _wp_tags, site, q, None, target)
+            return task
+        tasks.append(wp("Ryuugames", "https://www.ryuugames.com"))
+        tasks.append(wp("Otomi", "https://otomi-games.com"))
+
+    def vndb():
+        for q, _ in targets:
+            if "VNDB" in found:
+                return
             add("VNDB", vndb_tags, q)
-    return result
+    tasks.append(vndb)
+    parallel(tasks)
+    return found

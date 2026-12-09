@@ -34,6 +34,42 @@ TOKENS = {
 
 COLOR_KEYS = ("window", "accent", "launch", "tint", "text", "panel", "border")
 
+SURFACE_MAX_SAT = 0.20     # window / panel / border: tinted neutrals, so the accent is the only strong colour
+MUTE = [True]              # off in the Classic (v0.1) look: colours exactly as picked
+
+
+def mute(colour, max_sat=SURFACE_MAX_SAT):
+    """Same hue and lightness, saturation at most max_sat (HSL)."""
+    c = QColor(colour)
+    h, s, l, a = c.getHslF()
+    if s <= max_sat:
+        return c.name()
+    return QColor.fromHslF(max(h, 0.0), max_sat, l, a).name()
+
+
+def ladder(window, step):
+    """window's hue and (muted) saturation, lightness + step (0..1); lighter steps for dark themes, darker
+    for light ones."""
+    c = QColor(mute(window))
+    h, s, l, a = c.getHslF()
+    l = min(1.0, l + step) if l < 0.5 else max(0.0, l - step)
+    return QColor.fromHslF(max(h, 0.0), s, l, a).name()
+
+
+def _ladder_preset(colors):
+    """Preset surfaces as a lightness ladder at the window's hue: lists/fields one step up, borders well up."""
+    if "window" not in colors:
+        return colors
+    out = dict(colors)
+    out["window"] = mute(colors["window"])
+    light = QColor(out["window"]).lightnessF() >= 0.5
+    if not light:                     # dark: keep the window deep, so the accent reads on the lighter panels
+        h, s, l, a = QColor(out["window"]).getHslF()
+        out["window"] = QColor.fromHslF(max(h, 0.0), s, min(l, 0.12), a).name()
+    out["panel"] = "#FFFFFF" if light else ladder(out["window"], 0.04)
+    out["border"] = ladder(out["window"], 0.13 if light else 0.17)
+    return {k: v.upper() if k in ("window", "panel", "border") else v for k, v in out.items()}
+
 # Preset looks (first-run setup and Theme → Preset). Only colours: the background image, opacity and font
 # settings are kept. Every pair is checked in tests: text 7:1 on window and panel, accent 3:1 on window and
 # panel, and the selection text 4.5:1 on the accent.
@@ -157,6 +193,13 @@ QPushButton[role="attention"]       { background: $warning_tint; border-color: $
                                       font-weight: 600; }
 QPushButton[role="attention"]:hover { background: $warning_tint; border-width: 2px; padding: 2px 13px; }
 
+/* panels (Tools, Settings, Saves & tools) and their small uppercase headings */
+QLabel[role="kicker"] { color: $text_muted; padding: 2px 2px 4px 2px; font-size: ${fs_hint}pt; font-weight: 600; }
+QListWidget#sectionIndex { background: transparent; border: none; padding: 4px; }
+QListWidget#sectionIndex::item { padding: 6px 10px; border-radius: 8px; color: $text_muted; }
+QListWidget#sectionIndex::item:hover { background: $hover_tint; color: $text; }
+QListWidget#sectionIndex::item:selected { background: $primary; color: $on_primary; }
+
 /* status text: kind = info | ok | warn | bad | accent */
 QLabel[role="status"]              { color: $text_muted; }
 QLabel[role="status"][kind="ok"]   { color: $success_text; }
@@ -255,6 +298,9 @@ def set_overrides(colors, app=None):
     """Apply (or clear, with {}) the user's window / accent / launch-button / text / panel / border colours."""
     app = app or QApplication.instance()
     colors = {k: v for k, v in (colors or {}).items() if v}
+    for key in ("window", "panel", "border"):            # surfaces are tinted neutrals (not in Classic)
+        if key in colors and MUTE[0]:
+            colors[key] = mute(colors[key])
     if colors == OVERRIDES:
         return
     had_window = "window" in OVERRIDES
@@ -273,6 +319,10 @@ def set_overrides(colors, app=None):
         _set_indicator_palette(app, _system_palette[0], plain=True)
     _last[0] = None
     apply(app)
+
+
+for _p in THEME_PRESETS:
+    _p["colors"] = _ladder_preset(_p["colors"])
 
 
 def is_dark(pal=None):
@@ -327,11 +377,21 @@ def apply(app=None):
     """Set the application stylesheet; skipped when nothing changed (a palette-change event can come back while the
     stylesheet is being set)."""
     app = app or QApplication.instance()
-    qss = QSS.substitute(tokens())
+    import chira_styles
+    t = tokens()
+    qss = QSS.substitute(t) + chira_styles.style_qss(t)
     if qss == _last[0]:
         return
     _last[0] = qss
     app.setStyleSheet(qss)
+
+
+def set_style(key, app=None):
+    """UI style prototype (chira_styles): classic | tactile | clay | glass | console."""
+    import chira_styles
+    MUTE[0] = key != "classic"
+    if chira_styles.set_style(key):
+        apply(app)
 
 
 def set_role(w, role=None, **props):
