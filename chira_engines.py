@@ -6,7 +6,16 @@ reported as "Unknown engine" with the notable DLLs found as a hint.
 """
 
 import struct
+from os.path import exists, isdir, isfile      # False without permission; Path's own raise on Python 3.12
 from pathlib import Path
+
+
+def _found(folder, pattern):
+    """True when something in folder matches; False when it may not be looked into."""
+    try:
+        return any(folder.glob(pattern))
+    except OSError:
+        return False
 
 
 def architecture(exe):
@@ -73,7 +82,7 @@ def _godot_pck(folder):
     """A Godot data pack (starts with GDPC) next to the exe; Wwise sound banks are .pck too."""
     try:
         for f in Path(folder).iterdir():
-            if f.suffix.lower() == ".pck" and f.is_file():
+            if f.suffix.lower() == ".pck" and isfile(f):
                 with open(f, "rb") as handle:
                     if handle.read(4) == b"GDPC":
                         return True
@@ -111,7 +120,7 @@ def unity_vr_simulator(data_dirs):
     for d in data_dirs:
         for f in (d / "il2cpp_data" / "Metadata" / "global-metadata.dat",
                   d / "Managed" / "Unity.XR.Interaction.Toolkit.dll"):
-            if f.is_file() and _file_contains(f, XR_SIM_NEEDLE):
+            if isfile(f) and _file_contains(f, XR_SIM_NEEDLE):
                 return True
     return False
 
@@ -153,7 +162,7 @@ def detect(exe):
         return any(i in names for i in items)
 
     def sub(*parts):
-        return (root.joinpath(*parts)).exists()
+        return exists(root.joinpath(*parts))
 
     notes = []
     if has("mtool_game.exe", "injectpath"):
@@ -164,9 +173,9 @@ def detect(exe):
     # --- Unity ---
     def unity_data(folder, children):
         # <exe>_Data, or a renamed one ("Data"): any folder with Unity's data files
-        return [p for n, p in children.items() if p.is_dir() and (
-            n.endswith("_data") or (p / "globalgamemanagers").exists() or (p / "Managed").is_dir()
-            or (p / "il2cpp_data").is_dir())]
+        return [p for n, p in children.items() if isdir(p) and (
+            n.endswith("_data") or exists(p / "globalgamemanagers") or isdir(p / "Managed")
+            or isdir(p / "il2cpp_data"))]
 
     data_dirs = unity_data(root, entries)
     nested_unity = False
@@ -174,29 +183,29 @@ def detect(exe):
         # a starter program next to the Unity game in a subfolder (GameStart.exe + Game_Data/UnityPlayer.dll)
         for p in entries.values():
             try:
-                if p.is_dir() and (p / "UnityPlayer.dll").is_file():
+                if isdir(p) and isfile(p / "UnityPlayer.dll"):
                     data_dirs = unity_data(p, {c.name.lower(): c for c in p.iterdir()})
                     nested_unity = True
                     break
             except OSError:
                 continue
-    if has("unityplayer.dll") or nested_unity or any((d / "globalgamemanagers").exists()
-                                                     or (d / "Managed").is_dir() for d in data_dirs):
+    if has("unityplayer.dll") or nested_unity or any(exists(d / "globalgamemanagers")
+                                                     or isdir(d / "Managed") for d in data_dirs):
         il2cpp = has("gameassembly.dll") or any(
-            (d / "il2cpp_data").is_dir() or (d.parent / "GameAssembly.dll").is_file() for d in data_dirs)
+            isdir(d / "il2cpp_data") or isfile(d.parent / "GameAssembly.dll") for d in data_dirs)
         engine = "Unity IL2CPP" if il2cpp else "Unity Mono"
         core = root / "BepInEx" / "core"
-        if core.is_dir() and any(core.glob("BepInEx*.dll")):      # an empty BepInEx/core is no BepInEx
+        if isdir(core) and _found(core, "BepInEx*.dll"):      # an empty BepInEx/core is no BepInEx
             notes.append("BepInEx")
             plugins = root / "BepInEx" / "plugins"
-            if any(plugins.glob("XUnity*")) or any(plugins.glob("*/XUnity*")):
+            if _found(plugins, "XUnity*") or _found(plugins, "*/XUnity*"):
                 notes.append("XUnity")
         if unity_vr_simulator(data_dirs):
             notes.append(VR_SIMULATOR)
 
     # --- Unreal ---
     elif sub("Engine") and (any(n.startswith("manifest_") for n in names)
-                            or any(root.glob("*/Binaries/Win64"))):
+                            or _found(root, "*/Binaries/Win64")):
         engine = "Unreal Engine"
     elif exe.stem.lower().endswith("-win64-shipping"):
         engine = "Unreal Engine"
@@ -206,18 +215,18 @@ def detect(exe):
         engine = "RPG Maker MZ"
     elif sub("www", "js", "rpg_core.js") or sub("js", "rpg_core.js"):
         engine = "RPG Maker MV"
-    elif ".rgss3a" in suffixes or any(root.glob("Data/*.rvdata2")):
+    elif ".rgss3a" in suffixes or _found(root, "Data/*.rvdata2"):
         engine = "RPG Maker VX Ace"
-    elif ".rgss2a" in suffixes or any(root.glob("Data/*.rvdata")):
+    elif ".rgss2a" in suffixes or _found(root, "Data/*.rvdata"):
         engine = "RPG Maker VX"
-    elif ".rgssad" in suffixes or any(root.glob("Data/*.rxdata")):
+    elif ".rgssad" in suffixes or _found(root, "Data/*.rxdata"):
         engine = "RPG Maker XP"
     elif has("rpg_rt.exe", "rpg_rt.ldb", "rpg_rt.lmt"):
         engine = "RPG Maker 2000/2003"
 
     # --- Wolf RPG ---
     elif has("data.wolf", "gurugurusmf4.dll") \
-            or sub("Data", "BasicData") or any(root.glob("Data/*.wolf")):
+            or sub("Data", "BasicData") or _found(root, "Data/*.wolf"):
         engine = "Wolf RPG Editor" + (" Pro" if "pro" in exe.stem.lower() else "")
 
     # --- TyranoBuilder / TyranoScript ---
@@ -228,7 +237,7 @@ def detect(exe):
     # --- Visual novel engines ---
     elif ".xp3" in suffixes:
         engine = "KiriKiri (krkr2/krkrZ)"
-    elif sub("renpy") or (sub("game") and any(root.glob("lib/py*"))):
+    elif sub("renpy") or (sub("game") and _found(root, "lib/py*")):
         engine = "Ren'Py"
     elif has("scene.pck") and has("gameexe.dat"):
         engine = "SiglusEngine"

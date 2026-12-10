@@ -16,6 +16,10 @@ class Reading(unittest.TestCase):
         self.assertTrue(self.same("きょうと", "Kyoto"))
         self.assertTrue(self.same("しゅうかつ", "Shukatsu"))
 
+    def test_long_marks_with_nothing_before_them(self):
+        self.assertEqual(covers.romaji("ーーはる"), "haru")
+        self.assertEqual(covers.romaji("ーーー"), "")
+
     def test_not_matching(self):
         self.assertFalse(self.same("はるかぜ", "Harukane"))
 

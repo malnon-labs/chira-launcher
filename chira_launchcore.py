@@ -622,6 +622,15 @@ def install_packages(game_dir, packages, now=None):
     manifest = {"created": [], "replaced": [], "dirs": [], "packages": [str(p) for p in packages]}
     backup.mkdir(parents=True)
     # Back up everything first; copy only when all backups exist.
+    root = game_dir.resolve()
+    for src, rel in files:                    # nothing is copied unless every file can go in, and out again
+        target = game_dir / rel
+        if target.is_dir():
+            raise OSError(f"A folder is in the way of {rel}")
+        if any((game_dir / parent).is_file() for parent in rel.parents[:-1]):
+            raise OSError(f"A file is in the way of the folder for {rel}")
+        if root not in target.resolve().parents:
+            raise OSError(f"{rel} goes through a link out of the game folder, so the install could not be undone")
     for src, rel in files:
         target = game_dir / rel
         if target.is_file():
@@ -631,17 +640,15 @@ def install_packages(game_dir, packages, now=None):
             manifest["replaced"].append(str(rel))
         elif not target.exists():
             manifest["created"].append(str(rel))
+        for parent in reversed(rel.parents[:-1]):
+            if not (game_dir / parent).exists() and str(parent) not in manifest["dirs"]:
+                manifest["dirs"].append(str(parent))
+    # The list goes to disk before the first copy: an install that stops halfway can be undone too.
+    (backup / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     for src, rel in files:
         target = game_dir / rel
-        for parent in reversed(rel.parents[:-1]):
-            d = game_dir / parent
-            if not d.exists():
-                manifest["dirs"].append(str(parent))
-                d.mkdir()
-        if target.is_dir():
-            raise OSError(f"A folder is in the way of {rel}")
+        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, target)
-    (backup / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     return backup
 
 
@@ -654,10 +661,31 @@ def list_backups(game_dir):
         return []
 
 
+def _check_manifest(game_dir, backup, manifest):
+    """The manifest lies in the game folder, so a downloaded game can bring its own: every name in it must
+    stay inside the game folder, also after following links. Raises ValueError before anything is touched."""
+    root = game_dir.resolve()
+
+    def check(path, rel):
+        if Path(rel).is_absolute() or ".." in Path(rel).parts or root not in path.resolve().parents:
+            raise ValueError(f"This backup is damaged or was not made by Chira: it points outside the game "
+                             f"folder ({rel}). Nothing was changed.")
+
+    try:
+        for key in ("created", "replaced", "dirs"):
+            for rel in manifest[key]:
+                check(game_dir / rel, rel)
+        for rel in manifest["replaced"]:
+            check(backup / "files" / rel, rel)
+    except (KeyError, TypeError) as error:
+        raise ValueError("This backup's file list is damaged. Nothing was changed.") from error
+
+
 def restore_install(game_dir, backup):
     """Undo one install: delete the files it created, put back the files it replaced."""
     game_dir, backup = Path(game_dir), Path(backup)
     manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+    _check_manifest(game_dir, backup, manifest)
     for rel in manifest["created"]:
         (game_dir / rel).unlink(missing_ok=True)
     for rel in manifest["replaced"]:

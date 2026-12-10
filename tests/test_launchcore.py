@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -387,6 +388,93 @@ class Unity(unittest.TestCase):
         self.assertEqual(after, before)
         self.assertFalse((self.game / "BepInEx" / "core").exists())      # created folders removed
         self.assertEqual(core.list_backups(self.game), [])
+
+    def test_a_half_finished_install_can_be_undone(self):
+        (self.game / "winhttp.dll").write_bytes(b"users-own-proxy")
+        before = {p.relative_to(self.game): p.read_bytes() for p in self.game.rglob("*") if p.is_file()}
+        plan = core.plan_unity_install(self.game, "mono", self.mono, self.xu_mono)
+        real, copied = core.shutil.copy2, []
+
+        def disk_full(src, dst, *args, **kwargs):
+            if core.BACKUP_DIR_NAME not in Path(dst).parts:
+                if len(copied) == 3:
+                    raise OSError(28, "No space left on device")
+                copied.append(dst)
+            return real(src, dst, *args, **kwargs)
+        with mock.patch.object(core.shutil, "copy2", disk_full), self.assertRaises(OSError):
+            core.install_packages(self.game, plan["copy"])
+        [backup] = core.list_backups(self.game)
+        core.restore_install(self.game, backup)
+        after = {p.relative_to(self.game): p.read_bytes() for p in self.game.rglob("*")
+                 if p.is_file() and core.BACKUP_DIR_NAME not in p.parts}
+        self.assertEqual(after, before)
+        self.assertFalse((self.game / "BepInEx").exists())
+
+    def test_install_stops_before_copying_when_a_file_is_where_a_folder_goes(self):
+        (self.game / "winhttp.dll").write_bytes(b"users-own-proxy")
+        (self.game / "BepInEx").write_text("a file, not a folder")
+        plan = core.plan_unity_install(self.game, "mono", self.mono, self.xu_mono)
+        with self.assertRaises(OSError):
+            core.install_packages(self.game, plan["copy"])
+        self.assertEqual((self.game / "winhttp.dll").read_bytes(), b"users-own-proxy")
+        self.assertEqual(core.list_backups(self.game), [])
+
+    def test_install_refuses_a_folder_that_links_out_of_the_game(self):
+        """It could be installed but never undone: undo does not follow links out of the game folder."""
+        elsewhere = self.game.parent / "shared-bepinex"
+        elsewhere.mkdir()
+        (self.game / "BepInEx").symlink_to(elsewhere, target_is_directory=True)
+        plan = core.plan_unity_install(self.game, "mono", self.mono, self.xu_mono)
+        with self.assertRaises(OSError) as caught:
+            core.install_packages(self.game, plan["copy"])
+        self.assertIn("link", str(caught.exception))
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_restore_refuses_a_manifest_that_leaves_the_game_folder(self):
+        """A game archive can ship its own backup folder: nothing outside the game may be touched."""
+        victim = self.game.parent / "victim.txt"
+        victim.write_text("keep me")
+        (self.game / "inside.txt").write_text("keep me too")
+        (self.game / "link").symlink_to(self.game.parent, target_is_directory=True)
+        cases = {"parent": {"created": ["inside.txt", "../victim.txt"]},
+                 "absolute": {"created": [str(victim)]},
+                 "through a link": {"created": ["link/victim.txt"]},
+                 "replaced": {"replaced": ["../victim.txt"]},
+                 "dirs": {"dirs": [".."]},
+                 "not a name": {"created": [5]}}
+        for n, (name, lists) in enumerate(cases.items()):
+            backup = self.game / core.BACKUP_DIR_NAME / f"29991231-00000{n}"
+            (backup / "files").mkdir(parents=True)
+            (backup / "victim.txt").write_text("planted")
+            manifest = {"created": [], "replaced": [], "dirs": [], **lists}
+            (backup / "manifest.json").write_text(json.dumps(manifest))
+            with self.subTest(name), self.assertRaises(ValueError):
+                core.restore_install(self.game, backup)
+            self.assertEqual(victim.read_text(), "keep me")
+            self.assertTrue((self.game / "inside.txt").exists())       # nothing is done at all
+
+    def test_restore_refuses_a_backup_file_that_links_elsewhere(self):
+        secret = self.game.parent / "secret.txt"
+        secret.write_text("private")
+        backup = self.game / core.BACKUP_DIR_NAME / "29991231-000000"
+        (backup / "files").mkdir(parents=True)
+        (backup / "files" / "copy.txt").symlink_to(secret)
+        (backup / "manifest.json").write_text(json.dumps({"created": [], "replaced": ["copy.txt"], "dirs": []}))
+        with self.assertRaises(ValueError):
+            core.restore_install(self.game, backup)
+        self.assertFalse((self.game / "copy.txt").exists())
+
+
+class LogContext(unittest.TestCase):
+
+    def test_broken_characters_before_the_event_do_not_shift_the_lines(self):
+        import chira_diagnose
+        log = Path(tempfile.mkdtemp()) / "proton.log"
+        before = b"earlier line \xff\xfe\xfd\xfc\xfb\xfa\n" * 20
+        log.write_bytes(before + b"err:the event\nafter it\nlast\n")
+        prev, line, nxt = chira_diagnose.context_around(log, len(before))
+        self.assertEqual(line, "err:the event")
+        self.assertEqual(nxt[0], "after it")
 
 
 class Downloads(unittest.TestCase):

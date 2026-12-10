@@ -112,6 +112,27 @@ class Manifest(unittest.TestCase):
             sp._INDEX.update(saved)
 
 
+class ManifestRetry(unittest.TestCase):
+
+    def test_a_failed_download_is_not_tried_again_for_a_while(self):
+        from unittest import mock
+        tries = []
+
+        def offline(url):
+            tries.append(url)
+            raise OSError("offline")
+        with mock.patch.dict(sp._INDEX, clear=True), \
+                mock.patch.object(sp, "index_file", lambda: Path(tempfile.mkdtemp()) / "none.json"):
+            self.assertIsNone(sp.load_index(fetch=offline))
+            self.assertIsNone(sp.load_index(fetch=offline))
+            self.assertEqual(len(tries), 1)
+            sp._INDEX["failed"] -= sp.RETRY_AFTER + 1          # a while later
+            sp.load_index(fetch=offline)
+            self.assertEqual(len(tries), 2)
+            sp.load_index(fetch=offline, refresh=True)         # asked for: tried at once
+            self.assertEqual(len(tries), 3)
+
+
 class EngineRules(unittest.TestCase):
 
     def test_unity_app_info(self):
@@ -130,6 +151,21 @@ class EngineRules(unittest.TestCase):
             (exe.parent / "game").mkdir(parents=True)
             (exe.parent / "game/options.rpy").write_text('define config.save_directory = "bliss-123"\n')
             self.assertEqual(sp.engine_places(exe, appdata)[0][0], appdata / "Roaming/RenPy/bliss-123")
+
+    def test_a_game_cannot_name_a_save_folder_outside_the_prefix(self):
+        """app.info and config.save_directory come from the downloaded game."""
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = make_prefix(tmp)
+            exe = Path(tmp) / "g/Witch.exe"
+            (exe.parent / "Witch_Data").mkdir(parents=True)
+            (exe.parent / "game").mkdir()
+            for bad in ("/etc", "../../..", "a/../../..", "..\\..", "C:\\Windows"):
+                (exe.parent / "Witch_Data/app.info").write_text(f"{bad}\nx\n")
+                (exe.parent / "game/options.rpy").write_text(f'define config.save_directory = "{bad}"\n')
+                with self.subTest(bad):
+                    why = [w for _, w in sp.engine_places(exe, appdata)]
+                    self.assertNotIn("Unity, from app.info", why)
+                    self.assertNotIn("Ren'Py, from the game's options", why)
 
     def test_renpy_from_rpa_archive_before_the_first_run(self):
         """Most Ren'Py games ship options.rpy(c) inside game/archive.rpa: the save folder is known with no save yet."""
@@ -179,6 +215,29 @@ class EngineRules(unittest.TestCase):
             head = b"RPA-3.0 %016x %08x\n" % (34, 0)
             (game / "archive.rpa").write_bytes(head + blob)
             self.assertIsNone(sp.renpy_save_directory(game))
+
+    def test_rpa_entry_shorter_than_its_prefix_does_not_read_the_whole_file(self):
+        """length - len(prefix) was negative, and read(-n) reads everything."""
+        import pickle
+        import zlib
+        with tempfile.TemporaryDirectory() as tmp:
+            key = 0x42424242
+            index = {"options.rpy": [(34 ^ key, 1 ^ key, b"0123456789")]}
+            head = b"RPA-3.0 %016x %08x\n" % (34, key)
+            archive = Path(tmp) / "archive.rpa"
+            archive.write_bytes(head + zlib.compress(pickle.dumps(index, protocol=2)))
+            self.assertEqual(sp._rpa_files(archive, ("options.rpy",)), {})
+
+    def test_compiled_script_that_unpacks_to_too_much_is_not_read(self):
+        import zlib
+        from unittest import mock
+        script = b'save_directory "wolf-1"' + b"0" * 5000
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            (game / "options.rpyc").write_bytes(zlib.compress(script))
+            self.assertEqual(sp.renpy_save_directory(game), "wolf-1")
+            with mock.patch.object(sp, "MAX_SCRIPT", 1000):
+                self.assertIsNone(sp.renpy_save_directory(game))
 
     def test_wolf_rpg(self):
         with tempfile.TemporaryDirectory() as tmp:

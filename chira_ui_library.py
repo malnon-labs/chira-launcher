@@ -1,7 +1,9 @@
 """Library tab: list/cards, filters, sticky headers, reviews, names, tags and cover fetching."""
+import os
+
 from chira_common import *  # noqa: F401,F403
 from chira_dialogs import *  # noqa: F401,F403
-from PySide6.QtCore import QPointF, QRect
+from PySide6.QtCore import QPointF, QRect, QStandardPaths
 from PySide6.QtGui import QFontMetrics, QLinearGradient, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 from chira_icons import menu_icon
@@ -25,6 +27,48 @@ def card_metrics(viewport_width, scrollbar_width, spacing, min_width):
     width = max(60, avail // cols - spacing)
     cover_h = (width - 2 * CARD_MX) * CARD_COVER_H // CARD_COVER_W
     return cols, QSize(width, CARD_TOP + cover_h + CARD_TEXT_H + CARD_BOTTOM)
+
+
+DATED_FOLDER = re.compile(r"(%s)\d{1,2}" % "|".join(lib.MONTHS))      # nov7: a folder of downloads
+GAME_INSIDES = {"binaries", "engine", "tools", "bin"}     # where a game keeps its own further programs
+
+
+def other_game_in(folder, exe):
+    """The name of a subfolder under folder that may hold another game, or "". A loose exe in a category
+    folder sits there like a game in its own folder, and a series folder holds several games side by side;
+    the neighbours give it away. Any program outside the usual places for a game's own helpers counts:
+    keeping too much is safe, trashing a game is not."""
+    try:
+        down = exe.parent.resolve().relative_to(folder).parts
+    except ValueError:
+        return ""
+    level = folder
+    for on_the_way in (*down, None):                 # every level from the folder down to the exe's own
+        try:
+            subfolders = sorted(p for p in level.iterdir() if os.path.isdir(p))
+        except OSError:
+            return ""
+        unreal = os.path.isdir(level / "Engine")     # then <Project>/Binaries here belongs to this game
+        for sub in subfolders:
+            name = sub.name.lower()
+            if sub.name == on_the_way or name in GAME_INSIDES | lib.SKIP_DIRS or name.endswith("_data"):
+                continue
+            for where, _exes in lib.scan_folder(sub):
+                if not (unreal and "binaries" in {part.lower() for part in where.relative_to(level).parts}):
+                    return sub.name
+        if on_the_way is None:
+            break
+        level = level / on_the_way
+    return ""
+
+
+def user_folders():
+    """Downloads, Desktop, Documents…: never one game's folder, also when a games folder holds them."""
+    places = (QStandardPaths.DownloadLocation, QStandardPaths.DesktopLocation, QStandardPaths.DocumentsLocation,
+              QStandardPaths.MusicLocation, QStandardPaths.PicturesLocation, QStandardPaths.MoviesLocation)
+    found = {Path(p) for place in places if (p := QStandardPaths.writableLocation(place))}
+    found |= {HOME / name for name in ("Downloads", "Desktop", "Documents", "Music", "Pictures", "Videos")}
+    return {p.resolve() for p in found}
 
 
 def soft_shadow(size, radius, blur=9, alpha=120):
@@ -512,7 +556,7 @@ class LibraryMixin:
 
     def fill_library_item(self, item, entry, cards, sort, size):
         """Text, icon, colours and tooltip of one library row / card."""
-        missing = "  ⚠ exe missing" if not Path(entry["path"]).is_file() else ""
+        missing = "  ⚠ exe missing" if not os.path.isfile(entry["path"]) else ""
         tags = " ".join(f"#{t}" for t in entry.get("tags", []))
         liked, disliked = self.tag_marks(entry)
         rating = int(entry.get("rating") or 0)
@@ -857,7 +901,7 @@ class LibraryMixin:
         if not self.game:
             return None
         entry = self.library.get(self.game)
-        if entry is None and create and self.game.is_file():
+        if entry is None and create and os.path.isfile(self.game):
             self.add_to_library(self.game)
             entry = self.library.get(self.game)
         return entry
@@ -937,7 +981,7 @@ class LibraryMixin:
         entry = self.library.get(self.notes_game)
         text = self.notes_edit.toPlainText()
         if entry is None:
-            if (not text.strip() or not Path(self.notes_game).is_file()
+            if (not text.strip() or not os.path.isfile(self.notes_game)
                     or str(self.notes_game) in self.library.removed):
                 return
             self.add_to_library(self.notes_game)
@@ -1051,7 +1095,7 @@ class LibraryMixin:
             return False
         if "notes" in only and not (e.get("notes") or "").strip():
             return False
-        if "missing" in only and Path(e["path"]).is_file():
+        if "missing" in only and os.path.isfile(e["path"]):
             return False
         if "vr_simulator" in only and engines.VR_SIMULATOR not in (e.get("engine") or "").split(" · "):
             return False
@@ -1117,7 +1161,7 @@ class LibraryMixin:
                sum(1 for e in games if (e.get("notes") or "").strip()))
         toggle("With a liked tag ♥", "liked" in f["only"], lambda on: set_only("liked", on))
         toggle("Exe missing ⚠", "missing" in f["only"], lambda on: set_only("missing", on),
-               sum(1 for e in games if not Path(e["path"]).is_file()))
+               sum(1 for e in games if not os.path.isfile(e["path"])))
         sim = sum(1 for e in games if engines.VR_SIMULATOR in (e.get("engine") or "").split(" · "))
         act = toggle("VR games playable without a headset 🥽", "vr_simulator" in f["only"],
                      lambda on: set_only("vr_simulator", on), sim)
@@ -1155,7 +1199,7 @@ class LibraryMixin:
     def random_game(self):
         view = self.library_list
         items = [view.item(i) for i in range(view.count()) if view.item(i).data(Qt.UserRole)
-                 and Path(view.item(i).data(Qt.UserRole)).is_file()]
+                 and os.path.isfile(view.item(i).data(Qt.UserRole))]
         if not items:
             self.set_status("No games shown to pick from", "warn")
             return
@@ -1270,7 +1314,7 @@ class LibraryMixin:
         folders = {e["path"]: self.game_folder(e) for e in todo}
 
         def work():
-            existing = sorted({str(f) for f in folders.values() if f.is_dir()})
+            existing = sorted({str(f) for f in folders.values() if os.path.isdir(f)})
             born = {}
             if existing:
                 try:
@@ -1349,7 +1393,7 @@ class LibraryMixin:
     def library_clicked(self, item):
         """A click only picks the game (the page opens on a double-click). Ctrl/Shift-clicks select several."""
         path = item.data(Qt.UserRole)
-        if not (path and Path(path).is_file()):
+        if not (path and os.path.isfile(path)):
             return
         if QApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
             return
@@ -1361,18 +1405,18 @@ class LibraryMixin:
         Only while the list has focus: rebuilding the list also moves its current item."""
         path = item.data(Qt.UserRole) if item else None
         if (path and self.library_list.hasFocus() and str(self.game) != path
-                and Path(path).is_file()):
+                and os.path.isfile(path)):
             self.select_game(path, bump=False)
 
     def library_double_clicked(self, item):
         """A double-click opens the game's page (Launch is on the page and in the right-click menu)."""
         path = item.data(Qt.UserRole)
-        if path and Path(path).is_file():
+        if path and os.path.isfile(path):
             self.open_game_page(path)
 
     def library_launch(self, item):
         path = item.data(Qt.UserRole)
-        if path and Path(path).is_file():
+        if path and os.path.isfile(path):
             self.select_game(path, bump=False)
             self.launch_game()
 
@@ -1423,7 +1467,7 @@ class LibraryMixin:
         if self.library.cover(path):
             menu.addAction(menu_icon("image-off"), "Remove cover", lambda: self.remove_cover(entry))
         menu.addSeparator()
-        if Path(path).is_file():
+        if os.path.isfile(path):
             menu.addAction(menu_icon("folder-open"), "Open game folder", lambda: open_path(Path(path).parent))
         else:
             menu.addAction(menu_icon("file-search"), "Locate exe… (game was moved)", lambda: self.locate_exe(entry))
@@ -1613,7 +1657,8 @@ class LibraryMixin:
                               f"{names}{extra}", parent=self)
             remove = yes_no_buttons(box, "Remove", "Keep", danger=True)
             check = QCheckBox("Delete the game files (moved to the trash)")
-            check.setToolTip("Also moves each game's folder to the trash. Undo remove does not bring files back.")
+            check.setToolTip("Also moves each game's folder to the trash, for games inside your games folders. "
+                             "Undo remove does not bring files back.")
             pal = check.palette()
             pal.setColor(QPalette.WindowText, QColor(theme.color("danger_text")))
             check.setPalette(pal)
@@ -1642,20 +1687,28 @@ class LibraryMixin:
             self.delete_game_files(entries)
 
     def deletable_folder(self, entry):
-        """The folder to trash for a removed game, or (None, reason) when that would take more than the game:
-        a games folder, a dated group folder, home or above it, or a folder that holds another library game."""
+        """The folder to trash for a removed game, or (None, reason) when that would take more than the game.
+        Only a folder inside a games folder qualifies: anywhere else (a loose exe in Downloads, on a USB
+        stick) nothing says that the folder around the exe belongs to the game."""
         folder = self.game_folder(entry)
         try:
             folder = folder.resolve()
         except OSError:
             pass
-        if not folder.is_dir():
+        if not os.path.isdir(folder):        # False without permission (Path.is_dir raises on 3.12)
             return None, "folder not found"
-        protected = {Path("/"), HOME.resolve(), *(d.resolve() for d in P.games_dirs)}
-        protected |= {d.resolve() for d in (lib.group_path(e.get("group", "")) for e in self.library.games.values())
-                      if d is not None}
-        if folder in protected or folder in HOME.resolve().parents or len(folder.parts) < 3:
-            return None, "it is a library folder, not the game's own folder"
+        games = [d.resolve() for d in P.games_dirs]
+        if not any(d in folder.parents or d == folder for d in games):
+            return None, f"it is outside your games folders, so delete its files by hand ({folder})"
+        protected = {HOME.resolve(), *HOME.resolve().parents, *games}
+        protected.update(parent for d in games for parent in d.parents)
+        groups = {e.get("group", "") for e in self.library.games.values()} - {""}
+        protected |= {d / g for d in games for g in groups}
+        protected |= user_folders()
+        if folder.parent in games and DATED_FOLDER.fullmatch(folder.name.lower()):
+            protected.add(folder)
+        if folder in protected or os.path.ismount(folder):
+            return None, f"it is not the game's own folder, so delete its files by hand ({folder})"
         for other in self.library.games:
             if other == entry["path"]:
                 continue
@@ -1664,6 +1717,9 @@ class LibraryMixin:
                 return None, f"it also holds {Path(other).name}"
             except (ValueError, OSError):
                 continue
+        neighbour = other_game_in(folder, Path(entry["path"]))
+        if neighbour:
+            return None, f"it also holds {neighbour}, so delete its files by hand ({folder})"
         return folder, ""
 
     def delete_game_files(self, entries):
@@ -2086,7 +2142,7 @@ class LibraryMixin:
         paths = [e["path"] for e in self.library.games.values()]
 
         def work():
-            return {p: engines.label(self.detect_engine(p)) for p in paths if Path(p).is_file()}
+            return {p: engines.label(self.detect_engine(p)) for p in paths if os.path.isfile(p)}
 
         def done(found):
             for path, engine in found.items():
@@ -2100,7 +2156,7 @@ class LibraryMixin:
         self.run_busy("Detecting engines…", work, done)
 
     def prune_library(self):
-        gone = [e for p, e in self.library.games.items() if not Path(p).is_file()]
+        gone = [e for p, e in self.library.games.items() if not os.path.isfile(p)]
         if not gone:
             self.set_status("Every game's exe is still there", "info")
             return
@@ -2184,7 +2240,7 @@ class LibraryMixin:
             return
         chosen = dialog.selected()
         # Games that were moved: offer to move their library entries instead of adding new ones.
-        missing = [e for p, e in self.library.games.items() if not Path(p).is_file()]
+        missing = [e for p, e in self.library.games.items() if not os.path.isfile(p)]
         moves = []
         for exe in chosen:
             match = [e for e in missing if self.same_game(exe, e["path"])]

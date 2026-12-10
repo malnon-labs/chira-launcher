@@ -2618,10 +2618,18 @@ class SaveInstallDialog(QDialog):
 
     def prepare(self, kind, value):
         """Worker thread: get the files into a fresh work folder and find the saves in it."""
+        try:
+            return self.fetch_files(kind, value)
+        finally:
+            if not self.is_open and self.workdir:        # closed meanwhile: done() has already tidied up
+                shutil.rmtree(self.workdir, ignore_errors=True)
+
+    def fetch_files(self, kind, value):
         if self.workdir and self.workdir.is_dir():          # a second try (the browser route): drop the first
             shutil.rmtree(self.workdir, ignore_errors=True)
-        work = CACHE_DIR / "saves" / time.strftime("%Y%m%d-%H%M%S")
-        work.mkdir(parents=True, exist_ok=True)
+        (CACHE_DIR / "saves").mkdir(parents=True, exist_ok=True)
+        # its own folder every time: two tries in the same second must not share (and delete) one
+        work = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=CACHE_DIR / "saves"))
         self.workdir = work
 
         def progress(text):
@@ -2665,7 +2673,10 @@ class SaveInstallDialog(QDialog):
                                 "you have it.")
             return
         for path in sv.new_archives(self.downloads, self.watch_before):
-            size = path.stat().st_size if path.exists() else 0
+            try:
+                size = path.stat().st_size
+            except OSError:                              # the browser renamed or removed it just now
+                continue
             if self.watch_sizes.get(path) == size:      # the same size a second later: the download is done
                 self.take_file(path)
                 return

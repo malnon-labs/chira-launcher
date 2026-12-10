@@ -599,7 +599,9 @@ class GamePageMixin:
 
     def show_screenshot(self, path):
         shots = [self.overview_strip.item(i).data(Qt.UserRole) for i in range(self.overview_strip.count())]
-        ScreenshotViewer(self, shots, shots.index(path) if path in shots else 0).exec()
+        viewer = ScreenshotViewer(self, shots, shots.index(path) if path in shots else 0)
+        viewer.exec()
+        viewer.deleteLater()        # else every viewing keeps a full-size picture until the app closes
 
     def build_tools_tab(self):
         """The game's tools as a grid of small panels (Saves · Files · Translation): side by side when the

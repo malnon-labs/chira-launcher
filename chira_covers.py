@@ -13,6 +13,7 @@ import html
 import json
 import re
 import urllib.error
+import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -42,21 +43,37 @@ RJ_RE = re.compile(r"(?<![A-Za-z0-9])RJ\d{6,8}(?!\d)", re.I)
 MAX_RESPONSE = 15 * 1024 * 1024        # no page or cover is bigger; a host streaming more is cut off
 
 
+DEADLINE = 60          # seconds for a whole page or picture; TIMEOUT is only per read
+
+
+def check_web(url):
+    if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
+        raise ValueError(f"not a web address: {url[:80]}")
+
+
 def _get(url, data=None, headers=None, limit=MAX_RESPONSE):
     """GET/POST over http(s) only (urlopen would also read file:// and ftp:// links from search results),
     reading at most `limit` bytes."""
-    scheme = urllib.parse.urlsplit(url).scheme.lower()
-    if scheme not in ("http", "https"):
-        raise ValueError(f"not a web address: {url[:80]}")
+    check_web(url)
     request = urllib.request.Request(url, data=data, headers={"User-Agent": UA, **(headers or {})})
+    deadline = time.monotonic() + DEADLINE
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        if hasattr(response, "geturl"):
+            check_web(response.geturl())          # a redirect may lead to ftp://
         length = response.headers.get("Content-Length")
         if length and length.isdigit() and int(length) > limit:
             raise ValueError("response too large")
-        body = response.read(limit + 1)
-        if len(body) > limit:
-            raise ValueError("response too large")
-        return body
+        read = getattr(response, "read1", response.read)
+        body = bytearray()
+        while True:
+            if time.monotonic() > deadline:
+                raise ValueError("the answer takes too long")
+            chunk = read(min(256 * 1024, limit + 1 - len(body)))
+            if not chunk:
+                return bytes(body)
+            body += chunk
+            if len(body) > limit:
+                raise ValueError("response too large")
 
 
 def parallel(calls):
@@ -181,7 +198,7 @@ def romaji(text):
         if c == "っ":
             double = True
         elif c == "ー":
-            out.append(out[-1][-1] if out else "")
+            out.append(out[-1][-1:] if out else "")
         elif c in _SMALL_Y and out:
             base = out.pop()
             if base.endswith("i"):                  # ki + ya -> kya, shi + yo -> sho, ji + yu -> ju

@@ -332,7 +332,7 @@ def group_of(exe):
 def group_path(group):
     """The folder of a group inside a games folder, or None."""
     for d in P.games_dirs:
-        if group and (d / group).is_dir():
+        if group and os.path.isdir(d / group):
             return d / group
     return None
 
@@ -357,7 +357,7 @@ def group_sort_key(group):
 def _exe_score(exe):
     name = exe.stem.lower()
     score = 0.0
-    if (exe.parent / f"{exe.stem}_Data").is_dir():
+    if os.path.isdir(exe.parent / f"{exe.stem}_Data"):
         score += 5                                  # Unity: exe matches its _Data folder
     if name in ("game", "gamepro"):
         score += 3

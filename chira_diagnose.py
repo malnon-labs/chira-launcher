@@ -352,11 +352,12 @@ def context_around(path, offset, before=22, after=8):
         with open(path, "rb") as f:
             start = max(0, offset - 400_000)
             f.seek(start)
-            data = f.read(offset - start + 120_000).decode("utf-8", "replace")
+            data = f.read(offset - start + 120_000)
     except OSError:
         return [], "", []
-    rel = len(data.encode("utf-8", "replace")[: offset - start].decode("utf-8", "replace"))
-    head, _, rest = data[:rel], None, data[rel:]
+    # cut by bytes, then decode: a broken character decodes to a longer one, which moves every offset after it
+    head = data[: offset - start].decode("utf-8", "replace")
+    rest = data[offset - start:].decode("utf-8", "replace")
     line, _, tail = rest.partition("\n")
     def keep(lines):
         out = []

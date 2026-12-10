@@ -135,6 +135,9 @@ class PadState:
         return []
 
 
+RETRY_AFTER = 5.0     # seconds before reading the pads again after an unexpected error
+
+
 class Gamepads(QObject):
     """Reads every connected pad in a daemon thread; pads plugged in later are found within 2 s."""
     pressed = Signal(str)
@@ -149,6 +152,14 @@ class Gamepads(QObject):
         self.stop.set()
 
     def run(self):
+        while not self.stop.is_set():
+            try:
+                self.read_pads()
+            except Exception as error:              # never take the app down for a controller
+                note_error(error)
+                self.stop.wait(RETRY_AFTER)         # then start over: one odd event must not end the session
+
+    def read_pads(self):
         pads = {}                                   # fd -> (path, PadState)
         last_scan = 0.0
         try:
@@ -187,8 +198,6 @@ class Gamepads(QObject):
                 for _, state in list(pads.values()):
                     for name in state.tick(now):
                         self.pressed.emit(name)
-        except Exception as error:                  # never take the app down for a controller
-            note_error(error)
         finally:
             for fd in pads:
                 try:

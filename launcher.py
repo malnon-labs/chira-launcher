@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chira_common import *  # noqa: E402,F401,F403
 from chira_dialogs import *  # noqa: E402,F401,F403
-from chira_ui_theme import THEME_DEFAULTS, ThemeMixin  # noqa: E402
+from chira_ui_theme import THEME_DEFAULTS, ThemeMixin, clean_theme  # noqa: E402
 from chira_ui_library import CardDelegate, LibraryMixin  # noqa: E402
 from chira_ui_gamepage import GamePageMixin  # noqa: E402
 from chira_launch import LaunchMixin  # noqa: E402
@@ -112,7 +112,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         if core.migrate_tools(self.profiles.setdefault("ui", {})):     # the old single Translator button
             write_json(PROFILES_FILE, self.profiles)
         self.migrate_library()
-        self.theme_cfg = {**THEME_DEFAULTS, **self.profiles.get("ui", {}).get("theme", {})}
+        self.theme_cfg = {**THEME_DEFAULTS, **clean_theme(self.profiles.get("ui", {}).get("theme", {}))}
         self.system_font = QFont(QApplication.font())
         self.bg_source = QPixmap()
         self.bg_cache = None
@@ -128,7 +128,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.fill_runtime_combo()
         self.fill_prefix_combo()
         last = self.profiles.get("ui", {}).get("last_game")
-        self.game = Path(last) if last and Path(last).is_file() else None
+        self.game = Path(last) if last and os.path.isfile(last) else None
         self.fill_game_combo()
         self.on_game_changed()
         self.loading_done = True
@@ -213,7 +213,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         for path in load_recent() + [Path(p) for p in self.profiles["games"]]:
             if str(path) in self.library.removed:
                 continue                  # removed by the user: stays removed
-            if path.is_file() and self.library.get(path) is None:
+            if os.path.isfile(path) and self.library.get(path) is None:
                 self.library.add(path, engines.label(engines.detect(path)), save=False)
                 changed = True
         if not ui.get("vr_session_migrated"):
@@ -776,7 +776,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
 
     def game_order(self):
         """Library games whose exe exists, most recently played first, then newest folders."""
-        games = [e for e in self.library.games.values() if Path(e["path"]).is_file()]
+        games = [e for e in self.library.games.values() if os.path.isfile(e["path"])]
         return sorted(games, key=lambda e: (-(e.get("last_played") or 0),
                                             -(e.get("folder_date") or e.get("added") or 0)))
 
@@ -1199,7 +1199,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         return info
 
     def update_engine_label(self):
-        if not self.game or not self.game.is_file():
+        if not self.game or not os.path.isfile(self.game):
             self.engine_label.setText("")
             return
         game = self.game

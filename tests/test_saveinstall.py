@@ -1,8 +1,10 @@
+import shutil
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 
+import _env
 from _env import HOME  # noqa: F401  (sets HOME first)
 import chira_saveinstall as si
 
@@ -63,6 +65,22 @@ class SaveInstall(unittest.TestCase):
             si.download("https://site.example/post", self.tmp, fetch=lambda u: b'<a href="https://mega.nz/f.zip">m</a>')
 
 
+class Backups(unittest.TestCase):
+
+    def test_two_installs_in_one_second_keep_two_backups(self):
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "new.sav").write_text("new")
+        (tmp / "game.sav").write_text("first")
+        with mock.patch.object(si.time, "strftime", lambda fmt: "20990101-000000"):
+            first = si.install([(tmp / "new.sav", tmp / "game.sav", True)], tmp / "backups")
+            second = si.install([(tmp / "new.sav", tmp / "game.sav", True)], tmp / "backups")
+        self.assertNotEqual(first, second)
+        si.undo(second)
+        si.undo(first)
+        self.assertEqual((tmp / "game.sav").read_text(), "first")
+
+
 class Unpack(unittest.TestCase):
 
     def test_rar_falls_back_to_unrar_when_7z_cannot_open_it(self):
@@ -74,13 +92,65 @@ class Unpack(unittest.TestCase):
         calls = []
 
         def fake_run(command, **kw):
-            calls.append(command[0])
+            calls.append((command[0], command[1]))
             code = 2 if command[0].startswith("7z") else 0
             return subprocess.CompletedProcess(command, code, "", "Cannot open the file as archive")
         with mock.patch.object(si.subprocess, "run", fake_run), \
                 mock.patch.object(si.shutil, "which", lambda t: "/usr/bin/" + t if t in ("7z", "unrar") else None):
             si.unpack(rar, tmp / "o")
-        self.assertEqual(calls, ["7z", "unrar"])
+        # 7-Zip can't read it, so unrar lists it and then unpacks it
+        self.assertEqual(calls, [("7z", "l"), ("unrar", "lt"), ("unrar", "x")])
+
+    def test_a_zip_that_unpacks_to_too_much_is_refused(self):
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp())
+        with zipfile.ZipFile(tmp / "big.zip", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("a.sav", b"0" * 600)
+            z.writestr("b.sav", b"0" * 600)
+        with mock.patch.object(si, "MAX_UNPACKED", 1000), self.assertRaises(ValueError):
+            si.unpack(tmp / "big.zip", tmp / "o")
+        self.assertEqual(list((tmp / "o").iterdir()), [])
+
+    @unittest.skipUnless(shutil.which("7z"), "needs 7-Zip")
+    def test_a_7z_that_unpacks_to_too_much_is_refused(self):
+        import subprocess
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "a.sav").write_bytes(b"0" * 5000)
+        subprocess.run(["7z", "a", str(tmp / "big.7z"), str(tmp / "a.sav")], check=True, capture_output=True)
+        with mock.patch.object(si, "MAX_UNPACKED", 1000), self.assertRaises(ValueError):
+            si.unpack(tmp / "big.7z", tmp / "o")
+        self.assertEqual(list((tmp / "o").iterdir()), [])
+        si.unpack(tmp / "big.7z", tmp / "ok")                       # within the limit it still unpacks
+        self.assertEqual((tmp / "ok" / "a.sav").stat().st_size, 5000)
+
+    def test_a_7z_with_a_name_that_climbs_out_is_not_unpacked(self):
+        import subprocess
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp())
+        archive = tmp / "x.7z"
+        archive.write_bytes(b"7z\xbc\xaf'\x1cjunk")
+        for name in ("../../evil", "/etc/evil", "a\\..\\..\\evil"):
+            calls = []
+
+            def fake_run(command, **kw):
+                calls.append(command[1])
+                return subprocess.CompletedProcess(command, 0, f"Path = x.7z\n----------\nPath = {name}\nSize = 1\n", "")
+            with self.subTest(name), mock.patch.object(si.subprocess, "run", fake_run), \
+                    mock.patch.object(si.shutil, "which", lambda t: "/usr/bin/7z" if t == "7z" else None):
+                with self.assertRaises(ValueError):
+                    si.unpack(archive, tmp / "o")
+                self.assertNotIn("x", calls)
+
+    @unittest.skipUnless(shutil.which("7z"), "needs 7-Zip")
+    def test_another_format_named_7z_is_not_unpacked(self):
+        """7-Zip opens whatever it finds inside, and for bzip2 and others lists no size: the limit was skipped."""
+        import bz2
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "x.7z").write_bytes(bz2.compress(b"0" * 5_000_000))
+        with self.assertRaises(ValueError):
+            si.unpack(tmp / "x.7z", tmp / "o")
+        self.assertEqual(list((tmp / "o").iterdir()), [])
 
     def test_terraria_player_and_world_files_count_as_saves(self):
         tmp = Path(tempfile.mkdtemp())
@@ -159,6 +229,58 @@ class Download(unittest.TestCase):
         with self.assertRaises(si.NeedsBrowser):
             si.download(self.base + "/files/fake.zip", out)
         self.assertEqual(list(out.iterdir()), [])
+
+
+class BadDownloads(unittest.TestCase):
+
+    class Response:
+        def __init__(self, url, body=b"PK data " * 100):
+            import io
+            self.url, self.body, self.headers = url, io.BytesIO(body), {}
+
+        def geturl(self):
+            return self.url
+
+        def read(self, size=-1):
+            return self.body.read(size)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def get(self, final_url, expected):
+        out = Path(tempfile.mkdtemp())
+        with self.assertRaises(expected):
+            si.download("https://site.example/save.zip", out, opener=lambda *a, **k: self.Response(final_url))
+        self.assertEqual(list(out.iterdir()), [])                 # no half file stays behind
+
+    def test_a_redirect_away_from_the_web_is_refused(self):
+        self.get("ftp://site.example/save.zip", ValueError)
+
+    def test_a_redirect_to_a_file_host_needs_the_browser(self):
+        self.get("https://mega.nz/file/abc", si.NeedsBrowser)
+
+    def test_a_file_over_the_limit_leaves_nothing(self):
+        from unittest import mock
+        with mock.patch.object(si, "MAX_DOWNLOAD", 100):
+            self.get("https://site.example/save.zip", ValueError)
+
+    def test_a_download_that_takes_for_ever_is_stopped(self):
+        from unittest import mock
+        with mock.patch.object(si, "DOWNLOAD_DEADLINE", -1):
+            self.get("https://site.example/save.zip", ValueError)
+
+    def test_pages_and_covers_check_the_redirect_and_the_time_too(self):
+        from unittest import mock
+        import chira_covers as covers
+        get = _env._real_get
+        for url, patch in (("ftp://site.example/x", {}), ("https://site.example/x", {"DEADLINE": -1})):
+            with self.subTest(url), mock.patch.multiple(covers, create=False, TIMEOUT=covers.TIMEOUT, **patch), \
+                    mock.patch.object(covers.urllib.request, "urlopen", lambda *a, **k: self.Response(url)), \
+                    self.assertRaises(ValueError):
+                get("https://site.example/x")
 
 
 class Urls(unittest.TestCase):

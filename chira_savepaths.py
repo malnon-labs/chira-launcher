@@ -160,6 +160,7 @@ def build_index(manifest_lines):
 
 
 _INDEX = {}
+RETRY_AFTER = 15 * 60          # after a failed download: offline, every lookup would wait for it again
 
 
 def load_index(progress=lambda text: None, fetch=None, refresh=False):
@@ -177,7 +178,8 @@ def load_index(progress=lambda text: None, fetch=None, refresh=False):
             data = None
     except (OSError, ValueError):
         data = None
-    if data is None or refresh or time.time() - data.get("made", 0) > MAX_AGE:
+    due = data is None or time.time() - data.get("made", 0) > MAX_AGE
+    if refresh or due and time.time() - _INDEX.get("failed", 0) > RETRY_AFTER:
         progress("Getting the save-location list (Ludusavi manifest, about 18 MB, once a month)…")
         try:
             if fetch:
@@ -196,6 +198,7 @@ def load_index(progress=lambda text: None, fetch=None, refresh=False):
                 tmp.replace(path)
                 data = fresh
         except Exception as error:          # offline: an old index is better than none
+            _INDEX["failed"] = time.time()
             covers.note_error(error)
     _INDEX["data"] = data
     return data
@@ -304,6 +307,18 @@ class _PlainData(pickle.Unpickler):
         raise pickle.UnpicklingError(f"refused: {module}.{name}")
 
 
+MAX_SCRIPT = 8 * 1024 * 1024          # an options script; the archive's file list gets 8 times this
+
+
+def _inflate(data, limit):
+    """zlib.decompress with a ceiling: a few KB of a downloaded game can unpack to gigabytes."""
+    unpacker = zlib.decompressobj()
+    out = unpacker.decompress(data, limit + 1)
+    if len(out) > limit or not unpacker.eof:
+        raise zlib.error("damaged, or unpacks to too much")
+    return out
+
+
 def _rpyc_text(data):
     """The pickled script inside a compiled .rpyc (slot 1), or the data itself when it isn't one."""
     if data.startswith(b"RENPY RPC2"):
@@ -314,10 +329,10 @@ def _rpyc_text(data):
             if slot == 0:
                 break
             if slot == 1:
-                return zlib.decompress(data[start:start + length])
+                return _inflate(data[start:start + length], MAX_SCRIPT)
         return b""
     try:
-        return zlib.decompress(data)          # old .rpyc: one zlib stream
+        return _inflate(data, MAX_SCRIPT)     # old .rpyc: one zlib stream
     except zlib.error:
         return data
 
@@ -332,13 +347,13 @@ def _rpa_files(archive, wanted):
         offset = int(head[1], 16)
         key = int(head[2], 16) if head[0] == b"RPA-3.0" and len(head) > 2 else 0
         f.seek(offset)
-        index = _PlainData(io.BytesIO(zlib.decompress(f.read(64 * 1024 * 1024)))).load()
+        index = _PlainData(io.BytesIO(_inflate(f.read(64 * 1024 * 1024), 8 * MAX_SCRIPT))).load()
         for name in wanted:
             for item in (index.get(name) or index.get(name.encode()) or [])[:1]:
                 start, length = item[0] ^ key, item[1] ^ key
                 prefix = item[2] if len(item) > 2 else b""
                 prefix = prefix.encode("latin-1") if isinstance(prefix, str) else (prefix or b"")
-                if 0 <= length <= 8 * 1024 * 1024:
+                if len(prefix) <= length <= MAX_SCRIPT:
                     f.seek(start)
                     out[name] = prefix + f.read(length - len(prefix))
     return out
@@ -373,6 +388,12 @@ def renpy_save_directory(game_dir):
     return None
 
 
+def _plain_name(name):
+    """A folder name a game may give its saves: not empty, not a full path, nothing that climbs up."""
+    parts = name.replace("\\", "/").split("/")
+    return bool(name) and parts[0] != "" and ".." not in parts and ":" not in parts[0]
+
+
 def engine_places(exe, appdata):
     """[(folder, why)] from engine files: exact when the engine writes its save folder down."""
     exe = Path(exe)
@@ -387,14 +408,14 @@ def engine_places(exe, appdata):
                 lines = info.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 lines = []
-            if len(lines) >= 2 and lines[0].strip() and lines[1].strip():
+            if len(lines) >= 2 and _plain_name(lines[0].strip()) and _plain_name(lines[1].strip()):
                 out.append((places["<winLocalAppDataLow>"] / lines[0].strip() / lines[1].strip(),
                             "Unity, from app.info"))
             break
     # Ren'Py: config.save_directory -> AppData/Roaming/RenPy/<dir> (read before the game ever ran); also game/saves
     if (root / "game").is_dir() and (any((root / "game").glob("*.rp*")) or (root / "renpy").is_dir()):
         folder = renpy_save_directory(root / "game")
-        if folder and places:
+        if folder and _plain_name(folder) and places:
             out.append((places["<winAppData>"] / "RenPy" / folder, "Ren'Py, from the game's options"))
         out.append((root / "game" / "saves", "Ren'Py: game/saves"))
     # Unreal: <Project>/Binaries/Win64/<exe> or <Project>.exe next to <Project>/ -> Local/<Project>/Saved/SaveGames

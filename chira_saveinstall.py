@@ -25,6 +25,8 @@ import chira_covers as covers
 
 ARCHIVE_EXT = (".zip", ".7z", ".rar")
 MAX_DOWNLOAD = 200 * 1024 * 1024
+DOWNLOAD_DEADLINE = 600                  # seconds for a whole file; the network timeout is only per read
+MAX_UNPACKED = 1024 * 1024 * 1024        # a small archive can unpack to enough to fill the disk
 # Hosts that hide the file behind a page with a captcha, a login or a wait: left to the browser.
 BROWSER_ONLY = ("mega.nz", "mediafire.com", "drive.google.com", "docs.google.com", "dropbox.com",
                 "mixdrop", "gofile.io", "pixeldrain.com", "workupload.com", "uploadhaven", "1fichier.com",
@@ -137,19 +139,33 @@ def _download(url, dest_dir, progress=lambda text: None, fetch=None, opener=None
     request = urllib.request.Request(url, headers={"User-Agent": covers.UA})
     open_url = opener or urllib.request.urlopen
     done = 0
-    with open_url(request, timeout=covers.TIMEOUT) as response, open(target, "wb") as out:
+    deadline = time.monotonic() + DOWNLOAD_DEADLINE
+    with open_url(request, timeout=covers.TIMEOUT) as response:
+        final = response.geturl() if hasattr(response, "geturl") else url      # where redirects ended up
+        covers.check_web(final)
+        if _browser_only(final):
+            raise NeedsBrowser("That file host needs the browser (captcha, login or wait).")
         total = int(response.headers.get("Content-Length") or 0)
         if total > MAX_DOWNLOAD:
             raise ValueError("the file is larger than 200 MB, so it is probably not a save")
-        while True:
-            chunk = response.read(256 * 1024)
-            if not chunk:
-                break
-            done += len(chunk)
-            if done > MAX_DOWNLOAD:
-                raise ValueError("the file is larger than 200 MB, so it is probably not a save")
-            out.write(chunk)
-            progress(f"Downloading {name}: {done // 1024} KB" + (f" of {total // 1024} KB" if total else ""))
+        read = getattr(response, "read1", response.read)      # what has arrived, so the clock is looked at
+        try:
+            with open(target, "wb") as out:
+                while True:
+                    if time.monotonic() > deadline:
+                        raise ValueError("the download takes too long: try it in the browser")
+                    chunk = read(256 * 1024)
+                    if not chunk:
+                        break
+                    done += len(chunk)
+                    if done > MAX_DOWNLOAD:
+                        raise ValueError("the file is larger than 200 MB, so it is probably not a save")
+                    out.write(chunk)
+                    progress(f"Downloading {name}: {done // 1024} KB"
+                             + (f" of {total // 1024} KB" if total else ""))
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
     if not target.stat().st_size:
         raise ValueError("the download is empty")
     head = target.read_bytes()[:8]
@@ -157,6 +173,37 @@ def _download(url, dest_dir, progress=lambda text: None, fetch=None, opener=None
         target.unlink()
         raise NeedsBrowser("The host sent a web page instead of the file.")
     return target
+
+
+def _too_big():
+    return ValueError("the archive unpacks to more than 1 GB, so it is probably not a save")
+
+
+def _check_listing(tool, archive):
+    """Read a 7z/rar file list before unpacking: refuse names that leave the folder and a total that is too
+    big. Returns an error text when the tool can't list the archive."""
+    unrar = tool == "unrar"
+    command = [tool, "lt", "-p-", str(archive)] if unrar else [tool, "l", "-slt", str(archive)]
+    result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=300,
+                            stdin=subprocess.DEVNULL)
+    if result.returncode:
+        return (result.stderr or result.stdout).strip()[-200:] or "can't read the archive"
+    # 7-Zip describes the archive itself first; its files come after the dashes
+    text = result.stdout if unrar else result.stdout.partition("\n----------\n")[2]
+    total = 0
+    for line in text.splitlines():
+        key, found, value = line.strip().partition(": " if unrar else " = ")
+        if not found:
+            continue
+        if key == ("Name" if unrar else "Path"):
+            parts = value.replace("\\", "/").split("/")
+            if parts[0] == "" or ".." in parts:
+                raise ValueError(f"unsafe name in the archive: {value}")
+        elif key == "Size" and value.isdigit():
+            total += int(value)
+            if total > MAX_UNPACKED:
+                raise _too_big()
+    return ""
 
 
 def unpack(archive, dest):
@@ -171,10 +218,13 @@ def unpack(archive, dest):
                 target = (root / info.filename).resolve()
                 if root != target and root not in target.parents:
                     raise ValueError(f"unsafe name in the archive: {info.filename}")
+            if sum(info.file_size for info in z.infolist()) > MAX_UNPACKED:
+                raise _too_big()
             z.extractall(root)
         return dest
     sniff = archive.read_bytes()[:8]
-    kind = "rar" if sniff.startswith(b"Rar!") else "7z" if sniff.startswith(b"7z\xbc\xaf") else suffix.lstrip(".")
+    # by the first bytes only: 7-Zip opens whatever is inside, and other formats list no sizes to check
+    kind = "rar" if sniff.startswith(b"Rar!") else "7z" if sniff.startswith(b"7z\xbc\xaf") else ""
     seven = next((t for t in ("7z", "7zz", "7za") if shutil.which(t)), None)
     attempts = []
     if seven:
@@ -186,6 +236,9 @@ def unpack(archive, dest):
                          "and use Install save > From a folder")
     error = ""
     for command in attempts:
+        error = _check_listing(command[0], archive)
+        if error:
+            continue
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
         if not result.returncode:
             break
@@ -289,7 +342,10 @@ def install(plan_items, backup_root, label="save"):
     """Copy the planned files. Replaced files go to backup_root/<time>/ first. Returns the backup folder (or
     None when nothing was replaced). Raises OSError on a failed copy after restoring what it had replaced."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    backup = Path(backup_root) / f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', label)[:40]}"
+    name = f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', label)[:40]}"
+    backup, n = Path(backup_root) / name, 1
+    while backup.exists():                    # a second install in the same second gets its own folder
+        backup, n = Path(backup_root) / f"{name}-{n}", n + 1
     manifest = {"replaced": [], "created": []}
     try:
         for src, dest, exists in plan_items:

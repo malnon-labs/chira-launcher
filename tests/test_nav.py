@@ -113,5 +113,30 @@ class Pads(unittest.TestCase):
         self.assertEqual(sony.feed(pad.EV_KEY, 0x134, 1, 0), ["x"])         # □ the left one
 
 
+class GamepadThread(unittest.TestCase):
+
+    def test_one_error_does_not_switch_the_gamepad_off(self):
+        import threading
+        from unittest import mock
+        import chira_gamepad as gp
+        scanned_again, calls = threading.Event(), []
+
+        def scan():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("one odd device")
+            scanned_again.set()
+            return []
+        with mock.patch.object(gp, "gamepad_events", scan), mock.patch.object(gp, "RETRY_AFTER", 0.01), \
+                mock.patch.object(gp, "note_error", lambda *a, **k: None):
+            pads = gp.Gamepads()
+            try:
+                self.assertTrue(scanned_again.wait(5))
+            finally:
+                pads.close()
+                pads.thread.join(5)
+        self.assertFalse(pads.thread.is_alive())
+
+
 if __name__ == "__main__":
     unittest.main()

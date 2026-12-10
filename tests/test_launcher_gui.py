@@ -3,6 +3,7 @@ import importlib.util
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _env import HOME, ROOT
 
@@ -72,6 +73,11 @@ class LauncherFlows(unittest.TestCase):
         self.w = fresh()
         self.load_index = v2.savepaths.load_index
         v2.savepaths.load_index = lambda *a, **k: None      # no 18 MB manifest download in tests
+        # The save window starts a worker thread by itself; the tests run its steps by hand, and two at
+        # once race for the same fields (that failed about every second run).
+        patch = mock.patch.object(v2.SaveInstallDialog, "start", lambda *a: None)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def tearDown(self):
         v2.savepaths.load_index = self.load_index
@@ -110,8 +116,119 @@ class LauncherFlows(unittest.TestCase):
             self.assertTrue(data.startswith(b"\x89PNG"))
         self.assertEqual(chira_dialogs.png_bytes(QImage()), b"")
 
+    def test_delete_files_never_takes_a_folder_outside_the_games_folders(self):
+        v2.P.data["games_dirs"] = [str(HOME / "Games")]
+        self.addCleanup(v2.P.data.__setitem__, "games_dirs", [])
+        for name in ("Downloads", "Desktop", "usb-stick", "Elsewhere/SomeGame"):
+            exe = HOME / name / "Loose.exe"
+            exe.parent.mkdir(parents=True, exist_ok=True)
+            exe.write_bytes(b"MZ")
+            with self.subTest(name):
+                folder, reason = self.w.deletable_folder({"path": str(exe), "name": "Loose", "group": ""})
+                self.assertIsNone(folder)
+                self.assertIn("by hand", reason)
+
+    def test_delete_files_refuses_user_folders_and_drive_roots_inside_a_games_folder(self):
+        import chira_ui_library
+        v2.P.data["games_dirs"] = [str(HOME)]            # even with the whole home as a games folder
+        self.addCleanup(v2.P.data.__setitem__, "games_dirs", [])
+        exe = HOME / "Downloads" / "Loose.exe"
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b"MZ")
+        entry = {"path": str(exe), "name": "Loose", "group": ""}
+        self.assertIsNone(self.w.deletable_folder(entry)[0])
+        stick = HOME / "stick"
+        (stick / "x").mkdir(parents=True, exist_ok=True)
+        (stick / "Loose.exe").write_bytes(b"MZ")
+        real = chira_ui_library.os.path.ismount
+        chira_ui_library.os.path.ismount = lambda p: Path(p) == stick.resolve() or real(p)
+        self.addCleanup(setattr, chira_ui_library.os.path, "ismount", real)
+        self.assertIsNone(self.w.deletable_folder({"path": str(stick / "Loose.exe"), "name": "L", "group": ""})[0])
+
+    def test_delete_files_never_takes_a_folder_that_holds_other_games(self):
+        """A loose exe in a category or dated folder: the folder is not that game's, also when the other
+        games in it are not in the library."""
+        import shutil
+        top, second = HOME / "G1", HOME / "G2"
+        v2.P.data["games_dirs"] = [str(top), str(second)]
+        self.addCleanup(v2.P.data.__setitem__, "games_dirs", [])
+        self.addCleanup(shutil.rmtree, top, True)
+        self.addCleanup(shutil.rmtree, second, True)
+
+        def exe(path, data=b"MZ"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return path
+
+        def check(path):
+            return self.w.deletable_folder({"path": str(path), "name": "x", "group": v2.lib.group_of(path)})[0]
+        loose = exe(top / "RPG" / "loose.exe")
+        exe(top / "RPG" / "OtherGame" / "Game.exe")
+        self.assertIsNone(check(loose))
+        for folder in (top / "nov7", second / "nov7"):          # a dated folder, also with nothing else in it
+            self.assertIsNone(check(exe(folder / "loose.exe")), folder)
+        # a loose exe of a known engine (any .NET program) next to a game nothing is known about
+        from test_engines import pe
+        loose = exe(top / "Mixed" / "loose.exe", pe(cli=True))
+        exe(top / "Mixed" / "Unknown Game" / "Game.exe")
+        self.assertIsNone(check(loose))
+        # a Ren'Py or Unity game keeps programs in its own subfolders and is still one game
+        renpy = exe(top / "Novel" / "Novel.exe")
+        exe(top / "Novel" / "lib" / "py3-windows-x86_64" / "python.exe")
+        (top / "Novel" / "renpy").mkdir()
+        self.assertEqual(check(renpy), (top / "Novel").resolve())
+        unity = exe(top / "Unity" / "Unity.exe")
+        exe(top / "Unity" / "Unity_Data" / "StreamingAssets" / "ffmpeg.exe")
+        self.assertEqual(check(unity), (top / "Unity").resolve())
+        # two games two folders down: the folder above them is neither game's
+        for pack in (top / "RPG2" / "Series", top / "nov8" / "Pack"):
+            a = exe(pack / "GameA" / "a.exe")
+            exe(pack / "GameB" / "b.exe")
+            self.assertIsNone(check(a), pack)
+        # a neighbour buried deeper, and an Unreal neighbour without a program at its top
+        for n, buried in enumerate(("Title/v1/Windows/Game/g.exe", "Other/Other/Binaries/Win64/Other-Win64-Shipping.exe")):
+            loose = exe(top / f"Deep{n}" / "loose.exe")
+            exe(top / f"Deep{n}" / buried)
+            self.assertIsNone(check(loose), buried)
+        # a neighbour that keeps its program in its own bin folder
+        a = exe(top / "RPG3" / "Pack" / "GameA" / "a.exe")
+        exe(top / "RPG3" / "Pack" / "GameB" / "bin" / "b.exe")
+        self.assertIsNone(check(a))
+        # an Unreal game inside a wrapper folder is one game
+        proj = exe(top / "nov10" / "U3" / "WindowsNoEditor" / "Proj.exe")
+        (proj.parent / "Engine").mkdir()
+        exe(proj.parent / "Proj" / "Binaries" / "Win64" / "Proj-Win64-Shipping.exe")
+        self.assertEqual(check(proj), (top / "nov10" / "U3").resolve())
+        # one game whose exe sits further down, in a dated folder
+        deep = exe(top / "nov9" / "Solo" / "Windows" / "Solo.exe")
+        self.assertEqual(check(deep), (top / "nov9" / "Solo").resolve())
+        # a game with its own programs in subfolders is still one game
+        unreal = exe(top / "Shooter" / "Shooter.exe")
+        exe(top / "Shooter" / "Engine" / "Binaries" / "Win64" / "CrashReportClient.exe")
+        exe(top / "Shooter" / "Shooter" / "Binaries" / "Win64" / "Shooter-Win64-Shipping.exe")
+        self.assertEqual(check(unreal), (top / "Shooter").resolve())
+        plain = exe(top / "Plain" / "Plain.exe")
+        exe(top / "Plain" / "redist" / "vcredist.exe")
+        self.assertEqual(check(plain), (top / "Plain").resolve())
+
+    def test_delete_files_of_an_unreadable_game_does_not_crash(self):
+        """Python 3.12: is_dir() raises under a folder without permission."""
+        v2.P.data["games_dirs"] = [str(HOME / "Games")]
+        self.addCleanup(v2.P.data.__setitem__, "games_dirs", [])
+        real = Path.is_dir
+
+        def is_dir(path):
+            if path.name == "Beta":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+        with mock.patch.object(Path, "is_dir", is_dir):
+            self.w.deletable_folder(self.w.library.get(GAME_B))
+            self.w.fill_folder_dates([{"path": str(GAME_B), "name": "B", "group": "nov1"}])
+
     def test_delete_files_only_takes_the_game_folder(self):
         import chira_ui_library
+        v2.P.data["games_dirs"] = [str(HOME / "Games")]
+        self.addCleanup(v2.P.data.__setitem__, "games_dirs", [])
         entry_b = self.w.library.get(GAME_B)
         self.assertEqual(self.w.deletable_folder(entry_b)[0], GAME_B.parent.resolve())
         loose = {"path": str(GAMES / "Loose.exe"), "name": "Loose", "group": "nov1"}
@@ -137,6 +254,83 @@ class LauncherFlows(unittest.TestCase):
         finally:
             chira_ui_library.QFile = real
         self.assertEqual(trashed, [str(GAME_B.parent.resolve())])
+
+    def test_only_web_addresses_reach_the_browser(self):
+        """Links come from web sites: one like "--utility-cmd-prefix=…" would be read as a browser switch."""
+        import chira_common
+        from unittest import mock
+        with mock.patch.object(chira_common.subprocess, "Popen") as popen, \
+                mock.patch.object(chira_common.subprocess, "run") as run, \
+                mock.patch.object(chira_common, "open_path") as plain, \
+                mock.patch.object(chira_common.shutil, "which", lambda name: "/usr/bin/" + name), \
+                mock.patch.object(chira_common, "track"):
+            run.return_value.stdout = "chromium-browser.desktop\n"
+            for private in (True, False):
+                with mock.patch.object(chira_common, "PRIVATE_BROWSER", [private]):
+                    for bad in ("--utility-cmd-prefix=touch", "-x", "file:///etc/passwd", "/etc/passwd", "", None):
+                        chira_common.open_private(bad)
+            popen.assert_not_called()
+            plain.assert_not_called()
+            with mock.patch.object(chira_common, "PRIVATE_BROWSER", [True]):
+                chira_common.open_private("HTTPS://example.org/a b")
+            self.assertEqual(popen.call_args[0][0][1:], ["--incognito", "HTTPS://example.org/a b"])
+
+    def test_one_game_without_permission_does_not_stop_the_others(self):
+        """Python 3.12: Path.is_file() raises for an exe in a folder that lost its x bit."""
+        from unittest import mock
+        real = Path.is_file
+
+        def is_file(path):
+            if path == GAME_B:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+        found = []
+        self.w.run_busy = lambda text, work, done: (found.append(work()), done(found[-1]))
+        with mock.patch.object(Path, "is_file", is_file):
+            self.w.close()
+            self.w = fresh()                                    # starts, and lists the library
+            self.w.run_busy = lambda text, work, done: (found.append(work()), done(found[-1]))
+            self.w.redetect_engines()
+        self.assertIn(str(GAME_A), found[-1])
+
+    def test_a_damaged_settings_file_does_not_stop_the_start(self):
+        for broken in ({"ui": None}, {"ui": []}, {"ui": {"theme": []}}, {"ui": {"theme": None}},
+                       {"ui": {"theme": {"bg_blur": "8", "font_size": None}}}, {"defaults": []}):
+            with self.subTest(broken):
+                self.w.close()
+                PROFILES.write_text(json.dumps({"games": {}, **broken}))
+                self.w = fresh()
+                self.assertIsInstance(self.w.profiles["defaults"], dict)
+                self.assertEqual(self.w.theme_cfg["bg_blur"], v2.THEME_DEFAULTS["bg_blur"])
+                self.w.grab()                               # a wrong type used to raise in paintEvent
+
+    def test_ai_folder_is_private_without_a_runtime_dir(self):
+        """/tmp/chira-<uid> could be made first by another user of the machine, with their own opencode.json."""
+        import os
+        import stat
+        import chira_common
+        from unittest import mock
+        with mock.patch.dict(os.environ), mock.patch.object(chira_common, "_ai_tmp", []):
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            folder = chira_common.prepare_ai_dir()
+            info = folder.stat()
+            self.assertEqual(stat.S_IMODE(info.st_mode), 0o700)
+            self.assertEqual(info.st_uid, os.getuid())
+            self.assertNotIn(f"chira-{os.getuid()}", folder.parts)
+            self.assertNotIn(HOME, folder.parents)
+            self.assertEqual(chira_common.prepare_ai_dir(), folder)           # one per run
+            self.assertEqual(chira_common.ai_env()["PWD"], str(folder))
+            os.environ["XDG_RUNTIME_DIR"] = str(folder)
+            self.assertEqual(chira_common.ai_dir(), folder / "chira-ai")
+
+    def test_screenshot_viewers_are_freed_when_closed(self):
+        from PySide6.QtCore import QEvent
+        import chira_dialogs
+        with mock.patch.object(chira_dialogs.ScreenshotViewer, "exec", lambda viewer: viewer.accept()):
+            for _ in range(3):
+                self.w.show_screenshot("nothing.png")
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(self.w.findChildren(chira_dialogs.ScreenshotViewer), [])
 
     def test_preset_themes_are_readable(self):
         """Every preset: text 7:1 on window and panel, accent 3:1 on window and panel, selection text 4.5:1."""
@@ -345,6 +539,45 @@ class LauncherFlows(unittest.TestCase):
         self.assertTrue(dialog.undo_button.isEnabled())
         dialog.do_undo()
         self.assertFalse((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
+        dialog.close()
+
+    def test_a_save_dialog_closed_mid_download_leaves_no_files(self):
+        import tempfile, zipfile
+        import chira_dialogs
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "g").mkdir()
+        z = tmp / "s.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("file1.rpgsave", "x")
+        with mock.patch.object(chira_dialogs.SaveInstallDialog, "start", lambda *a: None):
+            dialog = chira_dialogs.SaveInstallDialog(self.w, {"name": "G", "path": str(tmp / "g" / "G.exe")},
+                                                     ("url", "https://example.invalid/s.zip"))
+
+        def download(url, work, progress):
+            dialog.reject()                              # closed while the worker is still busy
+            work.mkdir(parents=True, exist_ok=True)
+            (work / "s.zip").write_bytes(z.read_bytes())
+            return work / "s.zip"
+        with mock.patch.object(chira_dialogs.sv, "download", download):
+            dialog.prepare("url", "https://example.invalid/s.zip")
+        self.assertFalse(dialog.workdir.exists())
+
+    def test_a_download_renamed_while_watched_is_not_an_error(self):
+        import tempfile
+        import chira_dialogs
+        dialog = chira_dialogs.SaveInstallDialog(self.w, {"name": "G", "path": tempfile.mkdtemp() + "/G.exe"},
+                                                 ("url", "https://example.invalid/s.zip"))
+        dialog.watch_started = chira_dialogs.time.monotonic()
+
+        class Gone:                                     # there when looked for, gone when measured
+            def exists(self):
+                return True
+
+            def stat(self):
+                raise FileNotFoundError(2, "renamed")
+        with mock.patch.object(chira_dialogs.sv, "new_archives", lambda *a: [Gone()]):
+            dialog.check_downloads()
         dialog.close()
 
     def test_get_this_save_stops_for_saves_of_another_engine(self):

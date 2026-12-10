@@ -8,6 +8,7 @@ Helper modules next to this file:
   chira_covers.py   cover search (Steam, DLsite, VNDB)
 """
 
+import atexit
 import base64
 import csv
 import hashlib
@@ -23,6 +24,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zipfile
@@ -146,14 +148,17 @@ def load_profiles():
         if not isinstance(data.get("games"), dict):
             data["games"] = {}
         data["games"] = {k: v for k, v in data["games"].items() if isinstance(v, dict)}
-        data.setdefault("games", {})
-        data.setdefault("defaults", {})
+        for key in ("defaults", "ui"):                # a hand-edited file must not stop the start
+            if not isinstance(data.get(key), dict):
+                data[key] = {}
+        if not isinstance(data["ui"].get("theme", {}), dict):
+            del data["ui"]["theme"]
         return data
     return {"games": {}, "defaults": {}}
 
 
 def load_recent():
-    return [Path(p) for p in read_json(RECENT_FILE, [], list) if isinstance(p, str) and Path(p).is_file()]
+    return [Path(p) for p in read_json(RECENT_FILE, [], list) if isinstance(p, str) and os.path.isfile(p)]
 
 
 # ----------------------------------------------------------
@@ -252,7 +257,11 @@ PRIVATE_BROWSER = [True]     # Settings → "Open web pages in a private (incogn
 
 
 def open_private(url):
-    """Open url in the default browser: in a private/incognito window when that setting is on."""
+    """Open url in the default browser: in a private/incognito window when that setting is on.
+    Web addresses only: links come from web sites, and a browser reads "--…" as one of its own switches."""
+    if not str(url).lower().startswith(("http://", "https://")):
+        note_error(ValueError(f"not a web address, not opened: {str(url)[:80]}"))
+        return
     if not PRIVATE_BROWSER[0]:
         open_path(url)
         return
@@ -660,7 +669,21 @@ def alive(widget):
 # the user's background service) and a working folder outside the home folder (opencode also loads every
 # .opencode/ folder above the working folder, e.g. ~/.opencode).
 AI_HOME = DATA_DIR / "ai-home"
-AI_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/{APP_ID}-{os.getuid()}") / f"{APP_ID}-ai"
+_ai_tmp = []     # the folder made for this run when there is no XDG_RUNTIME_DIR
+
+
+def ai_dir():
+    """The working folder: in the user's own runtime folder, else a new private one under /tmp (a fixed
+    name there could be made first by someone else on the machine)."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        return Path(runtime) / f"{APP_ID}-ai"
+    if not _ai_tmp:
+        _ai_tmp.append(Path(tempfile.mkdtemp(prefix=f"{APP_ID}-ai-")))
+        atexit.register(shutil.rmtree, _ai_tmp[0], True)
+    return _ai_tmp[0]
+
+
 AI_DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free"
 # Tools stay listed (the free tier refuses requests with tools removed, as "Free usage limit reached") but
 # everything except web search and fetch is "ask" ("*" also covers tools newer opencode adds, e.g. execute),
@@ -684,7 +707,7 @@ def ai_env():
     env.update(HOME=str(AI_HOME), XDG_CONFIG_HOME=str(AI_HOME / ".config"),
                XDG_DATA_HOME=str(AI_HOME / ".local" / "share"), XDG_STATE_HOME=str(AI_HOME / ".local" / "state"),
                XDG_CACHE_HOME=str(AI_HOME / ".cache"), OPENCODE_DISABLE_CLAUDE_CODE="1",
-               PWD=str(AI_DIR),     # opencode takes its folder from PWD, not the real cwd: without this it loads
+               PWD=str(ai_dir()),   # opencode takes its folder from PWD, not the real cwd: without this it loads
                                     # the opencode.json/.opencode/AGENTS.md of wherever the launcher was started
                OPENCODE_DISABLE_CLAUDE_CODE_SKILLS="1", OPENCODE_DISABLE_AUTOUPDATE="1")
     return env
@@ -692,13 +715,14 @@ def ai_env():
 
 def prepare_ai_dir(webfetch=True):
     """Write the locked-down opencode.json into the AI working folder; returns the folder."""
-    AI_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder = ai_dir()
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     AI_HOME.mkdir(parents=True, exist_ok=True)
     cfg = json.loads(json.dumps(AI_CONFIG))
     if not webfetch:
         cfg["permission"]["webfetch"] = "ask"
-    (AI_DIR / "opencode.json").write_text(json.dumps(cfg, indent=2))
-    return AI_DIR
+    (folder / "opencode.json").write_text(json.dumps(cfg, indent=2))
+    return folder
 AI_PROMPT = """A Windows game fails to start or crashes on Linux when launched \
 through Proton/Wine from a custom launcher (not Steam: Steam paths like ~/steam-<appid>.log or \
 compatdata/<appid> do not apply; the launcher already collected the logs below). Search the web (WineHQ, ProtonDB, GitHub issues, \
