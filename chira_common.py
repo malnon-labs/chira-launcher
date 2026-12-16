@@ -32,7 +32,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from chira_i18n import QT_TR_NOOP, tr  # noqa: E402
 import chira_covers as covers      # noqa: E402
+import chira_i18n as i18n          # noqa: E402
 import chira_engines as engines    # noqa: E402
 import chira_library as lib        # noqa: E402
 import chira_diagnose as diag      # noqa: E402
@@ -50,7 +52,7 @@ from chira_log import note_error  # noqa: E402
 
 import shiboken6
 from PySide6.QtCore import Qt, QBuffer, QByteArray, QEvent, QFile, QIODevice, QItemSelectionModel, QLockFile, QObject, QPoint, QRectF, QSize, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QImageReader, QKeySequence, QLinearGradient, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QLineEdit, QPushButton, QToolButton, QComboBox, QCheckBox, QFileDialog,
@@ -58,7 +60,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox, QInputDialog, QSlider, QButtonGroup, QTextBrowser, QProgressBar,
     QSpinBox, QColorDialog, QGraphicsScene, QGraphicsPixmapItem, QGraphicsBlurEffect, QFontComboBox,
     QPlainTextEdit, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QFrame, QScrollArea,
-    QRadioButton, QStackedWidget, QLayout,
+    QRadioButton, QStackedWidget,
 )
 from chira_settings import P, HOME, APP_ID, APP_NAME, APP_VERSION, CONFIG_DIR, DATA_DIR, CACHE_DIR  # noqa: E402,F401  (folders: Settings)
 from chira_settings import DEFAULTS as DEFAULTS_SETTINGS  # noqa: E402,F401
@@ -75,20 +77,22 @@ LOG_DIR = CACHE_DIR / "logs"
 
 def vr_modes():
     """VR tab choices. The runtime modes appear only when their runtime is set in Settings → Folders."""
-    modes = [("off", "Off (VR hidden from the game)"),
-             ("session", "Session default (your desktop VR setup)")]
+    modes = [("off", tr("Off (VR hidden from the game)")),
+             ("session", tr("Session default (your desktop VR setup)"))]
     if P.openvr_runtime:
-        modes.append(("xrizer", f"OpenVR game via {P.openvr_runtime.name}"))
+        modes.append(("xrizer", tr("OpenVR game via {name}").format(name=P.openvr_runtime.name)))
     if P.openxr_runtime_json:
         name = P.openxr_runtime_json.stem
-        modes.append(("openxr", f"OpenXR game via {name}"))
-        modes.append(("openxr_oculus", f"OpenXR game via {name}, reported as \"Oculus\" (Meta OVR games)"))
+        modes.append(("openxr", tr("OpenXR game via {name}").format(name=name)))
+        modes.append(("openxr_oculus", tr("OpenXR game via {name}, reported as \"Oculus\" (Meta OVR games)"
+                                       ).format(name=name)))
     return modes
 
 
 def shared_label():
     name = P.shared_prefix.name
-    return "Shared prefix" if name.lower() in ("shared", "pfx") else f"Shared prefix — {name}"
+    return tr("Shared prefix") if name.lower() in ("shared", "pfx") else tr("Shared prefix — {name}"
+                                                                     ).format(name=name)
 
 
 # Unity Translator packages (Settings → Folders): BepInEx/<mono-x64|mono-x86|il2cpp-x64>, XUnity, XUnity-IL2CPP
@@ -121,7 +125,6 @@ NEW_GAME_DEFAULTS = {**DEFAULTS, "runtime": GE_LATEST}
 def default_runtime(protons):
     """For a game whose runtime is unknown: newest GE-Proton, else the newest other Proton, else Wine."""
     return latest_ge(protons) or (sorted(protons)[-1] if protons else "wine")
-DEFAULT_KEYS = ("runtime", "prefix", "launch_options", "jp_locale", "proton_log", "gamescope", "nvapi_off")
 
 
 # Colours: chira_theme tokens and roles (set_role); nothing is hard-coded here.
@@ -260,32 +263,40 @@ def open_private(url):
     """Open url in the default browser: in a private/incognito window when that setting is on.
     Web addresses only: links come from web sites, and a browser reads "--…" as one of its own switches."""
     if not str(url).lower().startswith(("http://", "https://")):
-        note_error(ValueError(f"not a web address, not opened: {str(url)[:80]}"))
+        note_error(ValueError("not a web address, not opened: {value}".format(value=str(url)[:80])))
         return
     if not PRIVATE_BROWSER[0]:
         open_path(url)
         return
     try:
         desktop = subprocess.run(["xdg-settings", "get", "default-web-browser"],
-                                 capture_output=True, text=True, timeout=3).stdout.strip().lower()
+                                 capture_output=True, text=True, timeout=3).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         desktop = ""
-    flag = ("--private-window" if any(b in desktop for b in ("firefox", "librewolf", "waterfox", "floorp"))
-            else "--inprivate" if "edge" in desktop
-            else "--incognito" if any(b in desktop for b in ("chrom", "brave", "vivaldi", "opera"))
-            else None)
-    if flag:
-        app = desktop.removesuffix(".desktop")
-        if app.startswith("org.") or app.startswith("com."):          # flatpak id
-            if shutil.which("flatpak") and subprocess.run(
-                    ["flatpak", "info", app], capture_output=True).returncode == 0:
-                track(subprocess.Popen(["flatpak", "run", app, flag, url]))
-                return
-        for binary in (app.split(".")[-1], app, "firefox", "chromium-browser", "google-chrome"):
-            if shutil.which(binary):
-                track(subprocess.Popen([shutil.which(binary), flag, url]))
-                return
+    app_id = desktop.removesuffix(".desktop")              # a Flatpak id is case-sensitive
+    app = app_id.lower()
+    flag = private_flag(app)
+    if flag and app.count(".") >= 2:
+        flatpak = shutil.which("flatpak")
+        if flatpak and subprocess.run(["flatpak", "info", app_id], capture_output=True).returncode == 0:
+            track(subprocess.Popen([flatpak, "run", app_id, flag, url]))
+            return
+    names = [app.split(".")[-1], app, app.split("_")[-1]] if flag else []          # snap: chromium_chromium
+    for binary in names + ["firefox", "chromium-browser", "chromium", "google-chrome"]:
+        if shutil.which(binary) and private_flag(binary):     # the switch of the program really started
+            track(subprocess.Popen([shutil.which(binary), private_flag(binary), url]))
+            return
     open_path(url)
+
+
+def private_flag(browser):
+    """The private-window switch of a browser named like that, or None."""
+    for flag, names in (("--private-window", ("firefox", "librewolf", "waterfox", "floorp", "zen")),
+                        ("--inprivate", ("edge",)),
+                        ("--incognito", ("chrom", "brave", "vivaldi", "opera"))):
+        if any(n in browser for n in names):
+            return flag
+    return None
 
 
 class WrapLabel(QLabel):
@@ -300,8 +311,27 @@ class WrapLabel(QLabel):
         self.setText(text)
 
     def setText(self, text):
-        # zero-width spaces give Qt places to break inside long paths
-        super().setText(re.sub(r"([/_\-.,·])", "\\1\u200b", text or ""))
+        # zero-width spaces give Qt places to break inside long paths; text() and Copy leave them out
+        self.plain = text or ""
+        super().setText(re.sub(r"([/_\-.,·])", "\\1\u200b", self.plain))
+
+    def text(self):
+        return self.plain
+
+    def selection(self):
+        return (self.selectedText() or self.plain).replace("\u200b", "")
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.Copy):
+            QApplication.clipboard().setText(self.selection())
+        else:
+            super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        menu.addAction(tr("Copy"), lambda: QApplication.clipboard().setText(self.selection()))
+        menu.exec(event.globalPos())
+        menu.deleteLater()
 
 
 # ----------------------------------------------------------
@@ -335,19 +365,21 @@ def running_prefixes():
     return result
 
 
-def duration_text(seconds):
+def duration_text(seconds, say=tr):
     minutes = int(seconds // 60)
     if minutes < 60:
-        return f"{minutes} min" if minutes else "<1 min"
+        return say(QT_TR_NOOP("{minutes} min") if minutes else QT_TR_NOOP("<1 min")).format(minutes=minutes)
     hours, minutes = divmod(minutes, 60)
-    return f"{hours} h {minutes:02d} min" if hours < 100 else f"{hours} h"
+    text = QT_TR_NOOP("{hours} h {minutes:02d} min") if hours < 100 else QT_TR_NOOP("{hours} h")
+    return say(text).format(hours=hours, minutes=minutes)
 
 
 def play_stats(entry, long=False):
     count = entry.get("play_count") or 0
     time_text = duration_text(entry.get("play_seconds") or 0)
     if long:
-        return f"played {time_text} in {count} session{'s' if count != 1 else ''}"
+        return tr("played {time_text} in {count} session{s}"
+               ).format(time_text=time_text, count=count, s='s' if count != 1 else '')
     return f"{time_text} · {count}×"
 
 
@@ -499,16 +531,30 @@ def placeholder_icon(text, size=COVER_SIZE):
     return QIcon(pixmap)
 
 
+def load_image(source, size, mode=Qt.KeepAspectRatio):
+    """An image file or its bytes, scaled to size (as mode says) while it is decoded: a JPEG cover is then
+    never held, or worked through, at full size. A null QImage when it is not an image."""
+    if isinstance(source, (bytes, bytearray)):
+        buffer = QBuffer()
+        buffer.setData(bytes(source))
+        buffer.open(QBuffer.ReadOnly)
+        reader = QImageReader(buffer)
+    else:
+        reader = QImageReader(str(source))
+    reader.setDecideFormatFromContent(True)
+    full = reader.size()
+    if full.isValid():
+        reader.setScaledSize(full.scaled(size, mode))
+        return reader.read()
+    image = reader.read()                  # a format that says its size only once read (ICNS)
+    return image if image.isNull() else image.scaled(size, mode, Qt.SmoothTransformation)
+
+
 def cover_icon(source, size=COVER_SIZE):
     """Cover scaled to fit size, centred on a transparent canvas."""
-    image = QPixmap()
-    if isinstance(source, (bytes, bytearray)):
-        image.loadFromData(source)
-    else:
-        image.load(str(source))
-    if image.isNull():
+    scaled = QPixmap.fromImage(load_image(source, size))
+    if scaled.isNull():
         return None
-    scaled = image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
     canvas = QPixmap(size)
     canvas.fill(QColor(0, 0, 0, 0))
     painter = QPainter(canvas)
@@ -521,17 +567,16 @@ def cover_icon(source, size=COVER_SIZE):
 def cover_fill_icon(source, size, max_crop=0.25):
     """Cover that fills size (a card): cropped in the middle when that cuts at most max_crop of the image,
     otherwise shown whole on a blurred, darker copy of itself (no empty bars)."""
-    image = QPixmap(str(source))
-    if image.isNull():
+    filled = QPixmap.fromImage(load_image(source, size, Qt.KeepAspectRatioByExpanding))
+    if filled.isNull():
         return None
     target = size.width() / size.height()
-    aspect = image.width() / image.height()
+    aspect = filled.width() / filled.height()
     crop = 1 - min(aspect, target) / max(aspect, target)
     canvas = QPixmap(size)
     canvas.fill(QColor(0, 0, 0, 0))
     painter = QPainter(canvas)
     painter.setRenderHint(QPainter.SmoothPixmapTransform)
-    filled = image.scaled(size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
     if crop <= max_crop:
         painter.drawPixmap((size.width() - filled.width()) // 2, (size.height() - filled.height()) // 2, filled)
     else:
@@ -541,7 +586,7 @@ def cover_fill_icon(source, size, max_crop=0.25):
         painter.drawPixmap((size.width() - blurred.width()) // 2, (size.height() - blurred.height()) // 2,
                            blurred)
         painter.fillRect(canvas.rect(), QColor(0, 0, 0, 120))
-        fitted = image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        fitted = filled.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         painter.drawPixmap((size.width() - fitted.width()) // 2, (size.height() - fitted.height()) // 2, fitted)
     painter.end()
     return QIcon(canvas)
@@ -759,43 +804,69 @@ ANSI_RX = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 TITLE_VERSION = 2       # bump to look titles up again (2: DLsite page titles, AI for romaji)
 STORE_SOURCES = ("Steam", "GOG", "Epic", "F95zone", "itch.io", "Lutris")   # titles already English
-ENGLISH_SOURCES = STORE_SOURCES + ("AI translation",)
 
 
 def visible_site_tags(entry):
     """Site tags, without the adult sites' tags while those sites are switched off."""
     return {source: tags for source, tags in (entry.get("site_tags") or {}).items()
             if covers.allowed(source)}
-AI_TITLE_PROMPT = """Give the best English title for each of these Japanese games. Each item has \
+AI_TITLE_PROMPT = """Give the best {language} title for each of these Japanese games. Each item has \
 the Japanese title (DLsite may hide words with ○) and titles from other sites in Latin letters, \
-which may be romaji or an English title. If one of those is already an English title, use it \
-(fix only its capitalization). Otherwise translate the meaning into a natural English title; romaji \
+which may be romaji or an English title. If one of those is already a title in {language}, use it \
+(fix only its capitalization). Otherwise translate the meaning into a natural {language} title; romaji \
 must be translated, not kept. Keep character names and made-up words. Do not search the web. \
-Reply ONLY with one JSON object mapping each item's "id" to its English title.
+Reply ONLY with one JSON object mapping each item's "id" to its {language} title.
 """
 
 
-def ai_translate_titles(opencode, model, titles, timeout=300):
-    """[{"id", "japanese", "site_titles"}] -> {id: english} through `opencode run`. Raises on failure."""
-    folder = prepare_ai_dir(webfetch=False)   # names need no page reads: less for a prompt injection to use
-    prompt = AI_TITLE_PROMPT + json.dumps(titles, ensure_ascii=False, indent=0)
-    proc = subprocess.run([opencode, "run", *ocsetup.run_flags(opencode), "--title", "translate titles",
-                           "-m", model, prompt], cwd=str(folder), capture_output=True, text=True,
-                          errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=ai_env())
+def _ai_json(opencode, model, run_title, prompt, items, timeout):
+    """Run one `opencode run` that answers with a JSON object keyed by the items' ids. Raises on failure."""
+    folder = prepare_ai_dir(webfetch=False)   # titles need no page reads: less for a prompt injection to use
+    prompt += json.dumps(items, ensure_ascii=False, indent=0)
+    try:
+        proc = subprocess.run([opencode, "run", *ocsetup.run_flags(opencode), "--title", run_title,
+                               "-m", model, prompt], cwd=str(folder), capture_output=True, text=True,
+                              errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=ai_env())
+    except subprocess.TimeoutExpired:          # its own message holds the whole command, titles included
+        raise RuntimeError(tr("no answer after {timeout} s").format(timeout=timeout)) from None
     out = ANSI_RX.sub("", proc.stdout)
     match = re.search(r"\{.*\}", out, re.S)
     if not match:
-        raise RuntimeError((out.strip().splitlines() or ["no answer"])[-1][:200])
-    data = json.loads(match.group(0))
-    ids = {str(t["id"]) for t in titles}
-    return {str(k): v.strip() for k, v in data.items()
-            if str(k) in ids and isinstance(v, str) and v.strip()}
+        raise RuntimeError((out.strip().splitlines() or [tr("no answer")])[-1][:200])
+    ids = {str(t["id"]) for t in items}
+    return {str(k): v for k, v in json.loads(match.group(0)).items() if str(k) in ids}
 
 
-NSFW_HELP = ("Covers, names and tags come from Steam, GOG, Epic Games, itch.io, Lutris and VNDB "
-             "(safe-for-work images only). Adult sites add DLsite, F95zone, Ryuugames, Otomi Games "
-             "and Kimochi: they know most Japanese doujin and 18+ games (RJ codes), but show adult "
-             "covers and tags.")
+def ai_translate_titles(opencode, model, titles, timeout=300):
+    """[{"id", "japanese", "site_titles"}] -> {id: english}."""
+    language = i18n.LANGUAGES.get(covers.LANGUAGE, ("", "English", ""))[1]
+    prompt = AI_TITLE_PROMPT.replace("{language}", language)
+    data = _ai_json(opencode, model, "translate titles", prompt, titles, timeout)
+    return {k: v.strip() for k, v in data.items() if isinstance(v, str) and v.strip()}
+
+
+AI_WORDS_PROMPT = """These are PC games in a library search box. For each one, list up to 10 short extra \
+words someone might type to find it: nicknames, abbreviations, the series name, and genre or theme words \
+("farming", "dungeon crawler"). Only for what you know or can tell from the title; an empty list is fine. \
+Do not repeat the title. Do not search the web. Reply ONLY with one JSON object mapping each item's "id" \
+to a list of strings.
+"""
+
+
+def ai_search_words(opencode, model, titles, timeout=300):
+    """[{"id", "titles"}] -> {id: [search words]}."""
+    out = {}
+    for key, words in _ai_json(opencode, model, "search words", AI_WORDS_PROMPT, titles, timeout).items():
+        if isinstance(words, list):
+            clean = (w.strip() for w in words if isinstance(w, str))
+            out[key] = list(dict.fromkeys(w for w in clean if 0 < len(w) <= 40))[:10]
+    return out
+
+
+NSFW_HELP = (tr("Covers, names and tags come from Steam, GOG, Epic Games, itch.io, Lutris and VNDB "
+                "(safe-for-work images only). Adult sites add DLsite, F95zone, Ryuugames, Otomi Games "
+                "and Kimochi: they know most Japanese doujin and 18+ games (RJ codes), but show adult "
+                "covers and tags."))
 
 
 # ----------------------------------------------------------
@@ -821,7 +892,7 @@ def review_rows(entries):
     for e in entries:
         rows.append({
             "name": e["name"], "rating": int(e.get("rating") or 0), "notes": (e.get("notes") or "").strip(),
-            "engine": e.get("engine", ""), "play_time": duration_text(e.get("play_seconds") or 0),
+            "engine": e.get("engine", ""), "play_time": duration_text(e.get("play_seconds") or 0, say=str),     # files stay English
             "play_seconds": int(e.get("play_seconds") or 0), "sessions": int(e.get("play_count") or 0),
             "first_played": date_text(e.get("first_played")), "last_played": date_text(e.get("last_played")),
             "tags": e.get("tags", []), "path": e["path"],
@@ -838,8 +909,8 @@ def xml_text(value):
     return _XML_BAD.sub("", str(value))
 
 
-def export_reviews(path, entries):
-    """Write reviews + ratings; the format follows the file extension (.md .txt .json .csv .xml .html)."""
+def export_reviews(path, entries, title="Game reviews"):
+    """Write the games with their reviews and ratings; the format follows the file extension (.md .txt .json .csv .xml .html)."""
     rows = review_rows(entries)
     ext = Path(path).suffix.lower()
     stars = lambda n: "★" * n + "☆" * (5 - n)          # noqa: E731
@@ -868,9 +939,9 @@ def export_reviews(path, entries):
         ET.indent(root)
         text = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
     elif ext in (".html", ".htm"):
-        parts = [f"<!doctype html><meta charset='utf-8'><title>Game reviews</title>"
+        parts = [f"<!doctype html><meta charset='utf-8'><title>{title}</title>"
                  f"<style>body{{font-family:sans-serif;max-width:760px;margin:2em auto;padding:0 1em}}"
-                 f".s{{color:#c98a00}}.m{{color:#777;font-size:.9em}}</style><h1>Game reviews</h1>"
+                 f".s{{color:#c98a00}}.m{{color:#777;font-size:.9em}}</style><h1>{title}</h1>"
                  f"<p class=m>{len(rows)} game{'s' * (len(rows) != 1)} · exported {stamp}</p>"]
         for r in rows:
             notes = html_escape(r["notes"]).replace("\n", "<br>")
@@ -879,22 +950,23 @@ def export_reviews(path, entries):
                          f"{' · last ' + r['last_played'] if r['last_played'] else ''}</p><p>{notes}</p>")
         text = "\n".join(parts)
     elif ext == ".txt":
-        lines = [f"Game reviews — {len(rows)} games — exported {stamp}", ""]
+        lines = [f"{title} — {len(rows)} games — exported {stamp}", ""]
         for r in rows:
-            lines.append(f"{r['name']}  {stars(r['rating']) if r['rating'] else '(no rating)'}")
+            unrated = "(no rating)"
+            lines.append(f"{r['name']}  {stars(r['rating']) if r['rating'] else unrated}")
             lines.append(f"  {r['engine']} · {r['play_time']} · {r['sessions']} session{'s' * (r['sessions'] != 1)}"
-                         + (f" · last played {r['last_played']}" if r["last_played"] else ""))
+                         + (" · last played {last_played}".format(last_played=r['last_played']) if r["last_played"] else ""))
             for line in (r["notes"] or "").splitlines():
                 lines.append("  " + line)
             lines.append("")
         text = "\n".join(lines)
     else:                                                  # Markdown (default)
-        lines = ["# Game reviews", "", f"{len(rows)} game{'s' * (len(rows) != 1)} · exported {stamp}", ""]
+        lines = [f"# {title}", "", f"{len(rows)} game{'s' * (len(rows) != 1)} · exported {stamp}", ""]
         for r in rows:
             lines.append(f"## {r['name']}" + (f"  {stars(r['rating'])}" if r["rating"] else ""))
             meta = [r["engine"], r["play_time"], f"{r['sessions']} session{'s' * (r['sessions'] != 1)}"]
             if r["last_played"]:
-                meta.append(f"last played {r['last_played']}")
+                meta.append("last played {last_played}".format(last_played=r['last_played']))
             if r["tags"]:
                 meta.append(" ".join("#" + t for t in r["tags"]))
             lines += [f"*{' · '.join(m for m in meta if m)}*", ""]
@@ -927,7 +999,7 @@ RTP_CACHE = CACHE_DIR / "rtp"
 WINETRICKS_SETS = {
     "vc_new": ("Visual C++ 2015–2022", ["vcrun2022"]),
     "vc_old": ("Visual C++ 2005–2013", ["vcrun2005", "vcrun2008", "vcrun2010", "vcrun2012", "vcrun2013"]),
-    "jpfonts": ("Japanese / CJK fonts", ["cjkfonts"]),
+    "jpfonts": (QT_TR_NOOP("Japanese / CJK fonts"), ["cjkfonts"]),
 }
 
 
@@ -944,11 +1016,11 @@ def download_rtp(key):
         target = core.extract_once(file, RTP_CACHE / key)
     except zipfile.BadZipFile:
         file.unlink(missing_ok=True)
-        raise RuntimeError(f"{file.name} is damaged; it was deleted, try again")
+        raise RuntimeError(tr("{name} is damaged; it was deleted, try again").format(name=file.name))
     exes = [p for p in target.rglob("*") if p.suffix.lower() == ".exe"]
     setup = [p for p in exes if p.stem.lower() == "setup"] or exes
     if not setup:
-        raise RuntimeError(f"No installer found in {file.name}")
+        raise RuntimeError(tr("No installer found in {name}").format(name=file.name))
     return sorted(setup, key=lambda p: len(p.parts))[0]
 
 

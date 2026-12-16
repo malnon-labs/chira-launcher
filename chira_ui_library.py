@@ -1,12 +1,14 @@
 """Library tab: list/cards, filters, sticky headers, reviews, names, tags and cover fetching."""
 import os
 
+from chira_i18n import date_format, tr  # noqa: E402
 from chira_common import *  # noqa: F401,F403
 from chira_dialogs import *  # noqa: F401,F403
 from PySide6.QtCore import QPointF, QRect, QStandardPaths
-from PySide6.QtGui import QFontMetrics, QLinearGradient, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QFontMetrics, QLinearGradient, QPainterPath, QPen
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 from chira_icons import menu_icon
+import chira_search as search
 
 
 CARD_MX, CARD_TOP, CARD_BOTTOM = 3, 2, 7     # room around a card for its shadow (item rect = card + these)
@@ -15,6 +17,7 @@ CARD_TEXT_H = 46      # title + one detail line under the cover
 CARD_COVER_W, CARD_COVER_H = 3, 2     # cover shape on cards (most covers are 4:3 to 16:9)
 CARD_PAD = CARD_MX    # kept for callers: the smallest card is the cover width + 2 * CARD_PAD
 CARD_ROLE = Qt.UserRole + 1     # dict with what a card shows (title, sub, badges)
+ICON_ROLE = Qt.UserRole + 2     # (width, height, fill) of the row's cover, decoded when it is first painted
 STATUS_COLOURS = {"playing": None, "completed": "#3fb36b", "dropped": "#8a8a8a"}
 HOVER_MS = 120
 
@@ -97,6 +100,7 @@ class CardDelegate(QStyledItemDelegate):
         self.scaled = {}            # icon key -> pixmap at the current cover size
         self.scaled_size = None
         self.shadows = {}
+        self.painting = False
         self.hover_path = None
         self.progress = {}          # path -> 0..1 hover amount (animated)
         self.timer = QTimer(self)
@@ -227,6 +231,21 @@ class CardDelegate(QStyledItemDelegate):
                          QPointF(body.right() - radius, body.top() + 1.5))
         painter.restore()
 
+    def cover_for(self, index):
+        """The row's cover icon, or None. Only painting asks, so a big library opens without decoding any."""
+        entry = self.window.library.get(index.data(Qt.UserRole) or "")
+        if entry is None or index.data(ICON_ROLE) is None:
+            return None
+        width, height, fill, stamp = index.data(ICON_ROLE)
+        return self.window.icon_for(entry, QSize(width, height), fill=fill, stamp=stamp)
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if self.painting:                   # list rows (drawn by Qt): the cover in place of the blank
+            icon = self.cover_for(index)
+            if icon is not None:
+                option.icon = icon
+
     def paint_row_hover(self, painter, option, index):
         amount = self.hover_amount(index)
         if amount <= 0 or option.state & QStyle.State_Selected:
@@ -243,6 +262,13 @@ class CardDelegate(QStyledItemDelegate):
         painter.restore()
 
     def paint(self, painter, option, index):
+        self.painting = True
+        try:
+            self.paint_item(painter, option, index)
+        finally:
+            self.painting = False
+
+    def paint_item(self, painter, option, index):
         if not self.is_card(index):
             if index.data(Qt.UserRole):
                 self.paint_row_hover(painter, option, index)
@@ -299,8 +325,8 @@ class CardDelegate(QStyledItemDelegate):
         top.addRect(QRectF(cover))
         painter.setClipPath(shape.intersected(top))
         painter.fillRect(cover, QColor(0, 0, 0, 90))
-        icon = index.data(Qt.DecorationRole)
-        if isinstance(icon, QIcon) and not icon.isNull():
+        icon = self.cover_for(index)
+        if icon is not None and not icon.isNull():
             pm = self.cover_pixmap(icon, cover.size())
             painter.drawPixmap(cover.x() + (cover.width() - pm.width()) // 2,
                                cover.y() + (cover.height() - pm.height()) // 2, pm)
@@ -395,6 +421,43 @@ class CardDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class ExportDialog(QDialog):
+    """Library ⋯ → Export library: which games, and in which format (CSV unless another was used last)."""
+
+    def __init__(self, parent, games, reviewed, last_format):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Export library"))
+        self.setMinimumWidth(420)
+        box = QVBoxLayout(self)
+        box.setSpacing(8)
+        box.addWidget(QLabel(tr("Games")))
+        self.which = QComboBox()
+        self.which.addItem(tr("All games ({count})").format(count=games))
+        if reviewed:
+            self.which.addItem(tr("Only reviewed ({count})").format(count=reviewed))
+            self.which.setToolTip(tr("All games includes removed ones. Reviewed means it has a rating or notes."))
+        box.addWidget(self.which)
+        box.addWidget(QLabel(tr("Format")))
+        self.format = QComboBox()
+        for name, ext in ((tr("CSV spreadsheet"), "csv"), (tr("Web page"), "html"), (tr("Markdown"), "md"),
+                          (tr("Plain text"), "txt"), (tr("JSON"), "json"), (tr("XML"), "xml")):
+            self.format.addItem(f"{name} (.{ext})", ext)
+        self.format.setCurrentIndex(max(self.format.findData(last_format), 0))
+        box.addWidget(self.format)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton(tr("Cancel"))
+        cancel.clicked.connect(self.reject)
+        go = set_role(QPushButton(tr("Export")), "primary")
+        go.setDefault(True)
+        go.clicked.connect(self.accept)
+        for button in (cancel, go):
+            button.setMinimumSize(120, 34)
+            row.addWidget(button)
+        box.addSpacing(6)
+        box.addLayout(row)
+
+
 class LibraryMixin:
     """Methods of Launcher (mixed in; self is the Launcher window)."""
 
@@ -454,14 +517,14 @@ class LibraryMixin:
             self.empty_box.hide()
             return
         if not total:
-            title, hint, button, action = ("No games yet", "Add a folder of games, or drop a game's .exe on the "
-                                           "window.", "Add folder…", self.add_folder)
+            title, hint, button, action = (tr("No games yet"), tr("Add a folder of games, or drop a game's .exe on "
+                                                              "the window."), tr("Add folder…"), self.add_folder)
         elif text:
-            title, hint, button, action = (f"Nothing found for “{text}”", "Check the spelling or try a shorter "
-                                           "name.", "Clear search", self.search_edit.clear)
+            title, hint, button, action = (tr("Nothing found for “{text}”").format(text=text), tr("Check the spelling or try a shorter "
+                                              "name."), tr("Clear search"), self.search_edit.clear)
         else:
-            title, hint, button, action = ("No games match the filters", "Hidden games and filters can hide "
-                                           "everything.", "Clear filters", self.clear_all_filters)
+            title, hint, button, action = (tr("No games match the filters"), tr("Hidden games and filters can hide "
+                                              "everything."), tr("Clear filters"), self.clear_all_filters)
         self.empty_title.setText(title)
         self.empty_hint.setText(hint)
         self.empty_button.setText(button)
@@ -556,7 +619,7 @@ class LibraryMixin:
 
     def fill_library_item(self, item, entry, cards, sort, size):
         """Text, icon, colours and tooltip of one library row / card."""
-        missing = "  ⚠ exe missing" if not os.path.isfile(entry["path"]) else ""
+        missing = tr("  ⚠ exe missing") if not os.path.isfile(entry["path"]) else ""
         tags = " ".join(f"#{t}" for t in entry.get("tags", []))
         liked, disliked = self.tag_marks(entry)
         rating = int(entry.get("rating") or 0)
@@ -568,13 +631,13 @@ class LibraryMixin:
             if status != "not_started":
                 badges.append((lib.STATUS_NAMES[status], STATUS_COLOURS.get(status)))
             if self.play_now.get(entry["path"]):
-                badges.append(("Running", theme.color("success")))
+                badges.append((tr("Running"), theme.color("success")))
             if missing:
-                badges.append(("Exe missing", theme.color("danger")))
+                badges.append((tr("Exe missing"), theme.color("danger")))
             if entry.get("hidden"):
-                badges.append(("Hidden", "#8a8a8a"))
+                badges.append((tr("Hidden"), "#8a8a8a"))
             if entry.get("cover_suggestion") and not self.library.cover(entry["path"]):
-                badges.append(("Cover?", theme.color("accent")))
+                badges.append((tr("Cover?"), theme.color("accent")))
             sub = [entry.get("engine", "?").split(" · ")[0]]
             if sort != "folder" and entry.get("group"):
                 sub.insert(0, entry["group"])
@@ -590,7 +653,7 @@ class LibraryMixin:
                 "sub": " · ".join(sub),
                 "badges": badges,
                 "bottom_left": "★" * rating if rating else "",
-                "bottom_right": lib.ago(last) if last else "Not played yet",
+                "bottom_right": lib.ago(last) if last else tr("Not played yet"),
                 "dim": bool(entry.get("hidden") or missing),
             })
             item.setSizeHint(QSize())             # the card delegate sizes cards
@@ -609,16 +672,18 @@ class LibraryMixin:
             if disliked:
                 details.append("✕ " + ", ".join(disliked[:3]))
             if entry.get("cover_suggestion") and not self.library.cover(entry["path"]):
-                details.append("cover suggestion to check")
+                details.append(tr("cover suggestion to check"))
             if sort != "folder":
                 details.insert(0, entry.get("group", ""))
             label = f"{entry['name']}{missing}{hidden}\n" + " · ".join(details) + (f"   {tags}" if tags else "")
         item.setText(label)
         if cards:     # made 1.5x the smallest card, since cards stretch; cropped to the card's cover shape
             w = size.width() * 3 // 2
-            item.setIcon(self.icon_for(entry, QSize(w, w * CARD_COVER_H // CARD_COVER_W), fill=True))
+            spec = (w, w * CARD_COVER_H // CARD_COVER_W, True)
         else:
-            item.setIcon(self.icon_for(entry, size))
+            spec = (size.width(), size.height(), False)
+        item.setData(ICON_ROLE, (*spec, self.cover_stamp(entry)))      # painting then reads no disk
+        item.setIcon(self.blank_icon(spec[0], spec[1]))         # keeps the row's room for the cover
         item.setData(Qt.UserRole, entry["path"])
         fg = QColor(theme.color('danger_text')) if missing else self.palette().text().color()
         if entry.get("hidden") or disliked:
@@ -635,7 +700,7 @@ class LibraryMixin:
         original = ""
         if entry.get("name_original") and entry.get("name_original") != entry["name"]:
             original = f"\n{entry['name_original']}"
-        running = " · ● running" if self.play_now.get(entry["path"]) else ""
+        running = " · " + tr("● running") if self.play_now.get(entry["path"]) else ""
         item.setToolTip(f"{entry['name']}{original}\n{lib.STATUS_NAMES[lib.status_of(entry)]} · "
                         f"{(entry.get('engine') or '?').split(' · ')[0]} · "
                         f"{lib.ago(entry.get('last_played'))}{running}"
@@ -656,26 +721,39 @@ class LibraryMixin:
             it = v.item(i)
             if it.data(Qt.UserRole) == entry["path"]:
                 self.fill_library_item(it, entry, *self.library_item_args())
+                v.viewport().update()          # a new cover changes none of the item's data
                 break
         if self.game and entry["path"] == str(self.game):
             self.update_hero()
 
     ICON_CACHE_MAX = 2000
 
-    def icon_for(self, entry, size, fill=False):
+    def blank_icon(self, width, height):
+        if getattr(self, "blank_size", None) != (width, height):
+            pixmap = QPixmap(width, height)
+            pixmap.fill(Qt.transparent)
+            self.blank, self.blank_size = QIcon(pixmap), (width, height)
+        return self.blank
+
+    def cover_stamp(self, entry):
+        """When the game's cover file was written; 0 without one."""
         cover = self.library.cover(entry["path"])
         try:
-            mtime = cover.stat().st_mtime if cover else None
+            return cover.stat().st_mtime if cover else 0
         except OSError:
-            mtime = None
+            return 0
+
+    def icon_for(self, entry, size, fill=False, stamp=None):
+        mtime = self.cover_stamp(entry) if stamp is None else stamp
         if getattr(self, "icons_size", None) != (size.width(), size.height()):
             self.icons.clear()                  # icons of other sizes are never shown again
             self.icons_size = (size.width(), size.height())
-        key = (entry["path"], mtime, entry["name"] if not cover else "", fill)
+        key = (entry["path"], mtime, entry["name"] if not mtime else "", fill)
         icon = self.icons.pop(key, None)
         if icon is None:
             make = cover_fill_icon if fill else cover_icon
-            icon = (make(cover, size) if cover else None) or placeholder_icon(entry["name"], size)
+            icon = (make(lib.cover_path(entry["path"]), size) if mtime else None) \
+                or placeholder_icon(entry["name"], size)
             while len(self.icons) >= self.ICON_CACHE_MAX:
                 self.icons.pop(next(iter(self.icons)))
         self.icons[key] = icon                   # most recently used last
@@ -722,14 +800,16 @@ class LibraryMixin:
         wanted = self.profiles.get("ui", {}).get("tag")
         self.loading_view = True
         self.tag_combo.clear()
-        self.tag_combo.addItem("All tags", None)
-        self.tag_combo.addItem("Untagged", "__none__")
+        self.tag_combo.addItem(tr("All tags"), None)
+        self.tag_combo.addItem(tr("Untagged"), "__none__")
         for tag in self.all_tags():
             self.tag_combo.addItem(f"#{tag}", tag)
         self.tag_combo.setCurrentIndex(max(self.tag_combo.findData(wanted), 0))
         self.loading_view = False
 
     def refresh_library(self, *_):
+        if hasattr(self, "history_page") and self.history_page.isVisible():
+            self.history_page.refresh()
         if hasattr(self, "tabs"):
             self.update_game_cover()       # covers change through the library (fetch, picker, remove)
         if not hasattr(self, "tag_combo"):
@@ -777,16 +857,15 @@ class LibraryMixin:
         entries = []
         for entry in self.library.games.values():
             tags = entry.get("tags", [])
-            site = " ".join(t for ts in visible_site_tags(entry).values() for t in ts)
-            haystack = f"{entry['name']} {entry['path']} {entry.get('engine', '')} {' '.join(tags)} {site}".lower()
-            if text and not all(word in haystack for word in text.split()):
-                continue
             if tag_filter == "__none__" and tags or tag_filter not in (None, "__none__") \
                     and tag_filter not in tags:
                 continue
             if not self.passes_filters(entry):
                 continue
             entries.append(entry)
+        if text:        # after the filters: a game that isn't shown must not decide what counts as a typo
+            hits = search.matches(text, [search.haystack(e, game_tags(e)) for e in entries])
+            entries = [e for e, hit in zip(entries, hits) if hit]
 
         played = lambda e: -(e.get("last_played") or 0)     # noqa: E731
         if sort == "folder":
@@ -821,7 +900,10 @@ class LibraryMixin:
             when = lambda e: e.get("folder_date") or e.get("added") or 0        # noqa: E731
             groups = {}
             for e in entries:
-                day = datetime.fromtimestamp(when(e)).strftime("%Y-%m-%d · %a") if when(e) else "Unknown"
+                day = tr("Unknown")
+                if when(e):
+                    then = datetime.fromtimestamp(when(e))
+                    day = f"{then:%Y-%m-%d} · {date_format(then, 'ddd')}"
                 groups.setdefault(day, []).append(e)
             ordered = [(g, sorted(groups[g], key=lambda e: -when(e)))
                        for g in sorted(groups, reverse=True)]
@@ -830,7 +912,7 @@ class LibraryMixin:
             for e in entries:
                 n = int(e.get("rating") or 0)
                 groups.setdefault(n, []).append(e)
-            ordered = [("★" * n + "☆" * (5 - n) if n else "Not rated", sorted(groups[n], key=lambda e: e["name"].lower()))
+            ordered = [("★" * n + "☆" * (5 - n) if n else tr("Not rated"), sorted(groups[n], key=lambda e: e["name"].lower()))
                        for n in sorted(groups, reverse=True)]
         else:
             key = {"played": lambda e: (played(e), e["name"].lower()),
@@ -881,9 +963,9 @@ class LibraryMixin:
             QTimer.singleShot(0, lambda: bar.setValue(keep_scroll) if bar.value() != keep_scroll else None)
         view.setUpdatesEnabled(True)
         n_active = self.active_filter_count()
-        self.filter_button.setText(f"Filter ● {n_active}" if n_active else "Filter")
+        self.filter_button.setText(tr("Filter ● {n_active}").format(n_active=n_active) if n_active else tr("Filter"))
         self.filter_button.setMinimumWidth(max(self.filter_button.minimumWidth(),
-                                               self.filter_button.fontMetrics().horizontalAdvance("Filter ● 99") + 26))
+                                               self.filter_button.fontMetrics().horizontalAdvance(tr("Filter ● 99")) + 26))
         QTimer.singleShot(0, self.update_sticky_header)
         total = len(self.library.games)
         shown = len(entries)
@@ -891,7 +973,7 @@ class LibraryMixin:
         self.update_search_count(shown, total)
         self.update_empty_box(shown, total)
         # The count is in the search field; the tab keeps one width so the tabs to its right never move.
-        self.tabs.setTabText(self.tabs.indexOf(self.library_page), "Library")
+        self.tabs.setTabText(self.tabs.indexOf(self.library_page), tr("Library"))
 
     # ------------------------------------------------------
     # Reviews: rating + notes + play info (Game tab)
@@ -928,14 +1010,14 @@ class LibraryMixin:
             return
         parts = []
         if entry.get("first_played"):
-            parts.append(f"First {date_text(entry['first_played'])}")
+            parts.append(tr("First {date_text}").format(date_text=date_text(entry['first_played'])))
         elif entry.get("last_played"):
-            parts.append("First: before tracking")
+            parts.append(tr("First: before tracking"))
         if entry.get("last_played"):
-            parts.append(f"last {date_text(entry['last_played'])}")
+            parts.append(tr("last played {ago}").format(ago=date_text(entry['last_played'])))
         if entry.get("play_count"):
             parts.append(play_stats(entry))
-        self.hero_facts.setToolTip(" · ".join(parts) if parts else "Never played")
+        self.hero_facts.setToolTip(" · ".join(parts) if parts else tr("Never played"))
 
     def set_rating(self, n, entry=None):
         entry = entry or self.review_entry(create=True)
@@ -1003,49 +1085,58 @@ class LibraryMixin:
             self.library.save()
             self.refresh_library()
             self.update_play_info()
-            self.set_status(f"Play time of {entry['name']} set to {duration_text(entry['play_seconds'])}", "ok")
+            self.set_status(tr("Play time of {name} set to {duration_text}"
+                            ).format(name=entry['name'], duration_text=duration_text(entry['play_seconds'])), "ok")
         dialog.deleteLater()
 
-    def export_reviews_dialog(self):
-        games = list(self.library.games.values())
+    def export_library_dialog(self):
+        games = self.library.history_entries()
         reviewed = [e for e in games if e.get("rating") or (e.get("notes") or "").strip()]
-        if not reviewed:
-            QMessageBox.information(self, "Export reviews", "No game has a rating or notes yet.\n"
-                                    "Rate a game with the stars on the Game tab, or right-click → Rating.")
-            return
-        box = QMessageBox(QMessageBox.Question, "Export reviews",
-                          f"{len(reviewed)} {'game has' if len(reviewed) == 1 else 'games have'} a rating or "
-                          f"notes. Export only those, or every game in the library ({len(games)})?", parent=self)
-        only = set_role(box.addButton(f"Reviewed ({len(reviewed)})", QMessageBox.AcceptRole), "primary")
-        every = box.addButton(f"All games ({len(games)})", QMessageBox.AcceptRole)
-        box.addButton(QMessageBox.Cancel)
-        box.exec()
-        if box.clickedButton() not in (only, every):
-            return
-        chosen = reviewed if box.clickedButton() is only else games
-        filters = ("Markdown (*.md);;Plain text (*.txt);;JSON (*.json);;CSV spreadsheet (*.csv);;"
-                   "XML (*.xml);;Web page (*.html)")
         ui = self.profiles.setdefault("ui", {})
-        start = ui.get("export_path") or str(HOME / f"game-reviews-{datetime.now():%Y-%m-%d}.md")
-        path, chosen_filter = QFileDialog.getSaveFileName(self, "Export reviews", start, filters)
+        dialog = ExportDialog(self, len(games), len(reviewed), ui.get("export_format"))
+        accepted = dialog.exec() == QDialog.Accepted
+        only, fmt, label = dialog.which.currentIndex() == 1, dialog.format.currentData(), dialog.format.currentText()
+        dialog.deleteLater()
+        if not accepted:
+            return
+        chosen = reviewed if only else games
+        stem = "game-reviews" if only else "game-library"
+        folder = Path(ui["export_path"]).parent if ui.get("export_path") else HOME
+        start = str(folder / f"{stem}-{datetime.now():%Y-%m-%d}.{fmt}")
+        path, _ = QFileDialog.getSaveFileName(self, tr("Export library"), start, f"{label} (*.{fmt})")
         if not path:
             return
-        ext = re.search(r"\*(\.\w+)", chosen_filter or "")
-        if not Path(path).suffix and ext:
-            path += ext.group(1)
+        if Path(path).suffix.lower() != f".{fmt}":          # "games 16.12" is a name, not a file type
+            typed, n = path, 2
+            path = f"{typed}.{fmt}"
+            while os.path.exists(path):                     # the save window only asked about the typed name
+                path, n = f"{typed} ({n}).{fmt}", n + 1
         try:
-            n = export_reviews(path, chosen)
+            n = export_reviews(path, chosen, "Game reviews" if only else "Game library")
         except OSError as error:
-            QMessageBox.warning(self, "Export failed", str(error))
+            QMessageBox.warning(self, tr("Export failed"), str(error))
             return
-        ui["export_path"] = str(Path(path).with_name(f"game-reviews-{datetime.now():%Y-%m-%d}{Path(path).suffix}"))
+        ui["export_path"] = path
+        ui["export_format"] = fmt
         write_json(PROFILES_FILE, self.profiles)
-        self.set_status(f"Exported {n} game{'s' * (n != 1)} to {short_path(path)}", "ok")
+        self.set_status(tr("Exported {n} game{s} to {short_path}"
+                        ).format(n=n, s='s' * (n != 1), short_path=short_path(path)), "ok")
 
     def play_report(self):
-        dialog = PlayReportDialog(self, list(self.library.games.values()))
-        dialog.exec()
-        dialog.deleteLater()
+        self.history_page.report.anchor = datetime.now()
+        self.history_page.show_view(1)
+        self.tabs.setCurrentWidget(self.history_page)
+
+    def history_cleared(self, ok):
+        self.refresh_library()
+        self.fill_game_combo_keep()
+        if self.game:
+            self.update_play_info()
+        self.undo_action.setEnabled(bool(self.library.undo))
+        if ok:
+            self.set_status(tr("Removed from history"), "ok")
+        else:
+            self.set_status(tr("The history could not be fully removed: a file can't be written"), "bad")
 
     # ------------------------------------------------------
     # Hidden games, filters, random pick, tag preferences
@@ -1060,8 +1151,8 @@ class LibraryMixin:
         self.library.save()
         self.refresh_library()
         n = len(entries)
-        self.set_status((f"Hid {n} game{'s' * (n > 1)} (Filter → Show hidden games)" if hide
-                         else f"{n} game{'s' * (n > 1)} visible again"), "ok")
+        self.set_status((tr("Hid {n} game{s} (Filter → Show hidden games)").format(n=n, s='s' * (n > 1)) if hide
+                         else tr("{n} game{s} visible again").format(n=n, s='s' * (n > 1))), "ok")
 
     def filters(self):
         f = self.profiles.setdefault("ui", {}).setdefault("filters", {})
@@ -1152,41 +1243,41 @@ class LibraryMixin:
             self.refresh_library()
 
         played = sum(1 for e in games if e.get("play_count") or e.get("last_played"))
-        m.addSection("Show only")
-        toggle("Unplayed", f["played"] == "unplayed", lambda on: set_played("unplayed", on), len(games) - played)
-        toggle("Played", f["played"] == "played", lambda on: set_played("played", on), played)
-        toggle("Rated ★", "rated" in f["only"], lambda on: set_only("rated", on),
+        m.addSection(tr("Show only"))
+        toggle(tr("Unplayed"), f["played"] == "unplayed", lambda on: set_played("unplayed", on), len(games) - played)
+        toggle(tr("Played"), f["played"] == "played", lambda on: set_played("played", on), played)
+        toggle(tr("Rated ★"), "rated" in f["only"], lambda on: set_only("rated", on),
                sum(1 for e in games if e.get("rating")))
-        toggle("With notes 📝", "notes" in f["only"], lambda on: set_only("notes", on),
+        toggle(tr("With notes 📝"), "notes" in f["only"], lambda on: set_only("notes", on),
                sum(1 for e in games if (e.get("notes") or "").strip()))
-        toggle("With a liked tag ♥", "liked" in f["only"], lambda on: set_only("liked", on))
-        toggle("Exe missing ⚠", "missing" in f["only"], lambda on: set_only("missing", on),
+        toggle(tr("With a liked tag ♥"), "liked" in f["only"], lambda on: set_only("liked", on))
+        toggle(tr("Exe missing ⚠"), "missing" in f["only"], lambda on: set_only("missing", on),
                sum(1 for e in games if not os.path.isfile(e["path"])))
         sim = sum(1 for e in games if engines.VR_SIMULATOR in (e.get("engine") or "").split(" · "))
-        act = toggle("VR games playable without a headset 🥽", "vr_simulator" in f["only"],
+        act = toggle(tr("VR games playable without a headset 🥽"), "vr_simulator" in f["only"],
                      lambda on: set_only("vr_simulator", on), sim)
-        act.setToolTip("Unity VR games that ship Unity's built-in VR simulator: with VR mode Off they can start "
-                       "it and play on the desktop (W A S D, right-drag to look, click to select). Library → ⋯ → "
-                       "Re-detect engines finds it in games added before.")
-        m.addSection("Status")
+        act.setToolTip(tr("Unity VR games that ship Unity's built-in VR simulator: with VR mode Off they can "
+                          "start it and play on the desktop (W A S D, right-drag to look, click to select). "
+                          "Library → ⋯ → Re-detect engines finds it in games added before."))
+        m.addSection(tr("Status"))
         for key, name in lib.STATUSES:
             toggle(name, key in f["status"], lambda on, key=key: set_status_filter(key, on),
                    sum(1 for e in games if lib.status_of(e) == key))
-        m.addSection("Engine")
+        m.addSection(tr("Engine"))
         counts = {}
         for e in games:
             counts[self.engine_family(e)] = counts.get(self.engine_family(e), 0) + 1
         for name in sorted(counts, key=lambda n: (-counts[n], n.lower())):
             toggle(name, name in f["engines"], lambda on, name=name: set_engine(name, on), counts[name])
-        m.addSection("More")
-        toggle("Hide games with a disliked tag ✕", f["hide_disliked"], lambda on: set_flag("hide_disliked", on))
-        toggle("Show hidden games", self.show_hidden, set_show_hidden,
+        m.addSection(tr("More"))
+        toggle(tr("Hide games with a disliked tag ✕"), f["hide_disliked"], lambda on: set_flag("hide_disliked", on))
+        toggle(tr("Show hidden games"), self.show_hidden, set_show_hidden,
                sum(1 for e in games if e.get("hidden")))
         hidden = [e for e in games if e.get("hidden")]
         if hidden:
-            m.addAction(menu_icon("eye"), f"Unhide all {len(hidden)} hidden games", lambda: self.set_hidden(hidden, False))
+            m.addAction(menu_icon("eye"), tr("Unhide all {count} hidden games").format(count=len(hidden)), lambda: self.set_hidden(hidden, False))
         m.addSeparator()
-        clear = m.addAction("Clear all filters")
+        clear = m.addAction(tr("Clear all filters"))
         clear.setEnabled(self.active_filter_count() > 0)
         clear.triggered.connect(self.clear_filters)
 
@@ -1201,7 +1292,7 @@ class LibraryMixin:
         items = [view.item(i) for i in range(view.count()) if view.item(i).data(Qt.UserRole)
                  and os.path.isfile(view.item(i).data(Qt.UserRole))]
         if not items:
-            self.set_status("No games shown to pick from", "warn")
+            self.set_status(tr("No games shown to pick from"), "warn")
             return
         current = view.currentItem()
         pool = [i for i in items if i is not current] or items
@@ -1209,9 +1300,10 @@ class LibraryMixin:
         view.clearSelection()
         view.setCurrentItem(item)
         view.scrollToItem(item, QAbstractItemView.PositionAtCenter)
-        self.select_game(item.data(Qt.UserRole), bump=False)
+        self.select_game(item.data(Qt.UserRole))
         entry = self.library.get(item.data(Qt.UserRole))
-        self.set_status(f"🎲 {entry['name'] if entry else 'Picked'} — press Launch to play", "ok")
+        self.set_status(tr("🎲 {value} — press Launch to play"
+                        ).format(value=entry['name'] if entry else tr('Picked')), "ok")
 
     def tag_prefs(self):
         tp = self.profiles.setdefault("ui", {}).setdefault("tag_prefs", {})
@@ -1231,8 +1323,8 @@ class LibraryMixin:
                 key = next((k for k in counts if k.lower() == t.lower()), t)
                 counts[key] = counts.get(key, 0) + 1
         if not counts:
-            QMessageBox.information(self, "Tag preferences", "No tags yet: add tags (right-click → Tags…) or let "
-                                    "the library fetch site tags first.")
+            QMessageBox.information(self, tr("Tag preferences"), tr("No tags yet: add tags (right-click → Tags…) or "
+                                                                "let the library fetch site tags first."))
             return
         tp = self.profiles.setdefault("ui", {}).setdefault("tag_prefs", {})
         dialog = TagPrefsDialog(self, counts, tp.get("liked", []), tp.get("disliked", []))
@@ -1240,7 +1332,8 @@ class LibraryMixin:
             tp["liked"], tp["disliked"] = dialog.result_lists()
             write_json(PROFILES_FILE, self.profiles)
             self.refresh_library()
-            self.set_status(f"Tag preferences saved: {len(tp['liked'])} liked, {len(tp['disliked'])} disliked", "ok")
+            self.set_status(tr("Tag preferences saved: {count} liked, {count2} disliked"
+                            ).format(count=len(tp['liked']), count2=len(tp['disliked'])), "ok")
         dialog.deleteLater()
 
     # ------------------------------------------------------
@@ -1279,7 +1372,7 @@ class LibraryMixin:
             n = sum(1 for e in self.library.games.values() if before.get(e["path"]) != e["name"])
             self.refresh_library()
             self.fill_game_combo_keep()
-            self.set_status(f"Name rules saved · {n} games renamed", "ok")
+            self.set_status(tr("Name rules saved · {n} games renamed").format(n=n), "ok")
         dialog.deleteLater()
 
     # ------------------------------------------------------
@@ -1370,9 +1463,8 @@ class LibraryMixin:
             return
         win = QColor(self.palette().window().color())
         win.setAlphaF(0.94)
-        sheet = (f"background: rgba({win.red()},{win.green()},{win.blue()},{win.alphaF():.2f});"
-                 f"color: {self.palette().highlight().color().name()}; font-weight: 600;"
-                 f"padding: 3px 6px; border-bottom: 1px solid {theme.color('border_subtle')};")
+        sheet = (("background: rgba({red},{green},{blue},{alphaF:.2f});color: {name}; font-weight: "
+                    "600;padding: 3px 6px; border-bottom: 1px solid {color};").format(red=win.red(), green=win.green(), blue=win.blue(), alphaF=win.alphaF(), name=self.palette().highlight().color().name(), color=theme.color('border_subtle')))
         if label.styleSheet() != sheet:
             label.setStyleSheet(sheet)
         label.setText(header.text())
@@ -1398,7 +1490,7 @@ class LibraryMixin:
         if QApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
             return
         if str(self.game) != path:
-            self.select_game(path, bump=False)
+            self.select_game(path)
 
     def library_current_changed(self, item, _previous=None):
         """Moving through the list with the keyboard picks the game too (a click goes to library_clicked).
@@ -1406,7 +1498,7 @@ class LibraryMixin:
         path = item.data(Qt.UserRole) if item else None
         if (path and self.library_list.hasFocus() and str(self.game) != path
                 and os.path.isfile(path)):
-            self.select_game(path, bump=False)
+            self.select_game(path)
 
     def library_double_clicked(self, item):
         """A double-click opens the game's page (Launch is on the page and in the right-click menu)."""
@@ -1417,7 +1509,7 @@ class LibraryMixin:
     def library_launch(self, item):
         path = item.data(Qt.UserRole)
         if path and os.path.isfile(path):
-            self.select_game(path, bump=False)
+            self.select_game(path)
             self.launch_game()
 
     def library_menu(self, position):
@@ -1432,50 +1524,51 @@ class LibraryMixin:
             selected = [entry]
         menu = QMenu(self)
         hide_all = not all(e.get("hidden") for e in selected)
-        hide_text = ("Hide" if hide_all else "Unhide") + (f" {len(selected)} games" if len(selected) > 1 else "")
+        hide_text = (tr("Hide") if hide_all else tr("Unhide")) + (" " + tr("{count} games").format(count=len(selected)) if len(selected) > 1 else "")
         if len(selected) > 1:
-            menu.addAction(menu_icon("tag"), f"Tags for {len(selected)} games…", lambda: self.edit_tags(selected))
+            menu.addAction(menu_icon("tag"), tr("Tags for {count} games…").format(count=len(selected)), lambda: self.edit_tags(selected))
             self.add_status_menu(menu, selected)
             menu.addAction(menu_icon("eye-off" if hide_all else "eye"), hide_text,
                            lambda: self.set_hidden(selected, hide_all))
-            menu.addAction(menu_icon("trash"), f"Remove {len(selected)} games from library…",
+            menu.addAction(menu_icon("trash"), tr("Remove {count} games from library…"
+                                               ).format(count=len(selected)),
                            lambda: self.remove_entries(selected))
             menu.exec(self.library_list.viewport().mapToGlobal(position))
             return
-        menu.addAction(menu_icon("play"), "Launch", lambda: self.library_launch(item))
+        menu.addAction(menu_icon("play"), tr("Launch"), lambda: self.library_launch(item))
         self.add_launch_with_menu(menu, path)
         self.add_name_menu(menu, entry)
-        menu.addAction(menu_icon("tag"), "Tags…", lambda: self.edit_tags([entry]))
+        menu.addAction(menu_icon("tag"), tr("Tags…"), lambda: self.edit_tags([entry]))
         self.add_status_menu(menu, [entry])
-        rate = menu.addMenu(menu_icon("star"), "Rating")
+        rate = menu.addMenu(menu_icon("star"), tr("Rating"))
         for n in range(6):
-            act = rate.addAction(("★" * n + "☆" * (5 - n)) if n else "No rating",
+            act = rate.addAction(("★" * n + "☆" * (5 - n)) if n else tr("No rating"),
                                  lambda n=n: self.set_rating(n, entry))
             act.setCheckable(True)
             act.setChecked(int(entry.get("rating") or 0) == n)
-        menu.addAction(menu_icon("clock"), "Edit play time…", lambda: self.edit_play_time(entry))
+        menu.addAction(menu_icon("clock"), tr("Edit play time…"), lambda: self.edit_play_time(entry))
         menu.addAction(menu_icon("eye-off" if hide_all else "eye"), hide_text,
                        lambda: self.set_hidden([entry], hide_all))
         menu.addSeparator()
-        menu.addAction(menu_icon("image"), "Find cover && name…", lambda: self.find_cover(entry))
+        menu.addAction(menu_icon("image"), tr("Find cover && name…"), lambda: self.find_cover(entry))
         if entry.get("cover_suggestion") and not self.library.cover(path):
-            menu.addAction(menu_icon("image"), "Suggested cover…", lambda: self.check_suggested_cover(entry))
+            menu.addAction(menu_icon("image"), tr("Suggested cover…"), lambda: self.check_suggested_cover(entry))
         if (entry.get("cover_page") or {}).get("link") and self.library.cover(path):
-            menu.addAction(menu_icon("globe"), "Open the cover's page ↗",
+            menu.addAction(menu_icon("globe"), tr("Open the cover's page ↗"),
                            lambda: open_private(entry["cover_page"]["link"]))
-        menu.addAction(menu_icon("save"), "Find save game…", lambda: self.find_saves(entry))
+        menu.addAction(menu_icon("save"), tr("Find save game…"), lambda: self.find_saves(entry))
         if self.library.cover(path):
-            menu.addAction(menu_icon("image-off"), "Remove cover", lambda: self.remove_cover(entry))
+            menu.addAction(menu_icon("image-off"), tr("Remove cover"), lambda: self.remove_cover(entry))
         menu.addSeparator()
         if os.path.isfile(path):
-            menu.addAction(menu_icon("folder-open"), "Open game folder", lambda: open_path(Path(path).parent))
+            menu.addAction(menu_icon("folder-open"), tr("Open game folder"), lambda: open_path(Path(path).parent))
         else:
-            menu.addAction(menu_icon("file-search"), "Locate exe… (game was moved)", lambda: self.locate_exe(entry))
-        menu.addAction(menu_icon("trash"), "Remove from library…", lambda: self.remove_entries([entry]))
+            menu.addAction(menu_icon("file-search"), tr("Locate exe… (game was moved)"), lambda: self.locate_exe(entry))
+        menu.addAction(menu_icon("trash"), tr("Remove from library…"), lambda: self.remove_entries([entry]))
         menu.exec(self.library_list.viewport().mapToGlobal(position))
 
     def add_status_menu(self, menu, entries):
-        sub = menu.addMenu(menu_icon("circle-check"), "Status")
+        sub = menu.addMenu(menu_icon("circle-check"), tr("Status"))
         current = {lib.status_of(e) for e in entries}
         for key, name in lib.STATUSES:
             act = sub.addAction(name, lambda key=key: self.set_game_status(key, entries))
@@ -1494,7 +1587,7 @@ class LibraryMixin:
             self.refresh_library()
 
     def rename_entry(self, entry):
-        name, ok = QInputDialog.getText(self, "Rename", "Name:", text=entry["name"])
+        name, ok = QInputDialog.getText(self, tr("Rename"), tr("Name:"), text=entry["name"])
         if ok and name.strip():
             entry["name"] = name.strip()
             entry["custom_name"] = True
@@ -1509,7 +1602,7 @@ class LibraryMixin:
         """
         if getattr(self, "ai_names_busy", False):
             if manual:
-                self.set_status("AI name translation is already running…", "info")
+                self.set_status(tr("The AI helper is busy, try again in a moment"), "info")
             return
         if entries is None:
             entries = [e for e in self.library.games.values()
@@ -1518,12 +1611,13 @@ class LibraryMixin:
         entries = [e for e in entries if e.get("site_name") or e.get("name")]
         if not entries:
             if manual:
-                self.set_status("No romaji names left to translate", "info")
+                self.set_status(tr("No romaji names left to translate"), "info")
             return
         opencode = ocsetup.find()
         if not opencode:
             if manual:
-                self.set_status("AI translation needs the Ask AI helper: open Diagnose → Ask AI once to set it up",
+                self.set_status(tr("AI translation needs the Ask AI helper: open Diagnose → Ask AI once to set "
+                                   "it up"),
                                 "warn")
             return
         model = self.profiles.get("ui", {}).get("ai_model") or AI_DEFAULT_MODEL
@@ -1539,7 +1633,8 @@ class LibraryMixin:
             titles.append({"id": n, "japanese": japanese, "site_titles": latin[:4]})
         self.ai_names_busy = True
         custom_at_start = {id(e): bool(e.get("custom_name")) for e in entries}
-        self.set_status(f"Getting English names for {len(titles)} games with AI ({model})…", "info")
+        self.set_status(tr("Getting translated names for {count} games with AI ({model})…"
+                        ).format(count=len(titles), model=model), "info")
 
         def finished(result):
             self.ai_names_busy = False
@@ -1548,12 +1643,13 @@ class LibraryMixin:
                 e["ai_name_tried"] = now
             if isinstance(result, Exception):
                 self.library.save()
-                self.set_status(f"AI name translation failed: {result}", "bad")
+                self.set_status(tr("AI name translation failed: {result}").format(result=result), "bad")
+                QTimer.singleShot(0, self.ai_words)
                 return
             done = 0
             for n, e in enumerate(entries, 1):
                 english = result.get(str(n))
-                if not english or covers.has_japanese(english):
+                if not covers.usable_translation(english):
                     continue
                 if self.library.games.get(e["path"]) is not e:
                     continue                    # removed (or replaced) while the AI ran
@@ -1570,45 +1666,95 @@ class LibraryMixin:
             self.library.save()
             self.refresh_library()
             self.fill_game_combo_keep()
-            self.set_status(f"AI gave English names to {done}/{len(entries)} games (check them: right-click → Name)", "ok")
+            self.set_status(tr("AI translated the names of {done}/{count} games (check them: right-click → "
+                               "Name)").format(done=done, count=len(entries)), "ok")
+            QTimer.singleShot(0, self.ai_words)
 
         bridge().run(lambda: ai_translate_titles(opencode, model, titles), finished)
+
+    AI_WORDS_BATCH = 40
+
+    @staticmethod
+    def ai_word_titles(entry):
+        names = (entry.get("name"), entry.get("name_original"), entry.get("name_romaji"))
+        return list(dict.fromkeys(t for t in names if t))
+
+    def ai_words(self):
+        """Extra words to search by (nicknames, genre…) from the Ask AI helper: only titles are sent, one batch
+        at a time, again when a game's titles change. Off unless switched on in Settings."""
+        if not self.profiles.get("ui", {}).get("ai_words") or getattr(self, "ai_names_busy", False) \
+                or self.cover_job:                  # names still being looked up: cover_all_done calls again
+            return
+        entries = [e for e in self.library.games.values()
+                   if e.get("keywords_for") != self.ai_word_titles(e)][:self.AI_WORDS_BATCH]
+        opencode = entries and ocsetup.find()
+        if not opencode:
+            return
+        model = self.profiles.get("ui", {}).get("ai_model") or AI_DEFAULT_MODEL
+        titles = [{"id": n, "titles": self.ai_word_titles(e)} for n, e in enumerate(entries, 1)]
+        self.ai_names_busy = True
+        self.set_status(tr("Getting AI search words for {count} games ({model})…"
+                        ).format(count=len(entries), model=model), "info")
+
+        def finished(result):
+            self.ai_names_busy = False
+            if not isinstance(result, Exception) and not result:
+                result = RuntimeError(tr("the answer named none of the games"))
+            if isinstance(result, Exception):        # not marked: asked again at the next start
+                self.set_status(tr("AI search words failed: {result}").format(result=result), "warn")
+                return
+            done = 0
+            for asked, (n, e) in zip(titles, enumerate(entries, 1)):
+                if str(n) in result:
+                    e["keywords"], e["keywords_for"] = result[str(n)], asked["titles"]
+                    done += 1
+            self.library.save()
+            self.refresh_library()
+            self.set_status(tr("AI search words added for {done} games").format(done=done), "ok")
+            QTimer.singleShot(0, self.ai_next)
+
+        bridge().run(lambda: ai_search_words(opencode, model, titles), finished)
+
+    def ai_next(self):
+        """Between two batches of search words: names that arrived meanwhile go first."""
+        self.ai_names()
+        self.ai_words()
 
     def folder_name(self, entry):
         return lib.display_name(entry["path"], self.group_dir(entry))
 
     def add_name_menu(self, menu, entry):
         """Name ▸ submenu: every choice shows the name it would give."""
-        sub = menu.addMenu(menu_icon("pencil"), "Name")
+        sub = menu.addMenu(menu_icon("pencil"), tr("Name"))
         current = entry["name"]
         short = lambda t: t if len(t) <= 50 else t[:48] + "…"     # noqa: E731
         if entry.get("site_name"):
             site = lib.title_name(entry["site_name"])
             how = entry.get("site_name_source", "site")
             if site != current or entry.get("custom_name"):
-                sub.addAction(f"Use site title ({how}): {short(site)}",
+                sub.addAction(tr("Use site title ({how}): {short}").format(how=how, short=short(site)),
                               lambda: self.set_name(entry, site, follow_site=True))
             else:
-                sub.addAction(f"✓ Site title ({how})").setEnabled(False)
+                sub.addAction(tr("✓ Site title ({how})").format(how=how)).setEnabled(False)
         folder = self.folder_name(entry)
         if folder != current:
-            sub.addAction(f"Use folder name: {short(folder)}", lambda: self.set_name(entry, folder))
+            sub.addAction(tr("Use folder name: {short}").format(short=short(folder)), lambda: self.set_name(entry, folder))
         original = entry.get("name_original")
         if original and original != current:
-            sub.addAction(f"Use original title: {short(original)}", lambda: self.set_name(entry, original))
+            sub.addAction(tr("Use original title: {short}").format(short=short(original)), lambda: self.set_name(entry, original))
         english_source = entry.get("site_name_source") in ("Steam", "F95zone", "machine translation")
         if covers.has_japanese(current) or (original and not english_source):
-            sub.addAction(menu_icon("languages"), "Machine-translate to English",
+            sub.addAction(menu_icon("languages"), tr("Machine-translate the name"),
                           lambda: self.translate_name(entry, current if covers.has_japanese(current)
                                                       else original))
         if entry.get("name_romaji") and entry["name_romaji"] != current:
-            sub.addAction(f"Use romaji title: {short(entry['name_romaji'])}",
+            sub.addAction(tr("Use romaji title: {short}").format(short=short(entry['name_romaji'])),
                           lambda: self.set_name(entry, lib.title_name(entry["name_romaji"])))
         if not covers.has_japanese(current) and entry.get("site_name_source") not in STORE_SOURCES:
-            sub.addAction(menu_icon("sparkles"), "English name with AI", lambda: self.ai_names([entry], manual=True))
+            sub.addAction(menu_icon("sparkles"), tr("Translate the name with AI"), lambda: self.ai_names([entry], manual=True))
         sub.addSeparator()
-        sub.addAction("Type a name…", lambda: self.rename_entry(entry))
-        sub.addAction(menu_icon("refresh-cw"), "Look up the site title again", lambda: self.lookup_name(entry))
+        sub.addAction(tr("Type a name…"), lambda: self.rename_entry(entry))
+        sub.addAction(menu_icon("refresh-cw"), tr("Look up the site title again"), lambda: self.lookup_name(entry))
 
     def set_name(self, entry, name, follow_site=False):
         entry["name"] = name
@@ -1619,14 +1765,14 @@ class LibraryMixin:
         self.library.save()
         self.refresh_library()
         self.fill_game_combo_keep()
-        self.set_status(f"Renamed to: {name}", "ok")
+        self.set_status(tr("Renamed to: {name}").format(name=name), "ok")
 
     def translate_name(self, entry, text):
-        self.set_status("Translating the name…", "info")
+        self.set_status(tr("Translating the name…"), "info")
 
         def finished(result):
             if isinstance(result, Exception) or not result:
-                self.set_status(f"Translation failed: {result or 'no result'}", "bad")
+                self.set_status(tr("Translation failed: {value}").format(value=result or tr('no result')), "bad")
             else:
                 self.set_name(entry, lib.title_name(result))
         bridge().run(lambda: covers.translate(text), finished)
@@ -1636,7 +1782,7 @@ class LibraryMixin:
         for key in ("custom_name", "site_name", "site_name_source", "site_name_tried", "title_v",
                     "site_name_romaji", "ai_name_tried", "name_romaji"):
             entry.pop(key, None)
-        self.set_status(f"Looking up the site title for {entry['name']}…", "info")
+        self.set_status(tr("Looking up the site title for {name}…").format(name=entry['name']), "info")
         self.auto_covers([entry], force=True)
 
     def remove_entries(self, entries, ask=True):
@@ -1645,20 +1791,21 @@ class LibraryMixin:
         "Delete the game files" (moved to the trash; see delete_game_files)."""
         if not entries:
             return
+        self.save_notes()                  # notes typed in the last moment are part of the history
         delete = False
         if ask:
             kept = sum(1 for e in entries if e.get("rating") or (e.get("notes") or "").strip()
                        or e.get("play_seconds"))
             names = "\n".join("• " + e["name"] for e in entries[:8]) + ("\n…" if len(entries) > 8 else "")
-            extra = (f"\n\n{kept} of them have a rating, notes or play time (Undo remove brings those back)."
-                     if kept else "")
-            box = QMessageBox(QMessageBox.Warning, "Remove from library",
-                              f"Remove {len(entries)} game{'s' * (len(entries) > 1)} from the library?\n\n"
-                              f"{names}{extra}", parent=self)
-            remove = yes_no_buttons(box, "Remove", "Keep", danger=True)
-            check = QCheckBox("Delete the game files (moved to the trash)")
-            check.setToolTip("Also moves each game's folder to the trash, for games inside your games folders. "
-                             "Undo remove does not bring files back.")
+            extra = (tr("\n\n{kept} of them have a rating, notes or play time. Those stay in History and come "
+                        "back if the game is added again.").format(kept=kept) if kept else "")
+            box = QMessageBox(QMessageBox.Warning, tr("Remove from library"),
+                              tr("Remove {count} game{s} from the library?\n\n{names}{extra}"
+                              ).format(count=len(entries), s='s' * (len(entries) > 1), names=names, extra=extra), parent=self)
+            remove = yes_no_buttons(box, tr("Remove"), tr("Keep"), danger=True)
+            check = QCheckBox(tr("Delete the game files (moved to the trash)"))
+            check.setToolTip(tr("Also moves each game's folder to the trash, for games inside your games folders. "
+                                "Undo remove does not bring files back."))
             pal = check.palette()
             pal.setColor(QPalette.WindowText, QColor(theme.color("danger_text")))
             check.setPalette(pal)
@@ -1669,8 +1816,11 @@ class LibraryMixin:
             box.deleteLater()
             if not agreed:
                 return
-        self.removed_last = list(entries)          # the entries themselves: late fetch results still land
-        self.library.undo = list(entries)          # saved, so Undo remove also works after a restart
+        if not self.library.archive(entries):
+            self.set_status(tr("Nothing removed: the history file can't be written"), "bad")
+            return
+        # the entries themselves (late fetch results still land), saved: Undo remove works after a restart too
+        self.library.undo = list(entries)
         for e in entries:
             self.library.games.pop(e["path"], None)
             self.library.removed.add(e["path"])
@@ -1682,7 +1832,8 @@ class LibraryMixin:
         self.refresh_library()
         self.fill_game_combo_keep()
         self.undo_action.setEnabled(True)
-        self.set_status(f"Removed {len(entries)} game{'s' * (len(entries) > 1)} · Library ⋯ → Undo remove", "ok")
+        self.set_status(tr("Removed {count} game{s} · Library ⋯ → Undo remove"
+                        ).format(count=len(entries), s='s' * (len(entries) > 1)), "ok")
         if delete:
             self.delete_game_files(entries)
 
@@ -1696,10 +1847,11 @@ class LibraryMixin:
         except OSError:
             pass
         if not os.path.isdir(folder):        # False without permission (Path.is_dir raises on 3.12)
-            return None, "folder not found"
+            return None, tr("folder not found")
         games = [d.resolve() for d in P.games_dirs]
         if not any(d in folder.parents or d == folder for d in games):
-            return None, f"it is outside your games folders, so delete its files by hand ({folder})"
+            return None, tr("it is outside your games folders, so delete its files by hand ({folder})"
+                         ).format(folder=folder)
         protected = {HOME.resolve(), *HOME.resolve().parents, *games}
         protected.update(parent for d in games for parent in d.parents)
         groups = {e.get("group", "") for e in self.library.games.values()} - {""}
@@ -1708,18 +1860,20 @@ class LibraryMixin:
         if folder.parent in games and DATED_FOLDER.fullmatch(folder.name.lower()):
             protected.add(folder)
         if folder in protected or os.path.ismount(folder):
-            return None, f"it is not the game's own folder, so delete its files by hand ({folder})"
+            return None, tr("it is not the game's own folder, so delete its files by hand ({folder})"
+                         ).format(folder=folder)
         for other in self.library.games:
             if other == entry["path"]:
                 continue
             try:
                 Path(other).resolve().relative_to(folder)
-                return None, f"it also holds {Path(other).name}"
+                return None, tr("it also holds {name}").format(name=Path(other).name)
             except (ValueError, OSError):
                 continue
         neighbour = other_game_in(folder, Path(entry["path"]))
         if neighbour:
-            return None, f"it also holds {neighbour}, so delete its files by hand ({folder})"
+            return None, tr("it also holds {neighbour}, so delete its files by hand ({folder})"
+                         ).format(neighbour=neighbour, folder=folder)
         return folder, ""
 
     def delete_game_files(self, entries):
@@ -1734,44 +1888,50 @@ class LibraryMixin:
             if moved[0] if isinstance(moved, tuple) else moved:     # PySide6 returns bool or (bool, path)
                 done += 1
             else:
-                left.append(f"• {e['name']}: the trash refused it (another drive?), delete {folder} by hand")
+                left.append(tr("• {name}: the trash refused it (another drive?), delete {folder} by hand"
+                            ).format(name=e['name'], folder=folder))
         if left:
-            QMessageBox.warning(self, "Some files were kept",
-                                f"Moved {done} game folder{'s' * (done != 1)} to the trash. Not deleted:\n\n"
+            QMessageBox.warning(self, tr("Some files were kept"),
+                                tr("Moved {done} game folder{s} to the trash. Not deleted:\n\n"
+                                ).format(done=done, s='s' * (done != 1))
                                 + "\n".join(left))
-        self.set_status(f"Moved {done} game folder{'s' * (done != 1)} to the trash", "ok" if not left else "bad")
+        self.set_status(tr("Moved {done} game folder{s} to the trash").format(done=done, s='s' * (done != 1)), "ok" if not left else "bad")
 
     def undo_remove(self):
-        back = getattr(self, "removed_last", None) or self.library.undo
+        back = self.library.undo
         if not back:
             return
+        restored = []
         for e in back:
             if e["path"] in self.library.games:      # added again meanwhile: keep the newer entry
                 continue
             self.library.games[e["path"]] = e
             self.library.removed.discard(e["path"])
-        self.removed_last = None
+            restored.append(e["path"])
         self.library.undo = []
-        self.library.save()
+        if self.library.save():                      # back in the library: the history record can go
+            self.library.forget_history(restored)
         self.undo_action.setEnabled(False)
         self.refresh_library()
         self.fill_game_combo_keep()
-        self.set_status(f"Restored {len(back)} game{'s' * (len(back) > 1)}", "ok")
+        self.set_status(tr("Restored {count} game{s}").format(count=len(back), s='s' * (len(back) > 1)), "ok")
 
     def save_cover(self, entry, data):
         try:
             lib.atomic_write(lib.cover_path(entry["path"]), data)
         except OSError as error:
-            self.set_status(f"Could not save the cover: {error}", "bad")
+            self.set_status(tr("Could not save the cover: {error}").format(error=error), "bad")
             return
         entry["cover_user_set"] = True
         self.library.save()
+        self.update_game_cover()
 
     def remove_cover(self, entry):
         lib.cover_path(entry["path"]).unlink(missing_ok=True)
         entry["cover_user_set"] = True          # the background fetch must not put one back
         self.library.save()
         self.update_library_entry(entry, ("cover",))
+        self.update_game_cover()
 
     def find_cover(self, entry):
         dialog = CoverPicker(self, entry)
@@ -1815,7 +1975,8 @@ class LibraryMixin:
             if page:
                 entry["cover_page"] = page
             self.save_cover(entry, data)
-            self.set_status(f"Cover set from {found['source']}", "ok")
+            self.update_library_entry(entry, ("cover",))
+            self.set_status(tr("Cover set from {source}").format(source=found['source']), "ok")
         elif answer == SuggestedCoverDialog.NOT_THIS:
             entry.pop("cover_suggestion", None)
             rejected = entry.setdefault("cover_rejected", [])
@@ -1823,7 +1984,7 @@ class LibraryMixin:
                 rejected.append(found["url"])          # never suggested again for this game
             self.library.save()
             self.update_library_entry(entry, ("cover",))
-            self.set_status("Suggestion dropped: right-click → Find cover & name… to search yourself", "info")
+            self.set_status(tr("Suggestion dropped: right-click → Find cover & name… to search yourself"), "info")
 
     COVER_WORKERS = 5
 
@@ -1837,7 +1998,7 @@ class LibraryMixin:
         """
         if self.cover_job and self.cover_cancel.is_set():
             if force:
-                self.set_status("The last fetch is still stopping, try again in a moment", "warn")
+                self.set_status(tr("The last fetch is still stopping, try again in a moment"), "warn")
             return
         now = time.time()
         queued = set(self.cover_pending)
@@ -1864,11 +2025,11 @@ class LibraryMixin:
             if not force:
                 return
             if self.cover_job:
-                self.set_status(f"Already fetching covers / site tags: "
-                                f"{self.cover_stats['done']}/{self.cover_stats['total']} done…", "info")
+                self.set_status(tr("Already fetching covers / site tags: {done}/{total} done…"
+                                ).format(done=self.cover_stats['done'], total=self.cover_stats['total']), "info")
             else:
-                self.set_status("Nothing left to fetch: every game has a cover, a description and site tags "
-                                "(missing covers: right-click → Find cover & name…)", "info")
+                self.set_status(tr("Nothing left to fetch: every game has a cover, a description and site tags "
+                                   "(missing covers: right-click → Find cover & name…)"), "info")
             return
         if self.cover_job:
             with self.cover_lock:
@@ -1880,7 +2041,7 @@ class LibraryMixin:
                                                  want_name, e["name"]))
             if not joining:
                 # the workers have just finished: start these when the old fetch is wrapped up
-                self.cover_later = getattr(self, "cover_later", []) + [j[0] for j in jobs]
+                self.cover_later = getattr(self, "cover_later", []) + [j[0]["path"] for j in jobs]
                 return
         else:
             for e, want_cover, want_tags, want_name in jobs:
@@ -1891,8 +2052,8 @@ class LibraryMixin:
             self.cover_stats["total"] += len(jobs)
             self.cover_stats["wanted_covers"] += sum(j[1] for j in jobs)
             self.cover_stats["wanted_tags"] += sum(j[2] for j in jobs)
-            self.set_status(f"Added {len(jobs)} games to the running fetch "
-                            f"({self.cover_stats['done']}/{self.cover_stats['total']} done)", "info")
+            self.set_status(tr("Added {count} games to the running fetch ({done}/{total} done)"
+                            ).format(count=len(jobs), done=self.cover_stats['done'], total=self.cover_stats['total']), "info")
             return
 
         self.cover_job = True
@@ -1901,7 +2062,8 @@ class LibraryMixin:
         self.cover_stats = {"total": len(jobs), "done": 0, "covers": 0, "tagged": 0,
                             "wanted_covers": sum(j[1] for j in jobs),
                             "wanted_tags": sum(j[2] for j in jobs)}
-        self.set_status(f"Fetching covers / site tags for {len(jobs)} games in the background…", "info")
+        self.set_status(tr("Fetching covers / site tags for {count} games in the background…"
+                        ).format(count=len(jobs)), "info")
         use_cover_page = self.profiles.get("ui", {}).get("about_from_cover", True)
 
         def fetch_one(path, queries, want_cover, want_tags, want_name):
@@ -1990,7 +2152,8 @@ class LibraryMixin:
     def cover_progress(self, name):
         if self.cover_job:
             st = self.cover_stats
-            self.set_status(f"Fetching covers / site tags ({st['done']}/{st['total']} done) · {name}…", "info")
+            self.set_status(tr("Fetching covers / site tags ({done}/{total} done) · {name}…"
+                            ).format(done=st['done'], total=st['total'], name=name), "info")
 
     def cover_one_done(self, path, result):
         """GUI thread: store one game's fetch result and save right away."""
@@ -2079,19 +2242,20 @@ class LibraryMixin:
         st = self.cover_stats
         parts = []
         if st["wanted_covers"]:
-            parts.append(f"covers {st['covers']}/{st['wanted_covers']}")
+            parts.append(tr("covers {done}/{total}").format(done=st['covers'], total=st['wanted_covers']))
         if st["wanted_tags"]:
-            parts.append(f"site tags for {st['tagged']}/{st['wanted_tags']}")
+            parts.append(tr("site tags for {tagged}/{wanted_tags}"
+                         ).format(tagged=st['tagged'], wanted_tags=st['wanted_tags']))
         if st.get("renamed"):
-            parts.append(f"{st['renamed']} renamed to their site title")
+            parts.append(tr("{renamed} renamed to their site title").format(renamed=st['renamed']))
         if st.get("described") or st.get("no_description"):
-            parts.append(f"descriptions for {st.get('described', 0)}/"
-                         f"{st.get('described', 0) + st.get('no_description', 0)}")
+            parts.append(tr("descriptions for {get}/{value}"
+                         ).format(get=st.get('described', 0), value=st.get('described', 0) + st.get('no_description', 0)))
         if st.get("suggested"):
-            parts.append(f"{st['suggested']} cover suggestion{'s' * (st['suggested'] != 1)} to check "
-                         "(right-click → Suggested cover…)")
-        head = (f"Fetch stopped after {st['done']}/{st['total']} games" if cancelled
-                else "Background fetch done")
+            parts.append(tr("{suggested} cover suggestion{s} to check (right-click → Suggested cover…)"
+                         ).format(suggested=st['suggested'], s='s' * (st['suggested'] != 1)))
+        head = (tr("Fetch stopped after {done}/{total} games").format(done=st['done'], total=st['total']) if cancelled
+                else tr("Background fetch done"))
         complete = not cancelled and st["covers"] >= st["wanted_covers"]
         self.set_status(head + (": " + ", ".join(parts) if parts else "")
                         + (". Missing covers: right-click → Find cover & name…"
@@ -2106,18 +2270,20 @@ class LibraryMixin:
             QTimer.singleShot(0, lambda: self.auto_covers([e for e in later if e], force=True))
         elif not cancelled:
             QTimer.singleShot(3000, self.ai_names)
+            QTimer.singleShot(4000, self.ai_words)          # if the names are busy, they call it when done
 
     def stop_covers(self):
         if not self.cover_job:
-            self.set_status("No cover / site-tag fetch is running", "info")
+            self.set_status(tr("No cover / site-tag fetch is running"), "info")
             return
         self.cover_cancel.set()
-        self.set_status("Stopping the fetch after the games in progress…", "warn")
+        self.cover_restart = False      # Stop means stop; callers that want a new fetch set it after this
+        self.set_status(tr("Stopping the fetch after the games in progress…"), "warn")
 
     def run_busy(self, text, work, done):
         """Run work() in a worker thread with a status message; done(result) on the GUI thread."""
         if getattr(self, "busy_job", False):
-            self.set_status("Still busy with the last scan, try again in a moment", "warn")
+            self.set_status(tr("Still busy with the last scan, try again in a moment"), "warn")
             return
         self.busy_job = True
         self.set_status(text, "info")
@@ -2125,7 +2291,7 @@ class LibraryMixin:
         def finished(result):
             self.busy_job = False
             if isinstance(result, Exception):
-                self.set_status(f"Failed: {result}", "bad")
+                self.set_status(tr("Failed: {result}").format(result=result), "bad")
                 return
             done(result)
 
@@ -2151,19 +2317,19 @@ class LibraryMixin:
                     entry["engine"] = engine
             self.library.save()
             self.refresh_library()
-            self.set_status(f"Engines detected again for {len(found)} games", "ok")
+            self.set_status(tr("Engines detected again for {count} games").format(count=len(found)), "ok")
 
-        self.run_busy("Detecting engines…", work, done)
+        self.run_busy(tr("Detecting engines…"), work, done)
 
     def prune_library(self):
         gone = [e for p, e in self.library.games.items() if not os.path.isfile(p)]
         if not gone:
-            self.set_status("Every game's exe is still there", "info")
+            self.set_status(tr("Every game's exe is still there"), "info")
             return
         self.remove_entries(gone)
 
     def add_folder(self):
-        path = QFileDialog.getExistingDirectory(self, "Folder to scan for games", str(P.games_root))
+        path = QFileDialog.getExistingDirectory(self, tr("Folder to scan for games"), str(P.games_root))
         if path:
             self.scan_and_add(Path(path))
 
@@ -2173,13 +2339,10 @@ class LibraryMixin:
         a, b = Path(exe), Path(entry_path)
         return a.name.lower() == b.name.lower() and a.parent.name.lower() == b.parent.name.lower()
 
-    def relink_entry(self, entry, new_path):
-        """Point a library entry (and its settings, cover and own prefix) at the exe's new place."""
-        old = entry["path"]
-        new = str(Path(new_path))
-        if new in self.library.games:
-            QMessageBox.warning(self, "Already in the library", f"{new}\n\nis already a library game.")
-            return False
+    def carry_settings(self, old, new):
+        """A game's exe moved from old to new: its settings, own prefix and log go with it."""
+        if new in self.profiles["games"]:
+            return
         prof = self.profiles["games"].pop(old, None)
         if isinstance(prof, dict):
             # keep using the old per-game prefix (saves live there), even though the path changed
@@ -2195,9 +2358,21 @@ class LibraryMixin:
                 log_old.replace(log_new)
             except OSError:
                 pass
+        write_json(PROFILES_FILE, self.profiles)
+
+    def relink_entry(self, entry, new_path):
+        """Point a library entry (and its settings, cover and own prefix) at the exe's new place."""
+        old = entry["path"]
+        new = str(Path(new_path))
+        if new in self.library.games:
+            QMessageBox.warning(self, tr("Already in the library"), tr("{new}\n\nis already a library game."
+                                                                ).format(new=new))
+            return False
+        if old in self.profiles["games"] or dedicated_prefix(old).exists():
+            self.profiles["games"].pop(new, None)       # left over from a game that was there before
+        self.carry_settings(old, new)
         self.library.relink(old, new)
         entry.pop("folder_date", None)
-        write_json(PROFILES_FILE, self.profiles)
         self.library.save()
         if self.game and str(self.game) == old:
             self.game = Path(new)
@@ -2206,14 +2381,15 @@ class LibraryMixin:
     def locate_exe(self, entry):
         old = Path(entry["path"])
         start = next((str(p) for p in (old.parent, old.parent.parent, P.games_root) if p.is_dir()), str(HOME))
-        path, _ = QFileDialog.getOpenFileName(self, f"Where is {old.name} now?", start,
-                                              "Windows executables (*.exe);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("Where is {name} now?").format(name=old.name), start,
+                                              (tr("Windows executables") + " (*.exe);;" + tr("All files") + " (*)"))
         if path and self.relink_entry(entry, path):
             self.refresh_library()
             self.fill_game_combo_keep()
             self.on_game_changed()
-            self.set_status(f"{entry['name']} now points to {short_path(path)} (rating, notes, settings, "
-                            "cover and prefix kept)", "ok")
+            self.set_status(tr("{name} now points to {short_path} (rating, notes, settings, cover and prefix "
+                               "kept)"
+                            ).format(name=entry['name'], short_path=short_path(path)), "ok")
 
     def scan_and_add(self, folders):
         """Scan one folder or a list of folders; one window lists what was found in all of them."""
@@ -2225,18 +2401,19 @@ class LibraryMixin:
                 results += lib.scan_folder(folder)
             return results
 
-        label = short_path(folders[0]) + (f" and {len(folders) - 1} more" if len(folders) > 1 else "")
-        self.run_busy(f"Scanning {label} for games…", work,
+        label = short_path(folders[0]) + (tr(" and {value} more").format(value=len(folders) - 1) if len(folders) > 1 else "")
+        self.run_busy(tr("Scanning {label} for games…").format(label=label), work,
                       lambda results: self.scan_results(folders[0], results))
 
     def scan_results(self, folder, results):
         if not results:
-            QMessageBox.information(self, "No games found", f"No game .exe found in\n{folder}")
-            self.set_status("No games found", "info")
+            QMessageBox.information(self, tr("No games found"), tr("No game .exe found in\n{folder}"
+                                                            ).format(folder=folder))
+            self.set_status(tr("No games found"), "info")
             return
         dialog = ScanDialog(self, folder, results, self.library)
         if dialog.exec() != QDialog.Accepted:
-            self.set_status("Scan cancelled", "info")
+            self.set_status(tr("Scan cancelled"), "info")
             return
         chosen = dialog.selected()
         # Games that were moved: offer to move their library entries instead of adding new ones.
@@ -2248,10 +2425,10 @@ class LibraryMixin:
                 moves.append((match[0], exe))
         if moves:
             names = "\n".join(f"• {e['name']}  →  {short_path(exe)}" for e, exe in moves[:10])
-            if ask(self, "Moved games?",
-                   f"These look like games already in the library whose folder moved:\n\n"
-                   f"{names}\n\nMove their library entries (keeps rating, notes, play time, "
-                   "settings, cover and prefix)?", "Move their entries", "Add them as new games"):
+            if ask(self, tr("Moved games?"),
+                   tr("These look like games already in the library whose folder moved:\n\n{names}\n\nMove "
+                      "their library entries (keeps rating, notes, play time, settings, cover and prefix)?"
+                   ).format(names=names), tr("Move their entries"), tr("Add them as new games")):
                 for e, exe in moves:
                     self.relink_entry(e, exe)
                 chosen = [exe for exe in chosen if str(exe) not in {str(x) for _, x in moves}]
@@ -2268,11 +2445,11 @@ class LibraryMixin:
             self.tabs.setCurrentWidget(self.library_page)
             self.refresh_library()
             self.fill_game_combo_keep()
-            self.set_status(f"Added {len(chosen)} games" + (f", moved {len(moves)}" if moves else ""), "ok")
+            self.set_status(tr("Added {count} games").format(count=len(chosen)) + (", " + tr("moved {count}").format(count=len(moves)) if moves else ""), "ok")
             self.auto_covers([self.library.get(exe) for exe in chosen], force=True)
 
         if chosen:
-            self.run_busy("Detecting engines of the new games…", work, done)
+            self.run_busy(tr("Detecting engines of the new games…"), work, done)
         else:
             self.refresh_library()
             self.fill_game_combo_keep()

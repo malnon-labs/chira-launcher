@@ -1,6 +1,7 @@
 """Colour tokens + application stylesheet for the launcher (light/dark aware). From the ui-readability skill.
 
 Only widgets with a `role` property are styled; everything else stays native Breeze."""
+from chira_i18n import tr
 from string import Template
 
 from PySide6.QtCore import QEvent, QObject
@@ -74,23 +75,23 @@ def _ladder_preset(colors):
 # settings are kept. Every pair is checked in tests: text 7:1 on window and panel, accent 3:1 on window and
 # panel, and the selection text 4.5:1 on the accent.
 THEME_PRESETS = [
-    {"id": "system", "name": "System", "note": "Follow your desktop's colours", "colors": {}},
-    {"id": "cherry", "name": "Cherry", "note": "Dark cherry, cherry red",
+    {"id": "system", "name": tr("System"), "note": tr("Follow your desktop's colours"), "colors": {}},
+    {"id": "cherry", "name": tr("Cherry"), "note": tr("Dark cherry, cherry red"),
      "colors": {"window": "#3A1620", "text": "#F3ECEF", "panel": "#260D14", "border": "#6E3445",
                 "accent": "#D42A54"}},
-    {"id": "wine", "name": "Wine", "note": "Deep wine, rose",
+    {"id": "wine", "name": tr("Wine"), "note": tr("Deep wine, rose"),
      "colors": {"window": "#1F0B16", "text": "#F7E9EF", "panel": "#140610", "border": "#4E2A3C",
                 "accent": "#F0607F"}},
-    {"id": "midnight", "name": "Midnight", "note": "Ink blue, light blue",
+    {"id": "midnight", "name": tr("Midnight"), "note": tr("Ink blue, light blue"),
      "colors": {"window": "#141A28", "text": "#E6ECF7", "panel": "#0E1320", "border": "#34405C",
                 "accent": "#7DB8F0"}},
-    {"id": "pine", "name": "Pine", "note": "Night forest, green",
+    {"id": "pine", "name": tr("Pine"), "note": tr("Night forest, green"),
      "colors": {"window": "#12211C", "text": "#E5F0EA", "panel": "#0C1814", "border": "#2F5046",
                 "accent": "#4FC08D"}},
-    {"id": "graphite", "name": "Graphite", "note": "Warm grey, amber",
+    {"id": "graphite", "name": tr("Graphite"), "note": tr("Warm grey, amber"),
      "colors": {"window": "#222021", "text": "#EFEDEA", "panel": "#191718", "border": "#4A4647",
                 "accent": "#E8883A"}},
-    {"id": "cream", "name": "Cream", "note": "Light: warm paper, cherry red",
+    {"id": "cream", "name": tr("Cream"), "note": tr("Light: warm paper, cherry red"),
      "colors": {"window": "#FBF2EE", "text": "#2A1E22", "panel": "#FFFFFF", "border": "#D9C3BF",
                 "accent": "#C2183C"}},
 ]

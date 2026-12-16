@@ -11,6 +11,8 @@ The full list. The [README](../README.md) has the short version.
   (Settings → Library & web → Sites searched).
 - Cover & name window: a Names menu with every name the game has (files, folder, exe) to search with, and a
   right-click on a result to open its page.
+- Search also knows a game's other names (original Japanese title, romaji, English) and forgives a typo.
+  Optional: AI search words (nicknames, genre), saved once per game.
 - Cards that fill the window, or a list; search (Ctrl+F), tags, filters, sort by name, date, rating or play
   time, a status per game (Not started, Playing, Completed, Dropped) and a 🎲 random pick.
 - Detects the engine: Unity, Unreal, RPG Maker, KiriKiri, Wolf RPG, Godot, Ren'Py and more.
@@ -29,8 +31,23 @@ The full list. The [README](../README.md) has the short version.
   (`%command%` like Steam), Gamescope, Proton logging.
 - New games start from defaults you choose, not from the last game's settings.
 - Play time and sessions, with a report by week, month or year.
+- A History tab of every game you played. Removing a game keeps its history, rating and notes, and they come
+  back if you add the game again. Only you can clear it (single games or everything).
 - A Stop button that closes the game properly, and forcibly if it has to.
 - Guards against breaking a prefix (two Wine builds in one prefix, downgrades).
+
+## Languages
+
+- Settings → Look → Language picks the interface language: English or one of the 12 bundled translations
+  (AI-written; corrections welcome, see `translations/README.md`).
+- "Translate games into" sets the language of machine-translated and AI-translated names and descriptions.
+
+## Updates and bug reports
+
+- Settings → Help → Check for updates downloads the newest release, checks it, swaps it in and keeps the old
+  one. Only when you press it.
+- Report a bug fills in your setup and last Diagnose for you to read, then sends it anonymously (no account
+  needed) or opens it as a new GitHub issue.
 
 ## Diagnose: why won't it start?
 
@@ -38,8 +55,8 @@ The full list. The [README](../README.md) has the short version.
   error with what led to it.
 - A table of known errors with the fix (missing runtimes, VR, locale, graphics…).
 - One-click web search of the error lines (Google, Bing, Yandex, ProtonDB).
-- **Ask AI** (optional, off by default): sends the report to an AI that searches the web for a fix.
-  See [Privacy](PRIVACY.md).
+- **Ask AI** (optional, off by default): sends the report to an AI that searches the web for a fix, or answers
+  with a model you run yourself in Ollama (Chira does the web search). See [Privacy](PRIVACY.md).
 
 ## Saves, notes and reviews
 
@@ -47,7 +64,7 @@ The full list. The [README](../README.md) has the short version.
   files in the game's save folder (shown file by file before anything is written; back up your own save
   first). Save folders are found from the engine (Unity, Ren'Py, RPG Maker) and the Ludusavi manifest, even
   before the game's first launch.
-- ★ ratings and notes per game, saved locally. Export them as Markdown, text, JSON, CSV, XML or HTML.
+- ★ ratings and notes per game, saved locally. Export the library (or only the reviewed games) as Markdown, text, JSON, CSV, XML or HTML.
 
 ## Tools
 

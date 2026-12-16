@@ -6,6 +6,7 @@ removing it is deleting one folder. The tarball is checked against the SHA-512 f
 """
 
 import hashlib
+from chira_i18n import tr
 import json
 import platform
 import re
@@ -20,12 +21,12 @@ UA = {"User-Agent": "chira-launcher-proton-setup"}
 
 # kind -> (label, one-line description, GitHub releases API, asset name pattern)
 KINDS = {
-    "ge": ("GE-Proton", "Community build by GloriousEggroll: the newest fixes and video codecs. "
-                        "Recommended for most games.",
+    "ge": ("GE-Proton", tr("Community build by GloriousEggroll: the newest fixes and video codecs. "
+                           "Recommended for most games."),
            "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases?per_page=10",
            r"^GE-Proton[\w.\-]*-x86_64\.tar\.gz$"),
-    "umu": ("UMU-Proton", "Build of the Open Wine Components project (the one umu-launcher uses). "
-                          "Good for games that need Steam-style fixes.",
+    "umu": ("UMU-Proton", tr("Build of the Open Wine Components project (the one umu-launcher uses). "
+                             "Good for games that need Steam-style fixes."),
             "https://api.github.com/repos/Open-Wine-Components/umu-proton/releases?per_page=10",
             r"^UMU-Proton-[\w.\-]+\.tar\.gz$"),
 }
@@ -68,30 +69,31 @@ def latest(kind):
         releases = json.load(r)
     found = pick_release(releases, pattern)
     if not found:
-        raise RuntimeError(f"No download with a checksum was found for {KINDS[kind][0]}.")
+        raise RuntimeError(tr("No download with a checksum was found for {value}.").format(value=KINDS[kind][0]))
     return found
 
 
 def install(kind, progress=lambda text, done, total: None, cancelled=lambda: False):
     """Download, verify and unpack the newest build of `kind`. Returns (folder name, True if it was new)."""
     if platform.machine().lower() not in ("x86_64", "amd64"):
-        raise RuntimeError("GE-Proton and UMU-Proton downloads are for 64-bit Intel/AMD computers only.")
+        raise RuntimeError(tr("GE-Proton and UMU-Proton downloads are for 64-bit Intel/AMD computers only."))
     label = KINDS[kind][0]
-    progress(f"Looking up the newest {label}…", 0, 0)
+    progress(tr("Looking up the newest {label}…").format(label=label), 0, 0)
     tag, asset, sums = latest(kind)
     name = asset["name"]
     total = asset.get("size") or 0
     with urllib.request.urlopen(urllib.request.Request(sums["browser_download_url"], headers=UA), timeout=30) as r:
         expected = parse_sha512(r.read().decode("utf-8", "replace"), name)
     if not expected:
-        raise RuntimeError("The checksum file could not be read, so the download can't be checked.")
+        raise RuntimeError(tr("The checksum file could not be read, so the download can't be checked."))
 
     target = target_dir()
     target.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(target).free
     if total and free < total * 4:        # tarball + unpacked copy (about 3x) with some room
-        raise RuntimeError(f"Not enough free space: about {total * 4 / 1e9:.1f} GB is needed, "
-                           f"{free / 1e9:.1f} GB is free in {target}.")
+        raise RuntimeError(tr("Not enough free space: about {value:.1f} GB is needed, {value2:.1f} GB is free "
+                              "in {target}."
+                           ).format(value=total * 4 / 1e9, value2=free / 1e9, target=target))
     with tempfile.TemporaryDirectory(dir=target, prefix=".chira-download-") as tmp:
         archive = Path(tmp) / name
         sha = hashlib.sha512()
@@ -100,30 +102,31 @@ def install(kind, progress=lambda text, done, total: None, cancelled=lambda: Fal
         with urllib.request.urlopen(req, timeout=60) as r, open(archive, "wb") as f:
             while True:
                 if cancelled():
-                    raise RuntimeError("Cancelled.")
+                    raise RuntimeError(tr("Cancelled."))
                 chunk = r.read(1 << 20)
                 if not chunk:
                     break
                 f.write(chunk)
                 sha.update(chunk)
                 done += len(chunk)
-                progress(f"Downloading {tag}… {done / 1e6:.0f} / {total / 1e6:.0f} MB", done, total)
-        progress("Checking the download…", total, total)
+                progress(tr("Downloading {tag}… {value:.0f} / {value2:.0f} MB"
+                         ).format(tag=tag, value=done / 1e6, value2=total / 1e6), done, total)
+        progress(tr("Checking the download…"), total, total)
         if sha.hexdigest() != expected:
-            raise RuntimeError("The download was damaged (checksum mismatch). Please try again.")
-        progress("Unpacking (this takes a minute)…", 0, 0)
+            raise RuntimeError(tr("The download was damaged (checksum mismatch). Please try again."))
+        progress(tr("Unpacking (this takes a minute)…"), 0, 0)
         unpacked = Path(tmp) / "unpacked"
         unpacked.mkdir()
         with tarfile.open(archive) as t:
             t.extractall(unpacked, filter="data")
         folders = [p for p in unpacked.iterdir() if p.is_dir()]
         if len(folders) != 1 or not (folders[0] / "proton").is_file():
-            raise RuntimeError("The download did not contain a Proton build.")
+            raise RuntimeError(tr("The download did not contain a Proton build."))
         folder = folders[0]
         final = target / folder.name
         if final.exists():
-            progress("Done", total, total)
+            progress(tr("Done"), total, total)
             return folder.name, False
         folder.rename(final)
-    progress("Done", total, total)
+    progress(tr("Done"), total, total)
     return final.name, True

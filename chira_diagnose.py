@@ -8,6 +8,7 @@ Runnable on its own:  python3 chira_diagnose.py <game.exe> <prefix-dir> [engine]
 """
 
 import os
+import functools
 import re
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from chira_i18n import QT_TR_NOOP  # noqa: E402
 from chira_settings import APP_ID, CACHE_DIR, DATA_DIR  # noqa: E402,F401
 
 HOME = Path.home()
@@ -32,121 +34,124 @@ TAIL_BYTES = 16_000_000
 # ----------------------------------------------------------
 
 DLL_ADVICE = [
-    (r"d3dx9_\d+|d3dx10_\d+|d3dx11_\d+", "winetricks d3dx9 (or d3dx10 / d3dx11_43) into this prefix."),
-    (r"d3dcompiler_\d+", "winetricks d3dcompiler_47 (and d3dcompiler_43)."),
-    (r"xinput1_\d|xinput9_1_0", "winetricks xinput."),
-    (r"x3daudio|xaudio2_\d|xapofx", "winetricks xact (older games) or xaudio2_7."),
+    (r"d3dx9_\d+|d3dx10_\d+|d3dx11_\d+", QT_TR_NOOP("winetricks d3dx9 (or d3dx10 / d3dx11_43) into this prefix.")),
+    (r"d3dcompiler_\d+", QT_TR_NOOP("winetricks d3dcompiler_47 (and d3dcompiler_43).")),
+    (r"xinput1_\d|xinput9_1_0", QT_TR_NOOP("winetricks xinput.")),
+    (r"x3daudio|xaudio2_\d|xapofx", QT_TR_NOOP("winetricks xact (older games) or xaudio2_7.")),
     (r"msvcp\d+|msvcr\d+|vcruntime\d+|vcomp\d+|concrt\d+|mfc\d+|ucrtbase|api-ms-win-crt",
-     "Visual C++ runtime missing: winetricks vcrun2022 (or the year the game needs, e.g. vcrun2010)."),
-    (r"mscoree|mscorlib|clr", ".NET Framework missing: winetricks dotnet48 (or the version the game asks for)."),
-    (r"msvbvm\d+", "Visual Basic 6 runtime: winetricks vb6run."),
-    (r"physxloader|physxcore|physx3", "winetricks physx."),
-    (r"d3d12|dxgi|d3d11", "Graphics DLL failed: make sure DXVK/VKD3D are active (use a Proton build, not plain Wine)."),
-    (r"steam_api(64)?", "The game's own steam_api DLL is missing or blocked. Check the game folder is complete "
-                         "(antivirus or extraction may have removed it)."),
-    (r"quartz|qedit|wmvcore|mfplat|mf\.dll|mfreadwrite", "Video/media components: try GE-Proton (better codecs), "
-                                                         "or winetricks quartz / mf."),
+     QT_TR_NOOP("Visual C++ runtime missing: winetricks vcrun2022 (or the year the game needs, e.g. vcrun2010).")),
+    (r"mscoree|mscorlib|clr", QT_TR_NOOP(".NET Framework missing: winetricks dotnet48 (or the version the game asks for).")),
+    (r"msvbvm\d+", QT_TR_NOOP("Visual Basic 6 runtime: winetricks vb6run.")),
+    (r"physxloader|physxcore|physx3", QT_TR_NOOP("winetricks physx.")),
+    (r"d3d12|dxgi|d3d11", (QT_TR_NOOP("Graphics DLL failed: make sure DXVK/VKD3D are active (use a Proton build, not "
+                             "plain Wine)."))),
+    (r"steam_api(64)?", (QT_TR_NOOP("The game's own steam_api DLL is missing or blocked. Check the game folder is complete "
+                            "(antivirus or extraction may have removed it)."))),
+    (r"quartz|qedit|wmvcore|mfplat|mf\.dll|mfreadwrite", (QT_TR_NOOP("Video/media components: try GE-Proton (better "
+                                                            "codecs), or winetricks quartz / mf."))),
 ]
 
 PATTERNS = [
     # ---- Wine / Proton ----
-    (r"Library (\S+) \(which is needed by [^)]*\) not found", "Missing DLL: {0}", None, "known"),
-    (r"c0000135|STATUS_DLL_NOT_FOUND", "A required DLL was not found (c0000135)",
-     "Look for 'Library … not found' lines above it to see which one.", "known"),
-    (r"c06d007e", "A delay-loaded DLL is missing (c06d007e)",
-     "Often a VC++ runtime or a DLL the game ships but was not extracted. Try a newer Proton too.", "possible"),
+    (r"Library (\S+) \(which is needed by [^)]*\) not found", QT_TR_NOOP("Missing DLL: {0}"), None, "known"),
+    (r"c0000135|STATUS_DLL_NOT_FOUND", QT_TR_NOOP("A required DLL was not found (c0000135)"),
+     QT_TR_NOOP("Look for 'Library … not found' lines above it to see which one."), "known"),
+    (r"c06d007e", QT_TR_NOOP("A delay-loaded DLL is missing (c06d007e)"),
+     QT_TR_NOOP("Often a VC++ runtime or a DLL the game ships but was not extracted. Try a newer Proton too."), "possible"),
     (r"err:fsync:fsync_init Server is running with WINEFSYNC but this process is not",
-     "Two different Wine/Proton versions are using the same prefix",
-     "Something else (another game or tool) is running in this prefix with another runtime. "
-     "Stop the prefix and launch again.", "known"),
+     QT_TR_NOOP("Two different Wine/Proton versions are using the same prefix"),
+     (QT_TR_NOOP("Something else (another game or tool) is running in this prefix with another runtime. "
+        "Stop the prefix and launch again.")), "known"),
     (r"Wine Mono is not installed|mscoree.*not found|Could not load wine-mono",
-     ".NET game but Wine Mono / .NET is missing", "winetricks dotnet48, or let Proton install wine-mono.", "known"),
+     QT_TR_NOOP(".NET game but Wine Mono / .NET is missing"), QT_TR_NOOP("winetricks dotnet48, or let Proton install wine-mono."), "known"),
     (r"Unhandled exception: page fault on read access to 0x0+\b|Unhandled page fault on read access to 0+ ",
-     "Crash: null pointer read", "Usually a missing component or an unsupported feature, not a broken game. "
-     "Try another Proton (GE vs Experimental vs 9), 'PROTON_USE_WINED3D=1 %command%' for old DirectX games, "
-     "and the JP locale for Japanese games.", "possible"),
+     QT_TR_NOOP("Crash: null pointer read"), (QT_TR_NOOP("Usually a missing component or an unsupported feature, not a broken game. "
+        "Try another Proton (GE vs Experimental vs 9), 'PROTON_USE_WINED3D=1 %command%' for old DirectX games, "
+        "and the JP locale for Japanese games.")), "possible"),
     (r"Unhandled exception: (illegal|privileged) instruction",
-     "Crash: illegal instruction", "Often DRM, an anti-tamper or a CPU feature check. Try another Proton build.",
+     QT_TR_NOOP("Crash: illegal instruction"), QT_TR_NOOP("Often DRM, an anti-tamper or a CPU feature check. Try another Proton build."),
      "possible"),
-    (r"(stack overflow|c00000fd)", "Crash: stack overflow", "Try another Proton build; sometimes a mod or injector.",
+    ("(stack overflow|c00000fd)", QT_TR_NOOP("Crash: stack overflow"), (QT_TR_NOOP("Try another Proton build; sometimes a mod or "
+                                                               "injector.")),
      "possible"),
-    (r"c0000409|STATUS_STACK_BUFFER_OVERRUN", "The game aborted itself (c0000409, fail-fast)",
-     "Usually raised by the C++ runtime on a fatal error: check engine logs, try winetricks vcrun2022.",
+    (r"c0000409|STATUS_STACK_BUFFER_OVERRUN", QT_TR_NOOP("The game aborted itself (c0000409, fail-fast)"),
+     QT_TR_NOOP("Usually raised by the C++ runtime on a fatal error: check engine logs, try winetricks vcrun2022."),
      "possible"),
     (r"VK_ERROR_DEVICE_LOST|DXVK: Device lost|vkd3d.*[Dd]evice lost|Lost device",
-     "GPU device lost (graphics driver crash)", "Try DX11 instead of DX12 ('-dx11' in launch options), "
-     "lower settings, or another Proton.", "known"),
+     QT_TR_NOOP("GPU device lost (graphics driver crash)"), (QT_TR_NOOP("Try DX11 instead of DX12 ('-dx11' in launch options), "
+        "lower settings, or another Proton.")), "known"),
     (r"vkCreateInstance failed|DXVK: Failed to create Vulkan instance|No Vulkan (devices|adapters)",
-     "Vulkan is not working", "Check the NVIDIA driver / 32-bit Vulkan libraries (vulkan-loader.i686).", "known"),
+     QT_TR_NOOP("Vulkan is not working"), QT_TR_NOOP("Check the NVIDIA driver / 32-bit Vulkan libraries (vulkan-loader.i686)."), "known"),
     (r"D3D12CreateDevice failed|DXGI_ERROR_UNSUPPORTED|vkd3d.*Failed to create device",
-     "DirectX 12 could not start", "Try '-dx11' (or '-d3d11') in launch options.", "known"),
+     QT_TR_NOOP("DirectX 12 could not start"), QT_TR_NOOP("Try '-dx11' (or '-d3d11') in launch options."), "known"),
     (r"EasyAntiCheat|EAC.*(failed|error|not installed)|BattlEye|BEService",
-     "Anti-cheat in the game", "Online anti-cheat usually blocks Linux. Look for an offline / no-EAC launch "
-     "option or start the game's non-EAC exe.", "possible"),
+     QT_TR_NOOP("Anti-cheat in the game"), (QT_TR_NOOP("Online anti-cheat usually blocks Linux. Look for an offline / no-EAC launch "
+        "option or start the game's non-EAC exe.")), "possible"),
     (r"err:ntdll:RtlpWaitForCriticalSection .* wait timed out",
-     "Threads stuck waiting on each other (hang)", "Try another Proton; for old games try 'WINE_CPU_TOPOLOGY=4:0'"
-     " or PROTON_NO_ESYNC=1 PROTON_NO_FSYNC=1.", "possible"),
+     QT_TR_NOOP("Threads stuck waiting on each other (hang)"), (QT_TR_NOOP("Try another Proton; for old games try "
+                                                      "'WINE_CPU_TOPOLOGY=4:0' or PROTON_NO_ESYNC=1 "
+                                                      "PROTON_NO_FSYNC=1.")), "possible"),
     (r"wine: could not load kernel32\.dll|Bad EXE format|not a valid Win32 application",
-     "Wine could not load the program", "Broken/incomplete exe, or a mismatched prefix. Try a fresh prefix.",
+     QT_TR_NOOP("Wine could not load the program"), QT_TR_NOOP("Broken/incomplete exe, or a mismatched prefix. Try a fresh prefix."),
      "possible"),
     (r"SteamAPI_Init failed|SteamAPI_RestartAppIfNecessary",
-     "Game wanted Steam and could not reach it", "Harmless for most games. If the game quits right after it, "
-     "it needs Steam running (or its own steam_emu config).", "possible"),
+     QT_TR_NOOP("Game wanted Steam and could not reach it"), (QT_TR_NOOP("Harmless for most games. If the game quits right after it, "
+        "it needs Steam running (or its own steam_emu config).")), "possible"),
     (r"err:(quartz|winegstreamer|mfplat)|Failed to create media source|gstreamer.*(missing|failed)",
-     "Video / media playback failed", "Intro videos or cutscenes may hang. Try GE-Proton.", "possible"),
+     QT_TR_NOOP("Video / media playback failed"), QT_TR_NOOP("Intro videos or cutscenes may hang. Try GE-Proton."), "possible"),
     (r"(out of memory|Out of video memory|E_OUTOFMEMORY|Failed to allocate)",
-     "Out of memory", "Close other heavy programs; for 32-bit games try 'PROTON_FORCE_LARGE_ADDRESS_AWARE=1'.",
+     QT_TR_NOOP("Out of memory"), QT_TR_NOOP("Close other heavy programs; for 32-bit games try 'PROTON_FORCE_LARGE_ADDRESS_AWARE=1'."),
      "possible"),
     (r"wglCreateContext failed|Failed to create (an )?OpenGL context|OpenGL.*not supported",
-     "OpenGL could not start", "Old OpenGL game: try System Wine or 'PROTON_USE_WINED3D=1'.", "possible"),
+     QT_TR_NOOP("OpenGL could not start"), QT_TR_NOOP("Old OpenGL game: try System Wine or 'PROTON_USE_WINED3D=1'."), "possible"),
 
     (r"(?m)err:steam:run_process Failed to create process .*: 2\s*$",
-     "The exe could not be found", "Wrong path or working folder, or the exe was deleted (antivirus, "
-     "incomplete extraction). Pick the exe again.", "known"),
+     QT_TR_NOOP("The exe could not be found"), (QT_TR_NOOP("Wrong path or working folder, or the exe was deleted (antivirus, "
+        "incomplete extraction). Pick the exe again.")), "known"),
     (r"(?m)err:steam:run_process Failed to create process .*: 193\s*$",
-     "Not a valid Windows program (error 193)", "Wrong file picked, or a broken/incomplete exe.", "known"),
+     QT_TR_NOOP("Not a valid Windows program (error 193)"), QT_TR_NOOP("Wrong file picked, or a broken/incomplete exe."), "known"),
 
     (r"wstring_convert::(to_bytes|from_bytes)|std::range_error",
-     "Native code crashed converting text (wstring_convert)",
-     "Usually non-ASCII (e.g. Japanese) characters in a path or name reaching Linux-side code. "
-     "Test with an ASCII-only path: make a symlink like ~/Games/<short-name> to the game folder "
-     "and launch the exe through it.", "possible"),
-    (r"\[OC\] Config|OpenComposite", "The VR layer (OpenComposite) was loaded",
-     "Normal for VR games. For a flat-screen game it comes from your session (XR_RUNTIME_JSON, "
-     "~/.config/openvr/openvrpaths.vrpath) and can crash the launch. Block it with "
-     "'VR_OVERRIDE=/nonexistent XR_RUNTIME_JSON= %command%'.", "possible"),
+     QT_TR_NOOP("Native code crashed converting text (wstring_convert)"),
+     (QT_TR_NOOP("Usually non-ASCII (e.g. Japanese) characters in a path or name reaching Linux-side code. "
+        "Test with an ASCII-only path: make a symlink like ~/Games/<short-name> to the game folder "
+        "and launch the exe through it.")), "possible"),
+    (r"\[OC\] Config|OpenComposite", QT_TR_NOOP("The VR layer (OpenComposite) was loaded"),
+     (QT_TR_NOOP("Normal for VR games. For a flat-screen game it comes from your session (XR_RUNTIME_JSON, "
+        "~/.config/openvr/openvrpaths.vrpath) and can crash the launch. Block it with "
+        "'VR_OVERRIDE=/nonexistent XR_RUNTIME_JSON= %command%'.")), "possible"),
 
     # ---- Unreal Engine ----
     (r"A D3D11-compatible GPU \(Feature Level 11\.0, Shader Model 5\.0\) is required",
-     "Unreal: no Direct3D 11 GPU found", "DXVK is not being used. Launch with Proton (not plain Wine), "
-     "and do not set PROTON_USE_WINED3D.", "known"),
+     QT_TR_NOOP("Unreal: no Direct3D 11 GPU found"), (QT_TR_NOOP("DXVK is not being used. Launch with Proton (not plain Wine), "
+        "and do not set PROTON_USE_WINED3D.")), "known"),
     (r"DX12 is not supported on your system|DirectX 12 is not supported",
-     "Unreal: DX12 not supported", "Add '-dx11' to launch options.", "known"),
+     QT_TR_NOOP("Unreal: DX12 not supported"), QT_TR_NOOP("Add '-dx11' to launch options."), "known"),
     (r"Unreal Engine is exiting due to D3D device being lost|D3D device being lost",
-     "Unreal: GPU device lost", "Try '-dx11', lower settings, or another Proton.", "known"),
-    (r"LowLevelFatalError|Fatal error!|Assertion failed:", "Unreal: fatal error",
-     "Read the line itself (search it). Shader cache or a missing .pak file are common.", "possible"),
+     QT_TR_NOOP("Unreal: GPU device lost"), QT_TR_NOOP("Try '-dx11', lower settings, or another Proton."), "known"),
+    (r"LowLevelFatalError|Fatal error!|Assertion failed:", QT_TR_NOOP("Unreal: fatal error"),
+     QT_TR_NOOP("Read the line itself (search it). Shader cache or a missing .pak file are common."), "possible"),
     (r"D3D12(Util|Viewport)\.cpp|PresentInternal\(SyncInterval\) failed|D3D12RHI.*(failed|Fatal)",
-     "Unreal: DirectX 12 crash", "Add '-dx11' to launch options. If the game has no DX11 mode, try another "
-     "Proton / VKD3D version.", "known"),
-    (r"Failed to (find|open|mount) .*\.pak|Pak file .* (not found|corrupt)", "Unreal: game data (.pak) problem",
-     "Incomplete download/extraction. Re-extract the game.", "known"),
-    (r"The global shader cache file .* is missing", "Unreal: shader cache missing",
-     "Engine/Shaders files are missing: re-extract the game fully.", "known"),
+     QT_TR_NOOP("Unreal: DirectX 12 crash"), (QT_TR_NOOP("Add '-dx11' to launch options. If the game has no DX11 mode, try another "
+        "Proton / VKD3D version.")), "known"),
+    (r"Failed to (find|open|mount) .*\.pak|Pak file .* (not found|corrupt)", QT_TR_NOOP("Unreal: game data (.pak) problem"),
+     QT_TR_NOOP("Incomplete download/extraction. Re-extract the game."), "known"),
+    (r"The global shader cache file .* is missing", QT_TR_NOOP("Unreal: shader cache missing"),
+     QT_TR_NOOP("Engine/Shaders files are missing: re-extract the game fully."), "known"),
 
     # ---- Unity ----
     (r"Failed to initialize (player|graphics device)|GfxDevice: creating device client; threaded=.*\n.*failed",
-     "Unity: graphics device failed", "Try '-force-d3d11' or '-force-vulkan' in game arguments "
-     "(e.g. '%command% -force-d3d11').", "possible"),
-    (r"Crash!!!", "Unity: the player crashed", "See the exception lines above 'Crash!!!' in Player.log.",
+     QT_TR_NOOP("Unity: graphics device failed"), (QT_TR_NOOP("Try '-force-d3d11' or '-force-vulkan' in game arguments "
+        "(e.g. '%command% -force-d3d11').")), "possible"),
+    (r"Crash!!!", QT_TR_NOOP("Unity: the player crashed"), QT_TR_NOOP("See the exception lines above 'Crash!!!' in Player.log."),
      "known"),
     (r"Mono path\[0\]|Fallback handler could not load library", None, None, None),     # info only
-    (r"BepInEx.*(Error|Exception)|Doorstop.*(failed|error)", "BepInEx / mod loader error",
-     "Disable the mods (rename winhttp.dll) to see whether the game starts without them.", "possible"),
+    (r"BepInEx.*(Error|Exception)|Doorstop.*(failed|error)", QT_TR_NOOP("BepInEx / mod loader error"),
+     QT_TR_NOOP("Disable the mods (rename winhttp.dll) to see whether the game starts without them."), "possible"),
 
     # ---- RPG Maker MV/MZ / NW.js ----
-    (r"(Failed to load|Cannot find).*\.(png|ogg|m4a|json|rpgmvp|png_)", "Game file missing (RPG Maker / HTML5)",
-     "A data file is missing or misnamed: re-extract, check case of file names.", "possible"),
+    (r"(Failed to load|Cannot find).*\.(png|ogg|m4a|json|rpgmvp|png_)", QT_TR_NOOP("Game file missing (RPG Maker / HTML5)"),
+     QT_TR_NOOP("A data file is missing or misnamed: re-extract, check case of file names."), "possible"),
 ]
 
 # Lines that look like errors but are harmless on Linux (never offered as search terms).
@@ -172,6 +177,58 @@ ERROR_RX = re.compile(
     r"(Unhandled exception|Unhandled page fault|import_dll|not found|\berr:|"
     r"Fatal error|LowLevelFatalError|Assertion failed|Error:|\bError\b|ERROR|Exception\b|exception:|"
     r"\bfailed\b|\bFailed\b|Crash|crash)")
+
+
+# ----------------------------------------------------------
+# Skipping regexes that cannot match
+# ----------------------------------------------------------
+# Python's re scans the whole text for each pattern (about 0.1 s for 16 MB). A substring test is some 20 times
+# faster, so the literal text a pattern can't match without is read from the pattern itself and looked for first.
+
+def _required(tree):
+    """Literals of which every match of a parsed pattern holds at least one, or None."""
+    choices, run = [], ""
+    for op, value in [*tree, (None, None)]:
+        name = str(op)
+        if name == "LITERAL":
+            run += chr(value)
+            continue
+        if run:
+            choices.append((run,))
+            run = ""
+        if name == "SUBPATTERN" and not value[1]:            # a group without flags of its own
+            choices.append(_required(value[3]))
+        elif name in ("MAX_REPEAT", "MIN_REPEAT") and value[0]:
+            choices.append(_required(value[2]))
+        elif name == "BRANCH":
+            branches = [_required(branch) for branch in value[1]]
+            if all(branches):
+                choices.append(tuple(dict.fromkeys(n for b in branches for n in b)))
+    # the most telling choice: the one whose shortest literal is longest
+    return max((c for c in choices if c), key=lambda c: min(map(len, c)), default=None)
+
+
+@functools.lru_cache(maxsize=None)
+def needles(rx):
+    """_required() for a regex string; None when it promises nothing (then the regex is always run)."""
+    try:
+        from re import _parser          # private: without it there is just no shortcut
+        compiled = re.compile(rx)
+        if compiled.flags & re.IGNORECASE:
+            return None
+        return _required(_parser.parse(rx))
+    except Exception:                  # another Python's parser: no shortcut, same results
+        return None
+
+
+def might_match(rx, text):
+    need = needles(rx)
+    if need is None:
+        return True
+    for literal in need:          # a plain loop: this runs for every line, and any() would double its cost
+        if literal in text:
+            return True
+    return False
 
 
 # ----------------------------------------------------------
@@ -284,39 +341,42 @@ def read_log(path):
 # Cleaning lines into search terms
 # ----------------------------------------------------------
 
+CODE_RX = re.compile(r"(0x)?[cC]0[0-9a-fA-F]{6}|(0x)?80[0-9a-fA-F]{6}")      # error codes stay
+CLEANING = [(re.compile(rx), by) for rx, by in (
+    (r"^\[\d{4}\.\d\d\.\d\d-[\d.:]+\]\[\s*\d+\]", ""),            # UE timestamp
+    (r"^[\d.]+:[0-9a-f]{4}:[0-9a-f]{4}:", ""),                        # Proton log time:pid:tid
+    (r"^[0-9a-f]{4}:(?=(err|warn|fixme|trace):)", ""),               # tid
+    (r"^\d\d:\d\d:\d\d(\.\d+)?\s*", ""),
+    (r"L?\"[^\"]*[\\/][^\"]*\"", ""),                                   # quoted paths
+    (r"[A-Za-z]:\\[^\s,)]*\\([^\\\s,)]+)", r"\1"),                          # C:\...\file -> file
+    (r"(/[^\s/,)]+)+/([^\s/,)]+)", r"\2"),                             # /a/b/file -> file
+    (r"\b0x[0-9a-fA-F]{5,}\b|\b[0-9a-fA-F]{8,16}\b",                   # addresses
+     lambda m: m.group(0) if CODE_RX.fullmatch(m.group(0)) else ""),
+    (r"\(thread [0-9a-f]+\)|\btid=\w+|\bpid \d+", ""),
+    (r"\b\d{5,}\b", ""),
+    (r"[,;:]?\s*starting debugger\.*", ""),
+    (r"\"\"", ""),                                                     # in this order: removing "" can leave ''
+    (r"''", ""),
+    (r"\s{2,}", " "))]
+DIGITS_RX = re.compile(r"\d+")
+
+
 def clean_line(line):
     """Strip what is specific to this machine/run, keep what a forum post would contain."""
     s = line.strip()
-    s = re.sub(r"^\[\d{4}\.\d\d\.\d\d-[\d.:]+\]\[\s*\d+\]", "", s)           # UE timestamp
-    s = re.sub(r"^[\d.]+:[0-9a-f]{4}:[0-9a-f]{4}:", "", s)                  # Proton log time:pid:tid
-    s = re.sub(r"^[0-9a-f]{4}:(?=(err|warn|fixme|trace):)", "", s)          # tid
-    s = re.sub(r"^\d\d:\d\d:\d\d(\.\d+)?\s*", "", s)
-    s = re.sub(r"L?\"[^\"]*[\\/][^\"]*\"", "", s)                           # quoted paths
-    s = re.sub(r"[A-Za-z]:\\[^\s,)]*\\([^\\\s,)]+)", r"\1", s)              # C:\...\file -> file
-    s = re.sub(r"(/[^\s/,)]+)+/([^\s/,)]+)", r"\2", s)                      # /a/b/file -> file
-    s = re.sub(r"\b0x[0-9a-fA-F]{5,}\b|\b[0-9a-fA-F]{8,16}\b",              # addresses, but keep
-               lambda m: m.group(0) if re.fullmatch(r"(0x)?[cC]0[0-9a-fA-F]{6}|(0x)?80[0-9a-fA-F]{6}",
-                                                    m.group(0)) else "", s)  # error codes (c0000005)
-    s = re.sub(r"\(thread [0-9a-f]+\)|\btid=\w+|\bpid \d+", "", s)
-    s = re.sub(r"\b\d{5,}\b", "", s)
-    s = re.sub(r"[,;:]?\s*starting debugger\.*", "", s)
-    s = s.replace('""', "").replace("''", "")
-    s = re.sub(r"\s{2,}", " ", s).strip(" .,:;-")
-    return s[:140]
-
-
-def _key(line):
-    return re.sub(r"\d+", "#", clean_line(line).lower())
+    for rx, by in CLEANING:
+        s = rx.sub(by, s)
+    return s.strip(" .,:;-")[:140]
 
 
 # ----------------------------------------------------------
 # Whole-file scan: first fatal event + context, repeating loops
 # ----------------------------------------------------------
 
-FATAL_GREP = (r"terminate called after throwing|what\(\):|Unhandled exception|Unhandled page fault|"
-              r"import_dll Library .* not found|Failed to create process|Assertion failed|LowLevelFatalError|"
-              r"Fatal error|Crash!!!|Segmentation fault|SIGSEGV|abort\(\)|c0000135|c0000409|"
-              r"Exception 0x80000101|stack overflow")
+FATAL_GREP = ((r"terminate called after throwing|what\(\):|Unhandled exception|Unhandled page fault|"
+                 r"import_dll Library .* not found|Failed to create process|Assertion failed|LowLevelFatalError|"
+                 r"Fatal error|Crash!!!|Segmentation fault|SIGSEGV|abort\(\)|c0000135|c0000409|"
+                 r"Exception 0x80000101|stack overflow"))
 CONTEXT_DROP = re.compile(r":trace:|:fixme:|^fixme:|:warn:(?!seh:dispatch_exception backtrace: ---)|^\s*$")
 
 
@@ -375,15 +435,16 @@ def context_around(path, offset, before=22, after=8):
     return prev, line, nxt
 
 
-def find_loop(text, file_path):
+def find_loop(text, file_path, tag=re.compile(r"(trace|warn|err|fixme):[\w:]+").search,
+              numbers=re.compile(r"[0-9a-fA-F]{3,}|\d+").sub):
     """If the log ends in one message repeated over and over, describe it."""
     lines = text.splitlines()[-200_000:]
     if len(lines) < 2000:
         return None
 
     def key(x):
-        m = re.search(r"(trace|warn|err|fixme):[\w:]+", x)
-        return m.group(0) if m else re.sub(r"[0-9a-fA-F]{3,}|\d+", "#", x)
+        m = tag(x)
+        return m.group(0) if m else numbers("#", x)
     counts = Counter(key(x) for x in lines)
     top, n = counts.most_common(1)[0]
     if n < len(lines) * 0.4:
@@ -408,7 +469,8 @@ def _dll_advice(name):
     for rx, advice in DLL_ADVICE:
         if re.search(rx, low):
             return advice
-    return "Find which package provides it (search the DLL name + winetricks), or copy it from the game's redist folder."
+    return QT_TR_NOOP("Find which package provides it (search the DLL name + winetricks), or copy it from the "
+                      "game's redist folder.")
 
 
 def analyze(exe, prefix, engine="", game_log=None):
@@ -441,8 +503,8 @@ def analyze(exe, prefix, engine="", game_log=None):
                     line = first[2]
                 events.append({"source": label, "path": path, "line_no": first[0],
                                "line": clean_line(line or first[2]),
-                               "before": [clean_line(x) for x in before if clean_line(x)],
-                               "after": [clean_line(x) for x in after if clean_line(x)]})
+                               "before": [c for x in before if (c := clean_line(x))],
+                               "after": [c for x in after if (c := clean_line(x))]})
                 # Known-problem rules also see the context (it may sit outside head/tail).
                 text = text + "\n" + "\n".join(before + [line] + after)
             loop = find_loop(text, path) if path.stat().st_size > 5_000_000 else None
@@ -455,7 +517,7 @@ def analyze(exe, prefix, engine="", game_log=None):
                 text = "Fatal error: " + m.group(1).strip()
                 texts[path] = text
         for rx, title, advice, certainty in PATTERNS:
-            if title is None:
+            if title is None or not might_match(rx, text):
                 continue
             for m in re.finditer(rx, text):
                 t = title.format(*m.groups()) if m.groups() else title
@@ -463,7 +525,8 @@ def analyze(exe, prefix, engine="", game_log=None):
                 if (t, a) in seen:
                     continue
                 seen.add((t, a))
-                findings.append({"title": t, "advice": a, "certainty": certainty,
+                findings.append({"title": t, "template": title, "args": list(m.groups()), "advice": a,
+                                 "certainty": certainty,
                                  "source": label, "line": clean_line(m.group(0))})
                 if not m.groups():
                     break
@@ -472,12 +535,13 @@ def analyze(exe, prefix, engine="", game_log=None):
                 line = debug_message(line)
                 if not line:
                     continue
-            elif len(line) > 600 or not ERROR_RX.search(line) or NOISE_RX.search(line):
+            elif (len(line) > 600 or not might_match(ERROR_RX.pattern, line) or not ERROR_RX.search(line)
+                  or NOISE_RX.search(line)):
                 continue
             clean = clean_line(line)
             if len(clean) < 8:
                 continue
-            k = _key(line)
+            k = DIGITS_RX.sub("#", clean.lower())
             order += 1
             if k in errors:
                 errors[k]["count"] += 1
@@ -507,29 +571,28 @@ def analyze(exe, prefix, engine="", game_log=None):
     since = launch_time(game_log) if game_log and game_log.is_file() else None
     for label, path in logs:
         if label == "Proton log" and since and path.stat().st_mtime < since - 5:
-            notes.append(f"The Proton log is from an earlier launch "
-                         f"({datetime.fromtimestamp(path.stat().st_mtime):%Y-%m-%d %H:%M}); "
-                         "the last launch ran without Proton log.")
+            notes.append(("The Proton log is from an earlier launch ({fromtimestamp:%Y-%m-%d %H:%M}); the "
+                            "last launch ran without Proton log.").format(fromtimestamp=datetime.fromtimestamp(path.stat().st_mtime)))
     if "Proton log" not in labels:
-        notes.append("No detailed Proton log for this launch (the launcher log only has what Proton prints by "
-                     "default). Use 'Relaunch with Proton log' for the full log.")
+        notes.append(("No detailed Proton log for this launch (the launcher log only has what Proton prints by "
+                        "default). Use 'Relaunch with Proton log' for the full log."))
     if not logs:
         notes.append("No logs from the last launch. Launch the game from this launcher first.")
     if game_log and game_log.is_file():
         since = launch_time(game_log)
         if since:
-            notes.append(f"Last launch: {datetime.fromtimestamp(since):%Y-%m-%d %H:%M}")
+            notes.append("Last launch: {fromtimestamp:%Y-%m-%d %H:%M}".format(fromtimestamp=datetime.fromtimestamp(since)))
     low = engine.lower()
     if any(e in low for e in ("kirikiri", "nscripter", "siglus", "catsystem", "bgi", "reallive", "wolf",
                               "rpg maker 2000", "rpg maker xp", "rpg maker vx", "srpg", "artemis")):
-        notes.append(f"{engine}: Japanese games of this engine often need the JP locale option "
-                     "(garbled text, crash at start, missing files with Japanese names).")
+        notes.append(("{engine}: Japanese games of this engine often need the JP locale option (garbled "
+                        "text, crash at start, missing files with Japanese names).").format(engine=engine))
     if "unreal" in low:
-        notes.append("Unreal Engine: if the window never appears, try '-dx11' in launch options; "
-                     "crash details are in the Engine log (AppData/Local/<game>/Saved).")
+        notes.append(("Unreal Engine: if the window never appears, try '-dx11' in launch options; "
+                        "crash details are in the Engine log (AppData/Local/<game>/Saved)."))
     if "nw.js" in low or "rpg maker mv" in low or "rpg maker mz" in low:
-        notes.append(f"{engine}: black screen / instant close is often the bundled NW.js; "
-                     "try '--in-process-gpu' as a game argument, or another Proton.")
+        notes.append(("{engine}: black screen / instant close is often the bundled NW.js; try "
+                        "'--in-process-gpu' as a game argument, or another Proton.").format(engine=engine))
     return {"logs": [(label, path, path.stat().st_size if path.exists() else 0) for label, path in logs],
             "findings": findings, "errors": ranked, "notes": notes, "events": events, "loops": loops}
 
@@ -610,8 +673,8 @@ def wivrn_build_facts(runtime_json):
     system = sorted(Path("/usr/lib64/wivrn").glob("libmonado_wivrn.so*")) + [Path("/usr/bin/wivrn-server")]
     newer = [p for p in system if p.exists() and p.stat().st_mtime > built + 60]
     if newer and not str(lib_path).startswith("/usr/"):
-        return [f"OpenXR runtime {strip_paths(str(lib_path))} was built before the installed WiVRn was "
-                f"updated ({newer[0].name}); rebuild it if VR fails to start."]
+        return [("OpenXR runtime {strip_paths} was built before the installed WiVRn was updated ({name}); "
+                   "rebuild it if VR fails to start.").format(strip_paths=strip_paths(str(lib_path)), name=newer[0].name)]
     return []
 
 
@@ -642,15 +705,14 @@ def system_facts():
                 "mesa-dri-drivers.i686"]
         out = _run(["rpm", "-q"] + pkgs)
         for pkg, line in zip(pkgs, out.splitlines()):
-            facts.append(f"32-bit package {pkg}: " + ("missing" if "not installed" in line else "installed"))
+            facts.append("32-bit package {pkg}: ".format(pkg=pkg) + ("missing" if "not installed" in line else "installed"))
     try:
         cpu = re.search(r"model name\s*:\s*(.+)", Path("/proc/cpuinfo").read_text()).group(1)
         mem = int(re.search(r"MemTotal:\s*(\d+)", Path("/proc/meminfo").read_text()).group(1)) / 1e6
         facts.append(f"CPU: {cpu}, RAM: {mem:.0f} GB")
     except (OSError, AttributeError):
         pass
-    facts.append(f"Kernel: {os.uname().release}, session: {os.environ.get('XDG_SESSION_TYPE', '?')} / "
-                 f"{os.environ.get('XDG_CURRENT_DESKTOP', '?')}")
+    facts.append("Kernel: {release}, session: {get} / {get2}".format(release=os.uname().release, get=os.environ.get('XDG_SESSION_TYPE', '?'), get2=os.environ.get('XDG_CURRENT_DESKTOP', '?')))
     return facts
 
 
@@ -674,7 +736,7 @@ def prefix_facts(exe, prefix):
         facts.append("winetricks verbs installed: none recorded")
     try:
         dlls = sorted(p.name for p in Path(exe).parent.iterdir() if p.suffix.lower() == ".dll")
-        facts.append(f"DLLs next to the exe ({len(dlls)}): " + (", ".join(dlls[:50]) or "none"))
+        facts.append("DLLs next to the exe ({count}): ".format(count=len(dlls)) + (", ".join(dlls[:50]) or "none"))
     except OSError:
         pass
     try:
@@ -685,7 +747,7 @@ def prefix_facts(exe, prefix):
             f.seek(pe + 4)
             machine = int.from_bytes(f.read(2), "little")
         bits = {0x14c: "32-bit", 0x8664: "64-bit"}.get(machine, f"machine 0x{machine:x}")
-        facts.append(f"Exe: {bits}, {size / 1e6:.1f} MB")
+        facts.append("Exe: {bits}, {value:.1f} MB".format(bits=bits, value=size / 1e6))
     except (OSError, ValueError):
         pass
     return facts
@@ -713,14 +775,14 @@ if __name__ == "__main__":
     for e in r["errors"][:10]:
         print(f"  {e['count']:5}x [{e['source']}] {e['clean']}")
     for ev in r["events"]:
-        print(f"FIRST FATAL [{ev['source']} line {ev['line_no']}]:")
+        print("FIRST FATAL [{source} line {line_no}]:".format(source=ev['source'], line_no=ev['line_no']))
         for x in ev["before"]:
             print("     ", x)
         print("  >>>", ev["line"])
         for x in ev["after"]:
             print("     ", x)
     for lp in r["loops"]:
-        print(f"LOOP [{lp['source']}] {lp['line']}  ({lp['share']:.0%} of the tail, total {lp['total']})")
+        print("LOOP [{source}] {line}  ({share:.0%} of the tail, total {total})".format(source=lp['source'], line=lp['line'], share=lp['share'], total=lp['total']))
     for n in r["notes"]:
         print("NOTE:", n)
     print(f"({time.time() - t:.1f}s)")

@@ -1,6 +1,7 @@
 """Game page (the Game tab): header with Back and ‹ n of N ›, a hero banner with the cover, title and the
 Launch card, and small tabs: Overview (description and screenshots from the game's store or site page) ·
 Launch settings · Saves & tools · Notes & tags."""
+from chira_i18n import tr  # noqa: E402
 from chira_common import *  # noqa: F401,F403
 from chira_dialogs import *  # noqa: F401,F403
 from PySide6.QtCore import QEasingCurve, QRect, QVariantAnimation
@@ -212,7 +213,7 @@ class GamePageMixin:
     HERO_MIN, HERO_MAX = 130, 260
 
     def make_launch_buttons(self):
-        self.launch_button = set_icon(QPushButton("Launch"), "play", 20)
+        self.launch_button = set_icon(QPushButton(tr("Launch")), "play", 20)
         self.launch_button.setMinimumHeight(46)
         self.launch_button.setDefault(True)
         set_role(self.launch_button, "launch")
@@ -221,16 +222,16 @@ class GamePageMixin:
         f.setBold(True)
         self.launch_button.setFont(f)
         self.launch_button.clicked.connect(self.launch_game)
-        self.stop_button = set_icon(QPushButton("Stop"), "square")
+        self.stop_button = set_icon(QPushButton(tr("Stop")), "square")
         self.stop_button.setEnabled(False)
         set_role(self.stop_button, "danger")
-        self.stop_button.setToolTip("Stop everything running in this game's prefix")
+        self.stop_button.setToolTip(tr("Stop everything running in this game's prefix"))
         self.stop_button.clicked.connect(self.stop_game)
-        self.diag_button = set_icon(QPushButton("Diagnose"), "stethoscope")
+        self.diag_button = set_icon(QPushButton(tr("Diagnose")), "stethoscope")
         set_role(self.diag_button, "secondary")
-        self.diag_button.setToolTip("Why didn't it start / why did it crash? Reads the last launch's logs.")
+        self.diag_button.setToolTip(tr("Why didn't it start / why did it crash? Reads the last launch's logs."))
         self.diag_button.clicked.connect(self.diagnose)
-        self.tools_button = set_icon(QPushButton("Tools"), "wrench")
+        self.tools_button = set_icon(QPushButton(tr("Tools")), "wrench")
         set_role(self.tools_button, "secondary")
         self.tools_button.clicked.connect(self.run_first_tool)
         for b in (self.stop_button, self.diag_button, self.tools_button):
@@ -247,21 +248,21 @@ class GamePageMixin:
         # header: back + position in the library
         head = QHBoxLayout()
         back = QToolButton()                                 # a quiet toolbar button, like ‹ ›
-        back.setText("Library")
+        back.setText(tr("Library"))
         set_icon(back, "arrow-left")
         back.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        back.setToolTip("Back to the library (Esc)")
+        back.setToolTip(tr("Back to the library (Esc)"))
         back.clicked.connect(self.back_to_library)
         esc = QShortcut(QKeySequence(Qt.Key_Escape), page)
         esc.setContext(Qt.WidgetWithChildrenShortcut)          # only while the game page has focus
         esc.activated.connect(self.back_to_library)
         self.page_prev = QToolButton()
         set_icon(self.page_prev, "chevron-left")
-        self.page_prev.setToolTip("Previous game in the library")
+        self.page_prev.setToolTip(tr("Previous game in the library"))
         self.page_prev.clicked.connect(lambda: self.page_step(-1))
         self.page_next = QToolButton()
         set_icon(self.page_next, "chevron-right")
-        self.page_next.setToolTip("Next game in the library")
+        self.page_next.setToolTip(tr("Next game in the library"))
         self.page_next.clicked.connect(lambda: self.page_step(1))
         self.page_pos = set_role(QLabel(""), "muted")
         self.page_pos.setAlignment(Qt.AlignCenter)        # fixed width (see update_hero): arrows never move
@@ -285,7 +286,7 @@ class GamePageMixin:
         self.hero_status.setPopupMode(QToolButton.InstantPopup)
         self.hero_status.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.hero_status.setCursor(Qt.PointingHandCursor)
-        self.hero_status.setToolTip("Library status: click to change it (filter on it in Library → Filter)")
+        self.hero_status.setToolTip(tr("Library status: click to change it (filter on it in Library → Filter)"))
         status_menu = QMenu(self.hero_status)
         for key, name in lib.STATUSES:
             status_menu.addAction(self.status_dot(key), name, lambda k=key: self.set_game_status(k))
@@ -337,7 +338,7 @@ class GamePageMixin:
         grid.setVerticalSpacing(8)
         self.page_more = set_role(QToolButton(), "secondary")
         set_icon(self.page_more, "ellipsis-vertical")
-        self.page_more.setToolTip("More for this game")
+        self.page_more.setToolTip(tr("More for this game"))
         self.page_more.setPopupMode(QToolButton.InstantPopup)
         self.page_more.setFixedWidth(40)
         self.page_more.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
@@ -365,10 +366,10 @@ class GamePageMixin:
         self.page_tabs = QTabWidget()
         self.page_tabs.setDocumentMode(True)
         self.page_tabs.setObjectName("pageTabs")              # underlined tabs (chira_styles.ALWAYS)
-        self.page_tabs.addTab(self.build_overview_tab(), "Overview")
-        self.page_tabs.addTab(self.scrolled(settings_page), "Launch settings")
-        self.page_tabs.addTab(self.build_tools_tab(), "Saves && tools")
-        self.page_tabs.addTab(self.build_notes_tab(), "Notes && tags")
+        self.page_tabs.addTab(self.build_overview_tab(), tr("Overview"))
+        self.page_tabs.addTab(self.scrolled(settings_page), tr("Launch settings"))
+        self.page_tabs.addTab(self.build_tools_tab(), tr("Saves && tools"))
+        self.page_tabs.addTab(self.build_notes_tab(), tr("Notes && tags"))
         box.addWidget(self.page_tabs, 1)
 
         page.installEventFilter(self)
@@ -393,18 +394,19 @@ class GamePageMixin:
         self.overview_source.setWordWrap(True)
         self.overview_source.setMinimumWidth(1)
         self.overview_translate = set_icon(QToolButton(), "languages")
-        self.overview_translate.setText("To English")
+        self.overview_translate.setText(tr("To English"))
         self.overview_translate.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.overview_translate.setToolTip("Machine-translate the description (Google Translate)")
+        self.overview_translate.setToolTip(tr("Machine-translate the description (Google Translate)"))
         self.overview_translate.clicked.connect(self.translate_about)
         self.overview_pick = set_icon(QToolButton(), "globe")
-        self.overview_pick.setText("Choose page…")
+        self.overview_pick.setText(tr("Choose page…"))
         self.overview_pick.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.overview_pick.setToolTip("Pick the page the description and screenshots come from (a search "
-                                      f"result, or a pasted {covers.PAGE_SITES} link)")
+        self.overview_pick.setToolTip(tr("Pick the page the description and screenshots come from (a search "
+                                         "result, or a pasted {PAGE_SITES} link)"
+                                      ).format(PAGE_SITES=covers.PAGE_SITES))
         self.overview_pick.clicked.connect(self.choose_about_page)
         self.overview_refresh = set_icon(QToolButton(), "refresh-cw")
-        self.overview_refresh.setToolTip("Look for the description and screenshots again")
+        self.overview_refresh.setToolTip(tr("Look for the description and screenshots again"))
         self.overview_refresh.clicked.connect(lambda: self.update_about(force=True))
         head.addWidget(self.overview_source, 1)
         head.addWidget(self.overview_translate)
@@ -461,21 +463,23 @@ class GamePageMixin:
             about = {}                                   # its site was switched off since (adult sites)
         busy = path in self.overview_busy
         if about:
-            english = about.get("text_en") if about.get("show_en") else None
-            self.overview_text.setText(english or about.get("text") or "No description on that page.")
+            cached = self.translated_about(about)
+            english = cached if about.get("show_en") else None
+            self.overview_text.setText(english or about.get("text") or tr("No description on that page."))
             link = about.get("link") or ""
             where = html_escape(about.get("source", ""))
-            self.overview_source.setText(f"From {where}" + (f' · <a href="{html_escape(link)}">Open its page ↗</a>'
+            self.overview_source.setText(tr("From {where}").format(where=where) + (tr(" · <a href=\"{html_escape}\">Open its page ↗</a>"
+                                                            ).format(html_escape=html_escape(link))
                                                           if link.startswith("http") else ""))
-            self.overview_translate.setVisible(bool(about.get("text")) and bool(covers.has_japanese(about.get("text"))
-                                                                             or about.get("text_en")))
-            self.overview_translate.setText("Original" if english else "To English")
+            self.overview_translate.setVisible(bool(about.get("text")) and bool(
+                covers.has_japanese(about.get("text")) or cached or covers.LANGUAGE != "en"))
+            self.overview_translate.setText(tr("Original") if english else self.translate_label())
         else:
             self.overview_translate.hide()
             self.overview_text.setText(
-                "Looking for a description and screenshots…" if busy else
-                "No description found. Choose page… picks the game's page (a search result or a link);"
-                " ⟳ looks again." if entry else "")
+                tr("Looking for a description and screenshots…") if busy else
+                tr("No description found. Choose page… picks the game's page (a search result or a link);"
+                   " ⟳ looks again.") if entry else "")
             self.overview_source.setText("")
         self.overview_refresh.setEnabled(bool(entry) and not busy)
         self.overview_pick.setEnabled(bool(entry) and not busy)
@@ -491,7 +495,7 @@ class GamePageMixin:
                     continue
                 item = QListWidgetItem(QIcon(pm.scaled(240, 135, Qt.KeepAspectRatio, Qt.SmoothTransformation)), "")
                 item.setData(Qt.UserRole, str(shot))
-                item.setToolTip("Click to see it big")
+                item.setToolTip(tr("Click to see it big"))
                 self.overview_strip.addItem(item)
         self.overview_strip.setVisible(self.overview_strip.count() > 0)
 
@@ -548,7 +552,7 @@ class GamePageMixin:
         """Settings: Cover and description from the same page. The chosen page's cover replaces the game's
         (kept as it was when the page has no picture or it can't be downloaded)."""
         path = entry["path"]
-        self.set_status("Getting the cover from the chosen page…", "info")
+        self.set_status(tr("Getting the cover from the chosen page…"), "info")
 
         def work():
             url = covers.page_cover(page)
@@ -559,43 +563,57 @@ class GamePageMixin:
             if entry is None or entry.get("about_page") != chosen:
                 return                                   # the game is gone, or another page was chosen
             if isinstance(data, Exception) or not data or cover_icon(data) is None:
-                self.set_status("The chosen page has no cover picture; the cover stays as it was.", "warn")
+                self.set_status(tr("The chosen page has no cover picture; the cover stays as it was."), "warn")
                 return
             entry["cover_page"] = covers.page_of(page) or dict(chosen)
             self.save_cover(entry, data)
             self.update_library_entry(entry, ("cover",))
             if shiboken6.isValid(self.overview_text):
                 self.update_hero()
-            self.set_status(f"Cover from {page.get('source', 'the chosen page')}.", "ok")
+            self.set_status(tr("Cover from {get}.").format(get=page.get('source', 'the chosen page')), "ok")
 
         bridge().run(work, done)
+
+    @staticmethod
+    def translated_about(about):
+        """The stored translation of a description, if it is in the language asked for now."""
+        return about.get("text_en") if about.get("text_lang", "en") == covers.LANGUAGE else None
+
+    @staticmethod
+    def translate_label():
+        return tr("To English") if covers.LANGUAGE == "en" else tr("Translate")
 
     def translate_about(self):
         entry = self.review_entry()
         about = (entry or {}).get("about")
         if not about:
             return
-        if about.get("show_en") or about.get("text_en"):
+        if self.translated_about(about):
             about["show_en"] = not about.get("show_en")
             self.library.save()
             self.show_about(entry)
             return
         self.overview_translate.setEnabled(False)
-        self.overview_translate.setText("Translating…")
-        text = about.get("text", "")
+        self.overview_translate.setText(tr("Translating…"))
+        text, target = about.get("text", ""), covers.LANGUAGE
 
         def done(result):
             if not shiboken6.isValid(self.overview_translate):
                 return
             self.overview_translate.setEnabled(True)
+            current = self.review_entry() is entry
             if isinstance(result, Exception) or not result:
-                self.overview_translate.setText("To English")
-                self.set_status("Translation failed (no connection?)", "warn")
+                if current:
+                    self.overview_translate.setText(self.translate_label())
+                    failed = isinstance(result, Exception)
+                    self.set_status(tr("Translation failed (no connection?)") if failed else
+                                    tr("Nothing to translate: the text is already in that language"), "warn")
                 return
-            about["text_en"], about["show_en"] = result, True
+            about["text_en"], about["text_lang"], about["show_en"] = result, target, True
             self.library.save()
-            self.show_about(entry)
-        bridge().run(lambda: covers.translate(text), done)
+            if current:                                 # not over another game's page
+                self.show_about(entry)
+        bridge().run(lambda: covers.translate(text, target), done)
 
     def show_screenshot(self, path):
         shots = [self.overview_strip.item(i).data(Qt.UserRole) for i in range(self.overview_strip.count())]
@@ -612,23 +630,24 @@ class GamePageMixin:
             button = set_icon(ActionRow(text, description, compact=True), icon)
             button.clicked.connect(slot)
             return button
-        grid.add_section("Saves", [
-            tile("Find save game…", lambda: self.find_saves(), "Full / 100 % saves from save-sharing sites: "
-                 "Get this save downloads one and puts it where the game keeps its saves", "save"),
-            tile("Prefix AppData", self.open_prefix_appdata, "This game's prefix AppData folder (saves, configs)",
+        grid.add_section(tr("Saves"), [
+            tile(tr("Find save game…"), lambda: self.find_saves(), tr("Full / 100 % saves from save-sharing sites: "
+                    "Get this save downloads one and puts it where the game keeps its saves"), "save"),
+            tile(tr("Prefix AppData"), self.open_prefix_appdata, tr("This game's prefix AppData folder (saves, "
+                                                                "configs)"),
                  "folder-cog")])
-        install = tile("Install into prefix ▾", lambda: None,
-                       "Visual C++, Japanese fonts, RPG Maker RTP into this game's prefix", "package-plus")
+        install = tile(tr("Install into prefix ▾"), lambda: None,
+                       tr("Visual C++, Japanese fonts, RPG Maker RTP into this game's prefix"), "package-plus")
         menu = QMenu(install)
         menu.aboutToShow.connect(lambda: self.build_install_menu(menu))
         install.setMenu(menu)
-        grid.add_section("Files", [
-            tile("Game folder", self.open_game_folder, "Open the game's folder", "folder-open"), install])
-        grid.add_section("Translation", [
-            tile("Unity Translator", self.install_unity_translator,
-                 "Install / update BepInEx + XUnity AutoTranslator (with backup)", "languages"),
-            tile("Undo Unity Translator…", self.restore_unity_translator,
-                 "Put back the game files from before an install (each install keeps a backup)", "undo-2")])
+        grid.add_section(tr("Files"), [
+            tile(tr("Game folder"), self.open_game_folder, tr("Open the game's folder"), "folder-open"), install])
+        grid.add_section(tr("Translation"), [
+            tile(tr("Unity Translator"), self.install_unity_translator,
+                 tr("Install / update BepInEx + XUnity AutoTranslator (with backup)"), "languages"),
+            tile(tr("Undo Unity Translator…"), self.restore_unity_translator,
+                 tr("Put back the game files from before an install (each install keeps a backup)"), "undo-2")])
         return self.scrolled(grid)
 
     def build_notes_tab(self):
@@ -640,15 +659,15 @@ class GamePageMixin:
         self.page_tags.setWordWrap(True)
         self.page_tags.setMinimumWidth(1)
         self.page_tags.setTextFormat(Qt.PlainText)
-        edit_tags = set_icon(set_role(QPushButton("Edit tags…"), "secondary"), "tags")
+        edit_tags = set_icon(set_role(QPushButton(tr("Edit tags…")), "secondary"), "tags")
         edit_tags.clicked.connect(lambda: self.edit_tags([self.review_entry(create=True)])
                                   if self.review_entry(create=True) else None)
-        grid.addWidget(QLabel("Tags"), 0, 0)
+        grid.addWidget(QLabel(tr("Tags")), 0, 0)
         grid.addWidget(self.page_tags, 0, 1)
         grid.addWidget(edit_tags, 0, 2)
         self.notes_edit = QPlainTextEdit()
-        self.notes_edit.setPlaceholderText("Notes / review: what you thought, routes, fixes that worked… "
-                                           "(saved automatically; Library ⋯ → Export reviews)")
+        self.notes_edit.setPlaceholderText(tr("Notes / review: what you thought, routes, fixes that worked… "
+                                              "(saved automatically; Library ⋯ → Export library)"))
         self.notes_edit.setTabChangesFocus(True)
         self.notes_edit.textChanged.connect(self.notes_changed)
         self.notes_edit.setMinimumHeight(40)
@@ -697,27 +716,27 @@ class GamePageMixin:
         menu.clear()
         entry = self.review_entry()
         if not entry:
-            menu.addAction("No game selected").setEnabled(False)
+            menu.addAction(tr("No game selected")).setEnabled(False)
             return
         self.add_launch_with_menu(menu, str(self.game) if self.game else "")
         self.add_name_menu(menu, entry)
-        menu.addAction(menu_icon("tag"), "Tags…", lambda: self.edit_tags([entry]))
+        menu.addAction(menu_icon("tag"), tr("Tags…"), lambda: self.edit_tags([entry]))
         self.add_status_menu(menu, [entry])
-        menu.addAction(menu_icon("clock"), "Edit play time…", lambda: self.edit_play_time(entry))
+        menu.addAction(menu_icon("clock"), tr("Edit play time…"), lambda: self.edit_play_time(entry))
         menu.addSeparator()
-        menu.addAction(menu_icon("image"), "Find cover && name…", lambda: self.find_cover(entry))
+        menu.addAction(menu_icon("image"), tr("Find cover && name…"), lambda: self.find_cover(entry))
         if entry.get("cover_suggestion") and not self.library.cover(entry["path"]):
-            menu.addAction(menu_icon("image"), "Suggested cover…", lambda: self.check_suggested_cover(entry))
+            menu.addAction(menu_icon("image"), tr("Suggested cover…"), lambda: self.check_suggested_cover(entry))
         if (entry.get("cover_page") or {}).get("link") and self.library.cover(entry["path"]):
-            menu.addAction(menu_icon("globe"), "Open the cover's page ↗",
+            menu.addAction(menu_icon("globe"), tr("Open the cover's page ↗"),
                            lambda: open_private(entry["cover_page"]["link"]))
-        menu.addAction(menu_icon("save"), "Find save game…", lambda: self.find_saves(entry))
-        menu.addAction(menu_icon("folder-open"), "Open game folder", self.open_game_folder)
+        menu.addAction(menu_icon("save"), tr("Find save game…"), lambda: self.find_saves(entry))
+        menu.addAction(menu_icon("folder-open"), tr("Open game folder"), self.open_game_folder)
         menu.addSeparator()
         hidden = bool(entry.get("hidden"))
-        menu.addAction(menu_icon("eye" if hidden else "eye-off"), "Unhide" if hidden else "Hide",
+        menu.addAction(menu_icon("eye" if hidden else "eye-off"), tr("Unhide") if hidden else tr("Hide"),
                        lambda: self.set_hidden([entry], not hidden))
-        menu.addAction(menu_icon("trash"), "Remove from library…", lambda: self.remove_entries([entry]))
+        menu.addAction(menu_icon("trash"), tr("Remove from library…"), lambda: self.remove_entries([entry]))
 
     # ------------------------------------------------------
 
@@ -741,7 +760,7 @@ class GamePageMixin:
         if not path or not Path(path).is_file():
             return
         if str(self.game) != str(path):
-            self.select_game(path, bump=False)
+            self.select_game(path)
         failed = str(path) in getattr(self, "failed_launches", set())
         self.page_tabs.setCurrentIndex(1 if failed else 0)
         self.tabs.setCurrentWidget(self.game_page)
@@ -754,7 +773,7 @@ class GamePageMixin:
     def fit_hero_card(self):
         """Card width from the widest of the small buttons' labels (in the current font and style)."""
         fm = self.diag_button.fontMetrics()
-        each = max(fm.horizontalAdvance(t) for t in ("Diagnose", "Stop", "MTool  ")) + 34 + 22   # + icon and gap
+        each = max(fm.horizontalAdvance(t) for t in (tr("Diagnose"), tr("Stop"), "MTool  ")) + 34 + 22   # + icon and gap
         self.hero_card.setFixedWidth(3 * each + 2 * 8 + 24)
 
     def fit_hero(self):
@@ -808,11 +827,11 @@ class GamePageMixin:
             self.hero_vr.hide()
             return
         off = self.vr_combo.currentData() == "off"
-        self.hero_vr.setText("Plays without a VR headset" + ("" if off else " · set VR to Off in Launch settings"))
-        self.hero_vr.setToolTip("This VR game ships Unity's VR simulator. With VR Off (Launch settings) the game "
-                                "finds no headset and starts the simulator on the desktop:\nW A S D to move, hold "
-                                "right-click and move the mouse to look, click to select.\nA game can ship it "
-                                "without using it: launch once to see.")
+        self.hero_vr.setText(tr("Plays without a VR headset") + ("" if off else tr(" · set VR to Off in Launch settings")))
+        self.hero_vr.setToolTip(tr("This VR game ships Unity's VR simulator. With VR Off (Launch settings) the "
+                                   "game finds no headset and starts the simulator on the desktop:\nW A S D to "
+                                   "move, hold right-click and move the mouse to look, click to select.\nA "
+                                   "game can ship it without using it: launch once to see."))
         self.hero_vr.show()
 
     def update_hero(self):
@@ -823,8 +842,8 @@ class GamePageMixin:
         self.hero.set_cover(self.library.cover(game) if game else None)
         if not game:
             self.hero_kicker.setText("")
-            self.hero_title.setText("No game yet")
-            self.hero_facts.setText("Pick one in the Library, Add folder…, or drop an .exe on the window")
+            self.hero_title.setText(tr("No game yet"))
+            self.hero_facts.setText(tr("Pick one in the Library, Add folder…, or drop an .exe on the window"))
             self.hero_vr.hide()
             self.update_status_chip()
             self.update_about()
@@ -834,22 +853,22 @@ class GamePageMixin:
             self.hero_kicker.setText((entry or {}).get("engine") or "")
             if entry:
                 if entry.get("play_seconds"):
-                    facts.append(duration_text(entry["play_seconds"]) + " played")
-                facts.append(f"last played {lib.ago(entry['last_played'])}" if entry.get("last_played")
-                             else "not played yet")
+                    facts.append(tr("{time_text} played").format(time_text=duration_text(entry["play_seconds"])))
+                facts.append(tr("last played {ago}").format(ago=lib.ago(entry['last_played'])) if entry.get("last_played")
+                             else tr("not played yet"))
                 if not game.is_file():
-                    facts.insert(0, "⚠ exe missing")
+                    facts.insert(0, tr("⚠ exe missing"))
             self.hero_facts.setText("  ·  ".join(facts))
             self.update_vr_note()
             self.update_status_chip()
             self.update_about()
             tags = (entry or {}).get("tags", [])
-            self.page_tags.setText("  ".join(f"#{t}" for t in tags) if tags else "No tags yet")
+            self.page_tags.setText("  ".join(f"#{t}" for t in tags) if tags else tr("No tags yet"))
         order = self.page_order()
         here = str(game) if game else None
-        self.page_pos.setText(f"{order.index(here) + 1} of {len(order)}" if here in order
-                              else f"– of {len(order)}")
-        widest = f"{max(len(order), 999)} of {max(len(order), 999)}"
+        position = tr("{value} of {count}")
+        self.page_pos.setText(position.format(value=order.index(here) + 1 if here in order else "–", count=len(order)))
+        widest = position.format(value=max(len(order), 999), count=max(len(order), 999))
         self.page_pos.setFixedWidth(self.page_pos.fontMetrics().horizontalAdvance(widest) + 12)
         for b in (self.page_prev, self.page_next):
             b.setEnabled(len(order) > 1 or (bool(order) and here not in order))

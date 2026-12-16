@@ -38,6 +38,32 @@ class MToolLibrary(unittest.TestCase):
         self.assertEqual(mt.lib_key(win), hashlib.md5(win.lower().encode()).hexdigest())
         self.assertEqual(mt.windows_path("/home/me/My Game/Game.exe"), "Z:\\home\\me\\My Game\\Game.exe")
 
+    def test_another_games_settings_are_not_copied_and_this_games_are_kept(self):
+        tmp = tempfile.mkdtemp()
+        tool = make_tool(tmp)
+        sample = json.loads((tool / "gameLib" / "aaaa.gljson").read_text())
+        sample["argAppend"], sample["constArgs"]["envAppend"] = "--other-game", {"A": "1"}
+        sample["libConf"]["comment"] = "other"
+        (tool / "gameLib" / "aaaa.gljson").write_text(json.dumps(sample))
+        exe = Path(tmp) / "g" / "Game.exe"
+        key, entry = mt.build_entry(tool, exe, "wolfHook3.dll", False, "T")
+        self.assertEqual((entry["argAppend"], entry["constArgs"]["envAppend"], entry["libConf"]["comment"]),
+                         ("", {}, ""))
+        entry.update(argAppend="--mine")
+        entry["libConf"].update(titleUser="My name", added="1")
+        (tool / "gameLib" / f"{key}.gljson").write_text(json.dumps(entry))
+        again = mt.build_entry(tool, exe, "wolfHook3.dll", False, "T")[1]
+        self.assertEqual((again["argAppend"], again["libConf"]["titleUser"], again["libConf"]["added"]),
+                         ("--mine", "My name", "1"))
+
+    def test_a_damaged_entry_for_this_game_is_made_anew(self):
+        tmp = tempfile.mkdtemp()
+        tool = make_tool(tmp)
+        exe = Path(tmp) / "g" / "Game.exe"
+        key = mt.lib_key(mt.windows_path(exe))
+        (tool / "gameLib" / f"{key}.gljson").write_text('{"constArgs": null, "libConf": null}')
+        self.assertEqual(mt.build_entry(tool, exe, "wolfHook3.dll", False, "T")[1]["libConf"]["title"], "T")
+
     def test_register_game_writes_entry_and_last_game_and_backs_up_settings_once(self):
         tmp = tempfile.mkdtemp()
         tool = make_tool(tmp)

@@ -13,10 +13,18 @@ from datetime import datetime
 from pathlib import Path
 
 from chira_settings import P, HOME, CONFIG_DIR, DATA_DIR
+from chira_i18n import tr
 from chira_log import note_error
 
 LIBRARY_FILE = CONFIG_DIR / "library.json"
+HISTORY_FILE = CONFIG_DIR / "history.json"
 COVER_DIR = DATA_DIR / "covers"
+
+# A game's history: what History shows, and what comes back when a removed game is added again.
+PLAY_FIELDS = ("first_played", "last_played", "play_count", "play_seconds", "play_days")
+KEPT_FIELDS = PLAY_FIELDS + ("rating", "notes", "status", "tags")     # a game with none isn't worth a record
+RESTORED_FIELDS = KEPT_FIELDS + ("cover_user_set",)
+RECORD_FIELDS = RESTORED_FIELDS + ("path", "name", "custom_name", "group", "engine", "added")
 
 # Folders never searched for game exes.
 SKIP_DIRS = {
@@ -577,9 +585,23 @@ def save_json(path, data, ensure_ascii=True):
         return False
 
 
+def _rewrite_copies(path, change):
+    """Apply change(data) to the .bak and the dated backups of a JSON file."""
+    path = Path(path)
+    copies = [path.with_name(path.name + ".bak"), *(path.parent / "backups").glob(f"{path.stem}.*{path.suffix}")]
+    for copy in copies:
+        try:
+            data = json.loads(copy.read_text(encoding="utf-8"))
+            change(data)
+            atomic_write(copy, json.dumps(data, indent=2, ensure_ascii=False))
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue                        # no such copy, or a damaged one
+
+
 class Library:
 
     def __init__(self):
+        self.on_moved = None          # set by the launcher: (old, new) when history follows a moved game
         data = load_json(LIBRARY_FILE, {}, expect=dict)
         games = data.get("games", {}) if isinstance(data, dict) else {}
         # entries without a path or name would crash the library view
@@ -590,6 +612,111 @@ class Library:
         # the last removed batch, so Library ⋯ → Undo remove works after a restart too
         undo = data.get("undo") if isinstance(data, dict) else None
         self.undo = [e for e in undo if isinstance(e, dict) and e.get("path")] if isinstance(undo, list) else []
+        # removed games: {exe path: record}. A game in the library keeps its history in its own entry.
+        history = load_json(HISTORY_FILE, {}, expect=dict).get("games")
+        self.history = {k: {**r, "path": k, "name": r.get("name") or Path(k).stem}
+                        for k, r in (history.items() if isinstance(history, dict) else []) if isinstance(r, dict)}
+        if not HISTORY_FILE.exists():           # the last removed batch of a version without history
+            gone = [e for e in self.undo if e["path"] not in self.games]
+            if gone:
+                self.archive(gone, when=-1)      # removed at an unknown time
+
+    # ---- history of removed games ----
+
+    def _save_history(self, records):
+        """Write records as the history; the old one stays when that fails."""
+        if not save_json(HISTORY_FILE, {"games": records}, ensure_ascii=False):
+            return False
+        self.history = records
+        return True
+
+    def archive(self, entries, when=None):
+        """Keep the history of games about to be removed. False: it could not be written, so don't remove."""
+        records = dict(self.history)
+        for e in entries:
+            if not any(e.get(k) for k in KEPT_FIELDS + ("custom_name",)):
+                continue
+            record = {k: e[k] for k in RECORD_FIELDS if e.get(k) not in (None, "", [], {})}
+            records[e["path"]] = {**json.loads(json.dumps(record)), "removed": when or time.time()}
+        return records == self.history or self._save_history(records)
+
+    def forget_history(self, paths):
+        if not any(p in self.history for p in paths):
+            return True
+        return self._save_history({k: r for k, r in self.history.items() if k not in paths})
+
+    def clear_history(self, paths=None):
+        """The user's "Remove from history" / "Clear history" (all when paths is None). A removed game's record
+        goes; a game in the library keeps rating, notes and tags and loses its play time and dates. The backup
+        copies are cleared too. False: something could not be written."""
+        paths = set(self.games) | set(self.history) if paths is None else set(paths)
+
+        def strip(entry):
+            for key in PLAY_FIELDS:
+                entry.pop(key, None)
+
+        for path in paths & set(self.games):
+            strip(self.games[path])
+        # nothing that is gone from the library may come back through Undo remove
+        self.undo = [e for e in self.undo if e["path"] not in paths or e["path"] in self.games]
+        ok = self.forget_history(paths)
+        ok = self.save() and ok
+        if ok:
+            def library_copy(data):
+                for path in paths:
+                    if path in data.get("games", {}):
+                        if path in self.games:
+                            strip(data["games"][path])
+                        else:
+                            del data["games"][path]
+                data["undo"] = [e for e in data.get("undo", []) if e.get("path") not in paths]
+
+            def history_copy(data):
+                for path in paths:
+                    data.get("games", {}).pop(path, None)
+            _rewrite_copies(LIBRARY_FILE, library_copy)
+            _rewrite_copies(HISTORY_FILE, history_copy)
+        return ok
+
+    def history_entries(self):
+        """Every game, removed ones included (they have "removed": when)."""
+        return [*self.games.values(), *(r for k, r in self.history.items() if k not in self.games)]
+
+    def _record_for(self, exe):
+        """The history record of a game being added: the same exe, or else the same folder and exe name when
+        the folder says which game it is, the old files are gone and only one record fits."""
+        if str(exe) in self.history:
+            return str(exe)
+        folder, name = exe.parent.name.lower(), exe.name.lower()
+        if folder in GENERIC_NAMES:
+            return None
+        def moved_away(old):
+            # an unplugged drive leaves no folder around the old game, or an empty mount point
+            try:
+                return not os.path.exists(old) and any(os.scandir(Path(old).parent.parent))
+            except OSError:
+                return False
+        found = [k for k in self.history if Path(k).parent.name.lower() == folder
+                 and Path(k).name.lower() == name and moved_away(k)]
+        return found[0] if len(found) == 1 else None
+
+    def _restore(self, entry, old):
+        record = self.history[old]
+        entry.update(json.loads(json.dumps({k: record[k] for k in RESTORED_FIELDS if k in record})))
+        if record.get("custom_name"):
+            entry.update(name=record["name"], custom_name=True)
+
+    def _follow(self, old, new):
+        """The entry restored from old's history is saved: move what else belonged to old, drop its record."""
+        self.undo = [e for e in self.undo if e["path"] != old]        # Undo must not add it twice
+        if old != new:
+            src, dst = cover_path(old), cover_path(new)
+            if src.is_file() and not dst.exists():
+                src.replace(dst)
+            if self.on_moved:
+                self.on_moved(old, new)
+        self.save()
+        self.forget_history([old])
 
     def save(self):
         return save_json(LIBRARY_FILE, {"games": self.games, "removed": sorted(self.removed), "undo": self.undo},
@@ -612,6 +739,7 @@ class Library:
         exe = Path(exe)
         key = str(exe)
         entry = self.games.get(key)
+        old = None
         if entry is None:
             group = group_of(exe)
             entry = self.games[key] = {
@@ -621,16 +749,26 @@ class Library:
                 "added": time.time(),
                 "last_played": None,
             }
+            old = self._record_for(exe)
+            if old:
+                self._restore(entry, old)
         if engine:
             entry["engine"] = engine
-        if save:
+        if old:                                 # library first: the record goes only once the entry is saved
+            if self.save():
+                self._follow(old, key)
+        elif save:
             self.save()
         return entry
 
     def remove(self, exe):
+        entry = self.games.get(str(exe))
+        if entry is not None and not self.archive([entry]):
+            return False
         self.games.pop(str(exe), None)
         self.removed.add(str(exe))
         self.save()
+        return True
 
     def get(self, exe):
         return self.games.get(str(exe))
@@ -643,8 +781,8 @@ class Library:
             return None
 
 
-STATUSES = (("not_started", "Not started"), ("playing", "Playing"), ("completed", "Completed"),
-            ("dropped", "Dropped"))
+STATUSES = (("not_started", tr("Not started")), ("playing", tr("Playing")), ("completed", tr("Completed")),
+            ("dropped", tr("Dropped")))
 STATUS_NAMES = dict(STATUSES)
 
 
@@ -658,9 +796,10 @@ def status_of(entry):
 
 def ago(timestamp):
     if not timestamp:
-        return "never played"
+        return tr("never played")
     seconds = time.time() - timestamp
-    for limit, div, unit in ((3600, 60, "min"), (86400, 3600, "h"), (86400 * 60, 86400, "d")):
+    for limit, div, text in ((3600, 60, tr("{count} min ago")), (86400, 3600, tr("{count} h ago")),
+                             (86400 * 60, 86400, tr("{count} d ago"))):
         if seconds < limit:
-            return f"{max(int(seconds // div), 1)} {unit} ago"
+            return text.format(count=max(int(seconds // div), 1))
     return time.strftime("%Y-%m-%d", time.localtime(timestamp))

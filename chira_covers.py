@@ -6,7 +6,6 @@ Sources, in the order candidates() tries them:
   3. Japanese titles learned from step 1-2 (DLsite names, VNDB original titles,
      Steam's Japanese name, RJ codes in result titles) searched automatically
   4. Bing Images (adult filter off) when the sites found little
-Google Images refuses automated requests, so google_url() is for the browser.
 """
 
 import html
@@ -17,6 +16,8 @@ import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+import chira_i18n as i18n
+from chira_i18n import tr
 from chira_log import note_error
 
 UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
@@ -25,6 +26,7 @@ TIMEOUT = 12
 # Adult / download sites are used only when the user allowed them (first-run question,
 # Library ⋯ menu). The launcher sets NSFW at start.
 NSFW = False
+LANGUAGE = "en"            # what names and descriptions are machine-translated into; the launcher sets it
 NSFW_SOURCES = {"DLsite", "F95zone", "Ryuugames", "Otomi", "Kimochi"}
 
 
@@ -224,10 +226,6 @@ def reading_key(text):
                  ("ou", "o"), ("oo", "o"), ("uu", "u"), ("aa", "a"), ("ii", "i"), ("ee", "e")):
         text = text.replace(a, b)
     return text.replace("syi", "si").replace("tyi", "ti")
-
-
-def google_url(query):
-    return "https://www.google.com/search?tbm=isch&safe=off&q=" + urllib.parse.quote_plus(query)
 
 
 def _cand(source, title, url, **extra):
@@ -563,7 +561,7 @@ def candidates(path, queries, progress=None, want=8):
             yield c
 
     def run(label, func, *args):
-        note(f"Searching {label}…")
+        note(tr("Searching {label}…").format(label=label))
         try:
             return func(*args) or []
         except Exception as error:
@@ -615,7 +613,7 @@ def candidates(path, queries, progress=None, want=8):
         for label, func in JA_SOURCES:
             if not allowed(label):
                 continue
-            items = run(f"{label} (Japanese)", func, title)
+            items = run(tr("{label} (Japanese)").format(label=label), func, title)
             yield from take(items)
             yield from take(rj_followups(items))
 
@@ -900,9 +898,10 @@ def page_cover(c):
     if source == "DLsite" and ident:
         return dlsite_image(ident)
     if source == "VNDB" and ident:
-        body = json.dumps({"filters": ["id", "=", ident], "fields": "image.url"}).encode()
+        body = json.dumps({"filters": ["id", "=", ident], "fields": "image.url,image.sexual"}).encode()
         found = _json("https://api.vndb.org/kana/vn", body, {"Content-Type": "application/json"})
-        return ((found.get("results") or [{}])[0].get("image") or {}).get("url")
+        image = (found.get("results") or [{}])[0].get("image") or {}
+        return image.get("url") if NSFW or (image.get("sexual") or 0) < VNDB_SAFE_COVER else None
     link = page_link(c)
     if not link:
         return None
@@ -1016,8 +1015,15 @@ def about(found, path=""):
     return None
 
 
-def translate(text, target="en"):
-    """Machine translation (Google's free endpoint, no key). None on failure."""
+def usable_translation(text):
+    """text when it is a translation: Japanese characters left in it are a failure, unless the language asked
+    for is written with them."""
+    return text if text and (LANGUAGE.startswith(("zh", "ja")) or not has_japanese(text)) else None
+
+
+def translate(text, target=None):
+    """Machine translation (Google's free endpoint, no key) into the chosen language. None on failure."""
+    target = i18n.LANGUAGES.get(target or LANGUAGE, ("", "", target or LANGUAGE))[2]
     data = _json("https://translate.googleapis.com/translate_a/single?client=gtx"
                  f"&sl=auto&tl={target}&dt=t&q=" + _q(text))
     out = "".join(part[0] for part in data[0] if part and part[0]).strip()
@@ -1061,7 +1067,7 @@ def best_title(found, queries=()):
         except Exception as error:
             note_error(error)
             english = None
-        if english and not has_japanese(english):
+        if usable_translation(english):
             # AI may still improve it (a site title may already be English)
             return {"title": english, "source": "machine translation", "original": original,
                     "latin": latin, "ai": bool(latin) or masked}

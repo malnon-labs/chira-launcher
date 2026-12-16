@@ -15,6 +15,7 @@ import urllib.parse
 from pathlib import Path
 
 import chira_covers as covers
+from chira_library import GENERIC_NAMES, display_name
 
 DOUJIN_SITE = "https://doujin-savedata.blog.jp"
 WP_SITES = [("SaveGame.Pro", "https://savegame.pro"),
@@ -60,7 +61,7 @@ def browser_searches(main, latin=None, japanese=None, engine="Google"):
     name = latin or main
     _, url, adult_on, adult_off = next((e for e in ENGINES if e[0] == engine), ENGINES[0])
     filt = adult_on if covers.NSFW else adult_off
-    texts = [f"{name} save download"]
+    texts = ["{name} save download".format(name=name)]
     if japanese:
         texts.append(f"{japanese} セーブデータ")
     if covers.NSFW:
@@ -90,8 +91,15 @@ def queries(entry):
             short = re.split(r"[～〜~]", clean)[0].strip()       # main title without the subtitle
             if len(short) >= 3 and short != clean:
                 out.append(("japanese", short))
-    for text in (entry.get("site_name"), entry.get("name")):
-        if text and not JAPANESE.search(text):
+    names = [entry.get("site_name"), entry.get("name")]
+    machine = entry.get("site_name_source") in ("machine translation", "AI translation")
+    if machine and covers.LANGUAGE != "en":     # the save sites are in English: search the game's other names
+        folder = display_name(entry.get("path", ""))
+        names = [entry.get("name") if entry.get("custom_name") else None, entry.get("name_romaji"),
+                 *(entry.get("name_latin") or []), None if covers.RJ_RE.fullmatch(folder) or folder.lower() in GENERIC_NAMES else folder,
+                 *names]                       # last: it may be an English title from before the change
+    for text in names:
+        if text and not JAPANESE.search(text) and _words(text):
             out.append(("name", text))
     seen, result = set(), []
     for kind, text in out:

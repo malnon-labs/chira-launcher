@@ -4,6 +4,7 @@ runtime/prefix compatibility, Unity mod-loader install/restore and checked downl
 Everything here takes its inputs as arguments so it can be unit-tested (tests/).
 """
 import hashlib
+from chira_i18n import tr
 import json
 import os
 import re
@@ -96,7 +97,8 @@ def wine_dir(prefix):
     Normally <prefix>/pfx (Proton layout). A plain Wine prefix given directly (it holds system.reg or
     drive_c and no pfx/) is used as it is."""
     prefix = Path(prefix)
-    if not (prefix / "pfx").exists() and ((prefix / "system.reg").is_file() or (prefix / "drive_c").is_dir()):
+    made = (prefix / "pfx" / "drive_c").is_dir() or (prefix / "pfx" / "system.reg").is_file()   # not just empty
+    if not made and ((prefix / "system.reg").is_file() or (prefix / "drive_c").is_dir()):
         return prefix
     return prefix / "pfx"
 
@@ -193,11 +195,11 @@ def check_prefix_folder(path):
     path = Path(path)
     if (path / "system.reg").is_file() or (path / "drive_c").is_dir():
         if path.name == "pfx":
-            return ("This is the inner pfx folder of a prefix. Pick the folder that contains it.", path.parent)
-        return ("This folder is itself a Wine prefix (Wine, Lutris, Bottles…). Proton would create a new "
-                "empty prefix inside it, and System Wine would use it directly.", None)
+            return (tr("This is the inner pfx folder of a prefix. Pick the folder that contains it."), path.parent)
+        return (tr("This folder is itself a Wine prefix (Wine, Lutris, Bottles…). Proton would create a new "
+                   "empty prefix inside it, and System Wine would use it directly."), None)
     if not path.parent.is_dir():
-        return (f"The folder above it does not exist (unmounted drive?):\n{path.parent}", None)
+        return (tr("The folder above it does not exist (unmounted drive?):\n{parent}").format(parent=path.parent), None)
     return None
 
 
@@ -261,7 +263,7 @@ def wineserver_owner(wineserver_exe, protons):
         if exe.startswith(root):
             return name
     if "/files/bin/" in exe or "/dist/bin/" in exe:
-        return "unknown Proton"
+        return tr("unknown Proton")
     return "wine"
 
 
@@ -302,20 +304,20 @@ def install_hint(ids, package):
         return f"sudo pacman -S {package}"
     if ids & {"suse", "opensuse"}:
         return f"sudo zypper install {package}"
-    return f"install {package} with your distro's package manager"
+    return tr("install {package} with your distro's package manager").format(package=package)
 
 
 def jp_locale_hint(ids):
     """How to add ja_JP.UTF-8 on this distro."""
     if ids & {"debian", "ubuntu"}:
-        return "enable ja_JP.UTF-8 in /etc/locale.gen, then: sudo locale-gen"
+        return tr("enable ja_JP.UTF-8 in /etc/locale.gen, then: sudo locale-gen")
     if ids & {"fedora", "rhel", "centos"}:
         return "sudo dnf install glibc-langpack-ja"
     if ids & {"arch"}:
-        return "uncomment ja_JP.UTF-8 in /etc/locale.gen, then: sudo locale-gen"
+        return tr("uncomment ja_JP.UTF-8 in /etc/locale.gen, then: sudo locale-gen")
     if ids & {"suse", "opensuse"}:
         return "sudo zypper install glibc-locale"
-    return "add it with your distro's locale tools"
+    return tr("add it with your distro's locale tools")
 
 
 # ----------------------------------------------------------
@@ -342,7 +344,8 @@ def build_launch(exe, s, backend, protons, prefix, environ, *, is_tool=False, to
     wow64 = vr_mode not in ("off", "session") and s.get("vr_wow64")
     if is_tool:
         wrapper, game_args = [], []
-        opt_env = {k: v for k, v in opt_env.items() if TOOL_ENV.match(k)}
+        opt_env = {k: v for k, v in opt_env.items()      # the prefix is the tool's own choice, given as `prefix`
+                   if TOOL_ENV.match(k) and k not in ("WINEPREFIX", "STEAM_COMPAT_DATA_PATH")}
         s = {**s, "gamescope": False, "jp_locale": False, "proton_log": False}
         vr_mode = "session"
 
@@ -365,7 +368,7 @@ def build_launch(exe, s, backend, protons, prefix, environ, *, is_tool=False, to
     if vr_mode == "off":
         env.update(VR_BLOCK)                 # the desktop session's VR setup stays out of the game
     elif vr_mode == "xrizer" and not openvr_runtime or vr_mode in ("openxr", "openxr_oculus") and not openxr_json:
-        notes.append("VR runtime not set up (Settings → Folders): the desktop VR setup is used")
+        notes.append(tr("VR runtime not set up (Settings → Folders): the desktop VR setup is used"))
     elif vr_mode == "xrizer":
         env["VR_OVERRIDE"] = str(openvr_runtime)
     elif vr_mode in ("openxr", "openxr_oculus"):
@@ -376,15 +379,15 @@ def build_launch(exe, s, backend, protons, prefix, environ, *, is_tool=False, to
     if backend == "wine":
         wine = which("wine")
         if not wine:
-            return {"error": "'wine' is not in PATH."}
+            return {"error": tr("'wine' is not in PATH.")}
         if vr_mode not in ("off", "session"):
-            notes.append("VR modes need Proton (System Wine has no VR bridge)")
+            notes.append(tr("VR modes need Proton (System Wine has no VR bridge)"))
         command = [wine, str(exe)]
         runtime_label = "System Wine"
     else:
         proton = proton_override or (Path(protons[backend]) / "proton" if backend in protons else None)
         if proton is None or not Path(proton).is_file():
-            return {"error": f"Missing Proton: {proton or backend}"}
+            return {"error": tr("Missing Proton: {value}").format(value=proton or backend)}
         command = [str(proton), "run", str(exe)]
         runtime_label = Path(proton).parent.name
 
@@ -400,7 +403,7 @@ def build_launch(exe, s, backend, protons, prefix, environ, *, is_tool=False, to
             env.setdefault("WINEUSERNAME", "steamuser")
     else:
         env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(steam_dir)
-        env.setdefault("STEAM_COMPAT_DATA_PATH", str(prefix))
+        env["STEAM_COMPAT_DATA_PATH"] = str(prefix)        # holds the launch options' one; never an inherited one
         env.pop("WINEPREFIX", None)
 
     # Proton writes no log without SteamGameId; also when PROTON_LOG came from the launch options.
@@ -426,9 +429,9 @@ def build_launch(exe, s, backend, protons, prefix, environ, *, is_tool=False, to
 
     if s.get("gamescope"):
         if any(os.path.basename(t) == "gamescope" for t in wrapper):
-            notes.append("Gamescope checkbox skipped: the launch options already start gamescope")
+            notes.append(tr("Gamescope checkbox skipped: the launch options already start gamescope"))
         elif not which("gamescope"):
-            return {"error": "'gamescope' is not in PATH."}
+            return {"error": tr("'gamescope' is not in PATH.")}
         else:
             if gamescope_args:
                 args = list(gamescope_args)
@@ -518,30 +521,34 @@ def plan_unity_install(game_dir, unity_type, bepinex_pkg, xunity_pkg):
     want_xu = "xunity-il2cpp" if unity_type == "il2cpp" else "xunity-mono"
     got_bie, got_xu = package_kind(bepinex_pkg), package_kind(xunity_pkg)
     if got_bie != want_bie:
-        return {"error": f"The BepInEx package for {unity_type.upper()} games is wrong or missing.\n\n"
-                         f"{bepinex_pkg}\ncontains: {got_bie or 'no BepInEx'}; needed: {want_bie}."}
+        return {"error": tr("The BepInEx package for {upper} games is wrong or "
+                            "missing.\n\n{bepinex_pkg}\ncontains: {value}; needed: {want_bie}."
+                         ).format(upper=unity_type.upper(), bepinex_pkg=bepinex_pkg, value=got_bie or tr('no BepInEx'), want_bie=want_bie)}
     if got_xu != want_xu:
-        return {"error": f"The XUnity package for {unity_type.upper()} games is wrong or missing.\n\n"
-                         f"{xunity_pkg}\ncontains: {got_xu or 'no XUnity'}; needed: {want_xu}."}
+        return {"error": tr("The XUnity package for {upper} games is wrong or "
+                            "missing.\n\n{xunity_pkg}\ncontains: {value}; needed: {want_xu}."
+                         ).format(upper=unity_type.upper(), xunity_pkg=xunity_pkg, value=got_xu or tr('no XUnity'), want_xu=want_xu)}
     have = loader_info(game_dir)
     if have["melonloader"]:
-        return {"error": "This game already uses MelonLoader. BepInEx next to it would load a second mod "
-                         "loader, so nothing was installed."}
+        return {"error": tr("This game already uses MelonLoader. BepInEx next to it would load a second mod "
+                            "loader, so nothing was installed.")}
     copy, skipped = [], []
     if have["bepinex"] and have["bepinex"] != want_bie:
-        return {"error": f"This game already has a different BepInEx ({have['bepinex']}, "
-                         f"{have['bepinex_version'] or 'unknown version'}); the package is {want_bie}. "
-                         "Nothing was installed."}
+        return {"error": tr("This game already has a different BepInEx ({bepinex}, {value}); the package is "
+                            "{want_bie}. Nothing was installed."
+                         ).format(bepinex=have['bepinex'], value=have['bepinex_version'] or tr('unknown version'), want_bie=want_bie)}
     pkg_v = pe_file_version(Path(bepinex_pkg) / PACKAGE_VERSION_DLL[want_bie])
     if have["bepinex"] and version_tuple(have["bepinex_version"]) and version_tuple(pkg_v) \
             and version_tuple(have["bepinex_version"]) >= version_tuple(pkg_v):
-        skipped.append(f"BepInEx {have['bepinex_version']} already installed (package: {pkg_v}), kept")
+        skipped.append(tr("BepInEx {bepinex_version} already installed (package: {pkg_v}), kept"
+                       ).format(bepinex_version=have['bepinex_version'], pkg_v=pkg_v))
     else:
         copy.append(Path(bepinex_pkg))
     xu_v = pe_file_version(Path(xunity_pkg) / XUNITY_CORE)
     if have["xunity_version"] and version_tuple(xu_v) and \
             version_tuple(have["xunity_version"]) >= version_tuple(xu_v):
-        skipped.append(f"XUnity {have['xunity_version']} already installed (package: {xu_v}), kept")
+        skipped.append(tr("XUnity {xunity_version} already installed (package: {xu_v}), kept"
+                       ).format(xunity_version=have['xunity_version'], xu_v=xu_v))
     else:
         copy.append(Path(xunity_pkg))
     return {"copy": copy, "skipped": skipped, "have": have, "versions": (pkg_v, xu_v)}
@@ -589,7 +596,7 @@ def fetch_unity_package(key, tools_dir, cache_dir, opener=None):
         with zipfile.ZipFile(archive) as z:
             z.extractall(tmp)
         if package_kind(tmp) != kind:
-            raise RuntimeError(f"{label}: the download does not contain the expected files")
+            raise RuntimeError(tr("{label}: the download does not contain the expected files").format(label=label))
         (tmp / "SOURCE.txt").write_text(f"{label}\n{url}\nsha256 {sha}\n")
         tmp.rename(target)
     finally:
@@ -626,11 +633,12 @@ def install_packages(game_dir, packages, now=None):
     for src, rel in files:                    # nothing is copied unless every file can go in, and out again
         target = game_dir / rel
         if target.is_dir():
-            raise OSError(f"A folder is in the way of {rel}")
+            raise OSError(tr("A folder is in the way of {rel}").format(rel=rel))
         if any((game_dir / parent).is_file() for parent in rel.parents[:-1]):
-            raise OSError(f"A file is in the way of the folder for {rel}")
+            raise OSError(tr("A file is in the way of the folder for {rel}").format(rel=rel))
         if root not in target.resolve().parents:
-            raise OSError(f"{rel} goes through a link out of the game folder, so the install could not be undone")
+            raise OSError(tr("{rel} goes through a link out of the game folder, so the install could not be "
+                             "undone").format(rel=rel))
     for src, rel in files:
         target = game_dir / rel
         if target.is_file():
@@ -668,8 +676,9 @@ def _check_manifest(game_dir, backup, manifest):
 
     def check(path, rel):
         if Path(rel).is_absolute() or ".." in Path(rel).parts or root not in path.resolve().parents:
-            raise ValueError(f"This backup is damaged or was not made by Chira: it points outside the game "
-                             f"folder ({rel}). Nothing was changed.")
+            raise ValueError(tr("This backup is damaged or was not made by Chira: it points outside the game "
+                                "folder ({rel}). Nothing was changed."
+                             ).format(rel=rel))
 
     try:
         for key in ("created", "replaced", "dirs"):
@@ -678,7 +687,7 @@ def _check_manifest(game_dir, backup, manifest):
         for rel in manifest["replaced"]:
             check(backup / "files" / rel, rel)
     except (KeyError, TypeError) as error:
-        raise ValueError("This backup's file list is damaged. Nothing was changed.") from error
+        raise ValueError(tr("This backup's file list is damaged. Nothing was changed.")) from error
 
 
 def restore_install(game_dir, backup):
@@ -732,11 +741,12 @@ def download_checked(url, file, sha256=None, size=None, opener=None, timeout=60)
             shutil.copyfileobj(r, out)
         got = tmp.stat().st_size
         if expected and expected.isdigit() and got != int(expected):
-            raise RuntimeError(f"Download incomplete ({got} of {expected} bytes)")
+            raise RuntimeError(tr("Download incomplete ({got} of {expected} bytes)"
+                               ).format(got=got, expected=expected))
         if size is not None and got != size:
-            raise RuntimeError(f"Unexpected size ({got} bytes, expected {size})")
+            raise RuntimeError(tr("Unexpected size ({got} bytes, expected {size})").format(got=got, size=size))
         if sha256 is not None and sha256_file(tmp) != sha256:
-            raise RuntimeError("Checksum mismatch: the file on the server changed or is damaged")
+            raise RuntimeError(tr("Checksum mismatch: the file on the server changed or is damaged"))
         tmp.replace(file)
     finally:
         tmp.unlink(missing_ok=True)

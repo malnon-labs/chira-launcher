@@ -26,6 +26,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from chira_i18n import tr  # noqa: E402
 import chira_covers as covers
 from chira_library import GENERIC_NAMES, GENERIC_EXES
 from chira_settings import CACHE_DIR
@@ -180,7 +181,7 @@ def load_index(progress=lambda text: None, fetch=None, refresh=False):
         data = None
     due = data is None or time.time() - data.get("made", 0) > MAX_AGE
     if refresh or due and time.time() - _INDEX.get("failed", 0) > RETRY_AFTER:
-        progress("Getting the save-location list (Ludusavi manifest, about 18 MB, once a month)…")
+        progress(tr("Getting the save-location list (Ludusavi manifest, about 18 MB, once a month)…"))
         try:
             if fetch:
                 text = fetch(MANIFEST_URL)
@@ -189,7 +190,7 @@ def load_index(progress=lambda text: None, fetch=None, refresh=False):
                 with urllib.request.urlopen(request, timeout=60) as response:
                     text = response.read(MAX_MANIFEST + 1)
                 if len(text) > MAX_MANIFEST:
-                    raise ValueError("manifest too large")
+                    raise ValueError(tr("manifest too large"))
             fresh = build_index(text.decode("utf-8", "replace").splitlines())
             if fresh["names"]:
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -315,7 +316,7 @@ def _inflate(data, limit):
     unpacker = zlib.decompressobj()
     out = unpacker.decompress(data, limit + 1)
     if len(out) > limit or not unpacker.eof:
-        raise zlib.error("damaged, or unpacks to too much")
+        raise zlib.error(tr("damaged, or unpacks to too much"))
     return out
 
 
@@ -410,31 +411,31 @@ def engine_places(exe, appdata):
                 lines = []
             if len(lines) >= 2 and _plain_name(lines[0].strip()) and _plain_name(lines[1].strip()):
                 out.append((places["<winLocalAppDataLow>"] / lines[0].strip() / lines[1].strip(),
-                            "Unity, from app.info"))
+                            tr("Unity, from app.info")))
             break
     # Ren'Py: config.save_directory -> AppData/Roaming/RenPy/<dir> (read before the game ever ran); also game/saves
     if (root / "game").is_dir() and (any((root / "game").glob("*.rp*")) or (root / "renpy").is_dir()):
         folder = renpy_save_directory(root / "game")
         if folder and _plain_name(folder) and places:
-            out.append((places["<winAppData>"] / "RenPy" / folder, "Ren'Py, from the game's options"))
-        out.append((root / "game" / "saves", "Ren'Py: game/saves"))
+            out.append((places["<winAppData>"] / "RenPy" / folder, tr("Ren'Py, from the game's options")))
+        out.append((root / "game" / "saves", tr("Ren'Py: game/saves")))
     # Unreal: <Project>/Binaries/Win64/<exe> or <Project>.exe next to <Project>/ -> Local/<Project>/Saved/SaveGames
     project = next((p for p in [root] + list(root.parents)[:3] if p.parent.name == "Binaries"), None)
     unreal = project.parent.parent.name if project else (exe.stem if (root / exe.stem / "Binaries").is_dir() else None)
     if unreal and places:
-        out.append((places["<winLocalAppData>"] / unreal / "Saved" / "SaveGames", "Unreal: Saved/SaveGames"))
-        out.append((root / unreal / "Saved" / "SaveGames", "Unreal: Saved/SaveGames in the game folder"))
+        out.append((places["<winLocalAppData>"] / unreal / "Saved" / "SaveGames", tr("Unreal: Saved/SaveGames")))
+        out.append((root / unreal / "Saved" / "SaveGames", tr("Unreal: Saved/SaveGames in the game folder")))
     # RPG Maker MV/MZ (www/save or save), VX Ace/XP/2000 (next to the game)
     if (root / "www" / "js" / "rpg_managers.js").is_file() or (root / "www" / "data").is_dir():
-        out.append((root / "www" / "save", "RPG Maker MV: www/save"))
+        out.append((root / "www" / "save", tr("RPG Maker MV: www/save")))
     elif (root / "js" / "rmmz_managers.js").is_file() or (root / "js" / "rpg_managers.js").is_file():
-        out.append((root / "save", "RPG Maker MZ/MV: save"))
+        out.append((root / "save", tr("RPG Maker MZ/MV: save")))
     # Wolf RPG Editor: Save next to Game.exe
     if (root / "Data.wolf").is_file() or (root / "GuruguruSMF4.dll").is_file() or (root / "Data" / "BasicData").is_dir():
-        out.append((root / "Save", "Wolf RPG: Save next to the game"))
+        out.append((root / "Save", tr("Wolf RPG: Save next to the game")))
     if any(root.glob("*.rgss3a")) or any(root.glob("*.rgss2a")) or any(root.glob("*.rgssad")) \
             or (root / "RPG_RT.ldb").is_file():
-        out.append((root, "RPG Maker: next to the game"))
+        out.append((root, tr("RPG Maker: next to the game")))
     return out
 
 
@@ -488,8 +489,8 @@ def crawl(exe, appdata, names=(), limit=CRAWL_LIMIT):
                 if not any(k in text for k in keys):
                     continue
                 score += 4
-            why = ("save files" if save_files else "a folder named like saves") + \
-                  (" in the game folder" if in_game else " in the prefix")
+            why = (tr("save files") if save_files else tr("a folder named like saves")) + \
+                  (tr(" in the game folder") if in_game else tr(" in the prefix"))
             if score > 0:
                 found[here] = (score, _mtime(here), why)
     ranked = sorted(found.items(), key=lambda kv: (-kv[1][0], -kv[1][1]))
@@ -528,12 +529,13 @@ def locate(entry, appdata=None, progress=lambda text: None, use_manifest=True, f
             for template in files:
                 result = expand(template, exe, appdata, dirs)
                 if result:
-                    add(result[0], f"Ludusavi manifest: {game}")
-    progress("Looking for save folders…")
+                    add(result[0], tr("Ludusavi manifest: {game}").format(game=game))
+    progress(tr("Looking for save folders…"))
+    known = len(out)                       # engine files and the manifest: exact places
     for folder, why in crawl(exe, appdata, names):
         add(folder, why)
-    add(exe.parent, "the game folder")
+    add(exe.parent, tr("the game folder"))
     # exact places (engine files, manifest) before crawled guesses; within them, folders that exist first
-    exact = [o for o in out if o[1].startswith(("Unity", "Ren'Py", "Unreal", "RPG Maker", "Wolf", "Ludusavi"))]
+    exact = out[:known]
     rest = [o for o in out if o not in exact]
     return [o for o in exact if o[2]] + [o for o in exact if not o[2]] + rest

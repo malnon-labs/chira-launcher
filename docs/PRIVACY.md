@@ -1,6 +1,6 @@
 # Privacy, 18+ sites and your data
 
-Chira has no account, no telemetry and no update check.
+Chira has no account, no telemetry and no automatic update check.
 
 It goes online only to:
 - fetch covers, names and tags from the sites named in [FEATURES.md](FEATURES.md) (only the game's name or ID is sent);
@@ -11,12 +11,25 @@ It goes online only to:
   folders (about 18 MB, from GitHub);
 - download what you ask for: Proton builds, RPG Maker RTPs, BepInEx / XUnity, opencode (checked against
   pinned checksums or the release's own SHA-256/SHA-512);
+- ask GitHub for the newest version, only when you press **Check for updates**;
+- send a bug report to the developer, only when you press **Send anonymously**: the text shown in the window, the
+  contact if you typed one, and Chira's version. It goes through a Cloudflare Worker (source in `bugreport-worker/`)
+  into a private GitHub repository. Cloudflare sees your IP address, as any server does; Chira's Worker uses it only
+  to limit spam and does not store or forward it;
 - run Ask AI and the AI name pass, **only if you turned Ask AI on**.
 
 **Ask AI** runs [opencode](https://opencode.ai) with its free models, and web search is the only thing it is
 allowed to do. It gets the game's name and engine and the diagnosis report: error lines from the logs, with
 folder paths shortened. Your launch settings, system info and prefix info are added only when you tick those
-boxes. The AI pass for names sends only the game titles. AI answers are advice and can be wrong.
+boxes. The AI pass for names sends only the game titles, and so does **AI search words** (off by default:
+each game's titles, original and romaji ones included, again after a rename or a failed try). AI answers are advice and can be wrong.
+
+**Ask AI with a local model** (an `ollama/…` model in the same window): the model runs on your computer. Before it
+answers, Chira searches the web through [Exa](https://exa.ai) with the words in the search box (the error line,
+paths removed, and the engine; you can edit them first). The report itself is not sent anywhere.
+
+**Play history** (games, play time, ratings, notes) stays on your computer, in `history.json` and
+`library.json` under `~/.config/chira`. It keeps games you removed until you clear them in the History tab.
 
 ## 18+ games
 

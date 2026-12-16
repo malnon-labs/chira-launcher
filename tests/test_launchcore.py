@@ -189,6 +189,23 @@ class BuildLaunch(unittest.TestCase):
                                  openxr_json="/wivrn.json", proton_log_dir="/logs/g", screen_size=(2560, 1440),
                                  which=which)
 
+    def test_the_chosen_prefix_beats_an_inherited_one(self):
+        self.session["STEAM_COMPAT_DATA_PATH"] = "/inherited"
+        self.assertEqual(self.build()["env"]["STEAM_COMPAT_DATA_PATH"], str(self.prefix))
+
+    def test_a_tool_runs_in_its_own_prefix_not_the_games_launch_option_one(self):
+        env = self.build(launch_options="STEAM_COMPAT_DATA_PATH=/game %command%", is_tool=True)["env"]
+        self.assertEqual(env["STEAM_COMPAT_DATA_PATH"], str(self.prefix))
+        env = self.build(backend="wine", launch_options="WINEPREFIX=/game %command%", is_tool=True)["env"]
+        self.assertEqual(env["WINEPREFIX"], str(self.prefix / "pfx"))
+
+    def test_an_empty_pfx_folder_does_not_hide_a_plain_wine_prefix(self):
+        import tempfile
+        folder = Path(tempfile.mkdtemp())
+        (folder / "pfx").mkdir()
+        (folder / "drive_c").mkdir()
+        self.assertEqual(core.wine_dir(folder), folder)
+
     def test_proton_basics(self):
         plan = self.build()
         self.assertIsNone(plan["error"])

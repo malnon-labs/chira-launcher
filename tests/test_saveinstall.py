@@ -81,7 +81,127 @@ class Backups(unittest.TestCase):
         self.assertEqual((tmp / "game.sav").read_text(), "first")
 
 
+class NothingIsLostSilently(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "new.sav").write_text("new")
+        (self.tmp / "game.sav").write_text("old")
+        self.items = [(self.tmp / "new.sav", self.tmp / "game.sav", True)]
+
+    def test_no_game_file_changes_before_the_way_back_is_written(self):
+        from unittest import mock
+
+        def full(*a, **k):
+            raise OSError("No space left on device")
+        with mock.patch.object(Path, "write_text", full), self.assertRaises(OSError):
+            si.install(self.items, self.tmp / "backups")
+        self.assertEqual((self.tmp / "game.sav").read_text(), "old")
+
+    def test_an_undo_that_fails_says_so_and_can_be_retried(self):
+        from unittest import mock
+        backup = si.install(self.items, self.tmp / "backups")
+
+        def refused(*a, **k):
+            raise PermissionError("refused")
+        with mock.patch.object(si.shutil, "copy2", refused), self.assertRaises(OSError):
+            si.undo(backup)
+        self.assertEqual(si.undo(backup), 1)
+        self.assertEqual((self.tmp / "game.sav").read_text(), "old")
+
+    def test_a_failed_copy_that_cannot_be_put_back_is_not_called_unchanged(self):
+        from unittest import mock
+        real = shutil.copy2
+        calls = []
+
+        def breaks(src, dest):
+            calls.append(dest)
+            if len(calls) == 2:                        # the install copy: half a file, then the drive goes
+                Path(dest).write_text("half")
+            if len(calls) >= 2:
+                raise OSError("drive gone")
+            return real(src, dest)
+        with mock.patch.object(si.shutil, "copy2", breaks), self.assertRaises(si.NotRestored) as raised:
+            si.install(self.items, self.tmp / "backups")
+        self.assertIn("backups", str(raised.exception))
+        self.assertTrue((raised.exception.backup / "manifest.json").is_file())
+
+    def test_a_failed_copy_that_is_put_back(self):
+        from unittest import mock
+        real = shutil.copy2
+
+        def breaks(src, dest):
+            if Path(src).name == "new.sav":
+                Path(dest).write_text("half")
+                raise OSError("read error")
+            return real(src, dest)
+        with mock.patch.object(si.shutil, "copy2", breaks), self.assertRaises(OSError) as raised:
+            si.install(self.items, self.tmp / "backups")
+        self.assertNotIsInstance(raised.exception, si.NotRestored)
+        self.assertEqual((self.tmp / "game.sav").read_text(), "old")
+
+    def test_a_save_that_differs_only_in_letter_case_is_replaced(self):
+        (self.tmp / "Save01.rvdata2").write_text("old")
+        source = self.tmp / "in" / "save01.rvdata2"
+        source.parent.mkdir()
+        source.write_text("new")
+        self.assertEqual(si.plan([(source, "RPG Maker VX Ace")], self.tmp),
+                         [(source, self.tmp / "Save01.rvdata2", True)])
+
+    def test_folders_that_differ_only_in_letter_case_are_the_same_folder(self):
+        (self.tmp / "target" / "Slot1").mkdir(parents=True)
+        (self.tmp / "target" / "Slot1" / "Data.bin").write_text("old")
+        source = self.tmp / "in" / "slot1" / "data.bin"
+        source.parent.mkdir(parents=True)
+        source.write_text("new")
+        self.assertEqual(si.plan([(source, si.ANY)], self.tmp / "target", self.tmp / "in"),
+                         [(source, self.tmp / "target" / "Slot1" / "Data.bin", True)])
+
+    def test_a_password_protected_zip_says_so(self):
+        from unittest import mock
+        with zipfile.ZipFile(self.tmp / "locked.zip", "w") as z:
+            z.writestr("a.sav", "x")
+        for error in (RuntimeError("File 'a.sav' is encrypted, password required for extraction"),
+                      NotImplementedError("That compression method is not supported")):
+            with self.subTest(error), mock.patch.object(si.zipfile.ZipFile, "extractall", side_effect=error), \
+                    mock.patch.object(si, "_encrypted", return_value=True), \
+                    self.assertRaisesRegex(ValueError, "password"):
+                si.unpack(self.tmp / "locked.zip", self.tmp / "o")
+
+    def test_a_unity_easy_save_has_a_suggested_folder(self):
+        (self.tmp / "SaveFile.es3").write_text("x")
+        (self.tmp / "Game.exe").write_bytes(b"MZ")
+        files = [(self.tmp / "SaveFile.es3", "Unity (Easy Save)")]
+        self.assertEqual(si.suggest_target(files, self.tmp / "Game.exe"), self.tmp)
+
+    def test_one_broken_link_does_not_hide_the_good_one(self):
+        page = '<a href="http://[bad">b</a><a href="/a.zip">z</a>'
+        self.assertEqual(si.archive_links(page, "https://site.example/p"), ["https://site.example/a.zip"])
+        with self.assertRaises(si.NeedsBrowser):
+            si.download("https://site.example/p", self.tmp, fetch=lambda u: b'<a href="http://[bad">b</a>')
+
+    def test_a_download_cut_off_partway_is_not_a_save(self):
+        import io
+
+        class Response(io.BytesIO):
+            headers = {"Content-Length": "100000"}
+        with self.assertRaisesRegex(ValueError, "cut off"):
+            si.download("https://site.example/save.zip", self.tmp / "dl",
+                        opener=lambda request, timeout: Response(b"PK" + b"0" * 7))
+        self.assertEqual(list((self.tmp / "dl").iterdir()), [])
+
+
 class Unpack(unittest.TestCase):
+
+    @unittest.skipUnless(shutil.which("7z"), "needs 7-Zip")
+    def test_a_password_protected_7z_says_so_instead_of_waiting(self):
+        import subprocess
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "a.sav").write_bytes(b"0" * 100)
+        subprocess.run(["7z", "a", "-psecret", str(tmp / "locked.7z"), str(tmp / "a.sav")], check=True,
+                       capture_output=True)
+        with self.assertRaisesRegex(ValueError, "password"):
+            si.unpack(tmp / "locked.7z", tmp / "o")
 
     def test_rar_falls_back_to_unrar_when_7z_cannot_open_it(self):
         import subprocess

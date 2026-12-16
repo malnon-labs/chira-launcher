@@ -5,6 +5,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+
 from _env import HOME, ROOT
 
 # --- fake world: two games, one Proton, an old profile -------------------------------------------
@@ -32,6 +35,7 @@ def write_profiles():
         "ui": {"nsfw_sources": False, "last_game": str(GAME_A)}, "defaults": {}}))
     (CONFIG / "recent.json").write_text(json.dumps([str(GAME_A), str(GAME_B)]))
     (CONFIG / "library.json").unlink(missing_ok=True)
+    (CONFIG / "history.json").unlink(missing_ok=True)
 
 
 write_profiles()
@@ -397,6 +401,196 @@ class LauncherFlows(unittest.TestCase):
         self.w.remove_entries([self.w.library.get(GAME_B)], ask=False)
         self.assertNotEqual(self.w.game, GAME_B)
 
+    def history_names(self):
+        page = self.w.history_page
+        page.refresh()
+        return {e["path"]: bool(e.get("removed")) for e in page.model.entries}
+
+    def test_history_tab_keeps_removed_games(self):
+        self.w.library.get(GAME_A).update(play_count=1, play_seconds=60, last_played=5.0)
+        self.w.library.get(GAME_B).update(play_count=2, play_seconds=120, last_played=9.0, rating=4)
+        self.w.remove_entries([self.w.library.get(GAME_B)], ask=False)
+        self.assertEqual(self.history_names(), {str(GAME_A): False, str(GAME_B): True})
+        self.assertIn("2 games", self.w.history_page.total.text())
+
+    def test_typed_notes_go_to_history_with_the_removed_game(self):
+        self.w.select_game(GAME_B)
+        self.w.notes_edit.setPlainText("finished the second route")     # not saved yet (700 ms timer)
+        self.w.remove_entries([self.w.library.get(GAME_B)], ask=False)
+        self.assertEqual(self.w.library.history[str(GAME_B)]["notes"], "finished the second route")
+
+    def test_remove_from_history_selected_rows(self):
+        self.w.library.get(GAME_A).update(play_count=1, play_seconds=60, last_played=5.0, rating=2)
+        self.w.remove_entries([self.w.library.get(GAME_B)], ask=False)
+        page = self.w.history_page
+        page.refresh()
+        self.assertFalse(page.remove_button.isEnabled())
+        page.table.selectAll()
+        page.remove_selected()
+        self.assertEqual(self.history_names(), {})
+        self.assertEqual(self.w.library.history, {})
+        self.assertEqual(self.w.library.get(GAME_A)["rating"], 2)             # still in the library
+        self.assertNotIn("play_seconds", self.w.library.get(GAME_A))
+
+    def test_history_can_be_kept_when_asked_to_clear(self):
+        self.w.library.get(GAME_A).update(play_count=1, play_seconds=60)
+        v2.ask.answer = False
+        self.addCleanup(setattr, v2.ask, "answer", True)
+        self.w.history_page.refresh()
+        self.w.history_page.clear_all()
+        self.assertEqual(self.w.library.get(GAME_A)["play_seconds"], 60)
+
+    def test_double_click_in_history_opens_a_library_game(self):
+        self.w.library.get(GAME_B).update(play_count=1, play_seconds=60)
+        page = self.w.history_page
+        page.refresh()
+        page.table.doubleClicked.emit(page.proxy.index(0, 0))
+        self.assertEqual(self.w.game, GAME_B)
+
+    def test_history_keeps_the_selection_when_the_library_refreshes(self):
+        self.w.library.get(GAME_A).update(play_count=1, play_seconds=60)
+        self.w.library.get(GAME_B).update(play_count=1, play_seconds=30)
+        page = self.w.history_page
+        page.refresh()
+        page.table.selectRow(1)
+        chosen = page.selected_paths()
+        self.w.library.get(GAME_A)["play_seconds"] = 90            # a game running meanwhile
+        page.refresh()
+        self.assertEqual(page.selected_paths(), chosen)
+
+    def test_play_report_opens_on_the_current_week(self):
+        report = self.w.history_page.report
+        report.anchor = v2.datetime(2020, 1, 1)
+        self.w.play_report()
+        self.assertEqual(report.anchor.date(), v2.datetime.now().date())
+
+    def test_play_report_menu_opens_the_history_tab(self):
+        self.w.play_report()
+        self.assertIs(self.w.tabs.currentWidget(), self.w.history_page)
+        self.assertEqual(self.w.history_page.stack.currentIndex(), 1)
+
+    def shown(self, query):
+        self.w.search_edit.setText(query)
+        items = [self.w.library_list.item(i) for i in range(self.w.library_list.count())]
+        return {i.data(v2.Qt.UserRole) for i in items if i.data(v2.Qt.UserRole)}
+
+    def test_search_knows_other_names_and_forgives_typos(self):
+        self.w.library.get(GAME_B).update(name_original="ほしぞらきっさ", keywords=["cosy"])
+        for query in ("ほしぞら", "hoshizora", "cosy", "betta"):
+            self.assertEqual(self.shown(query), {str(GAME_B)}, query)
+
+    def ai_words_run(self, answer):
+        """ai_words() with a faked helper that answers at once. Returns what it was asked."""
+        import chira_ui_library as ui
+        asked = []
+
+        def helper(opencode, model, titles):
+            asked.append(titles)
+            return answer(titles)
+
+        class Now:
+            """The helper thread and the next batch's timer, both at once: processing Qt events here would
+            also run the start-up timers of earlier test windows (the modal setup wizard)."""
+            def run(self, work, done):
+                try:
+                    done(work())
+                except Exception as error:
+                    done(error)
+
+            @staticmethod
+            def singleShot(_ms, call):
+                call()
+        with mock.patch.object(ui.ocsetup, "find", return_value="opencode"), \
+                mock.patch.object(ui, "ai_search_words", helper), mock.patch.object(ui, "bridge", lambda: Now()), \
+                mock.patch.object(ui, "QTimer", Now):
+            self.w.ai_words()
+        return asked
+
+    def test_ai_search_words_are_off_until_switched_on(self):
+        self.assertFalse(self.w.ai_words_cb.isChecked())
+        self.assertEqual(self.ai_words_run(lambda titles: {}), [])
+
+    def test_ai_search_words_are_saved_once(self):
+        self.w.profiles.setdefault("ui", {})["ai_words"] = True
+        asked = self.ai_words_run(lambda titles: {"1": ["cosy"], "2": []})
+        self.assertEqual([t["titles"] for t in asked[0]], [["Alpha"], ["Beta"]])
+        self.assertEqual(len(asked), 1)                      # nothing left to ask about
+        self.assertEqual(self.w.library.get(GAME_A)["keywords"], ["cosy"])
+        self.assertEqual(self.w.library.get(GAME_B)["keywords"], [])
+        self.assertEqual(self.ai_words_run(lambda titles: {}), [])
+
+    def test_an_answer_with_none_of_the_games_marks_nothing(self):
+        self.w.profiles.setdefault("ui", {})["ai_words"] = True
+        self.assertEqual(len(self.ai_words_run(lambda titles: {})), 1)      # and no endless asking
+        self.assertNotIn("keywords", self.w.library.get(GAME_A))
+
+    def test_a_renamed_game_gets_new_search_words(self):
+        self.w.profiles.setdefault("ui", {})["ai_words"] = True
+        both = lambda titles: {str(t["id"]): ["old"] for t in titles}
+        self.ai_words_run(both)
+        self.w.library.get(GAME_A)["name"] = "Alpha Centauri"
+        asked = self.ai_words_run(lambda titles: {"1": ["space"]})
+        self.assertEqual([t["titles"] for t in asked[0]], [["Alpha Centauri"]])
+        self.assertEqual(self.w.library.get(GAME_A)["keywords"], ["space"])
+
+    def test_search_words_wait_for_the_name_lookup(self):
+        self.w.profiles.setdefault("ui", {})["ai_words"] = True
+        self.w.cover_job = True
+        self.addCleanup(setattr, self.w, "cover_job", False)
+        self.assertEqual(self.ai_words_run(lambda titles: {}), [])
+
+    def test_search_words_still_run_after_a_failed_name_translation(self):
+        import chira_ui_library as ui
+        later = []
+        self.w.library.get(GAME_A).update(site_name="Arufa", site_name_romaji=True)
+
+        class Now:
+            def run(self, work, done):
+                done(RuntimeError("free limit"))
+
+            @staticmethod
+            def singleShot(_ms, call):
+                later.append(call.__name__)
+        with mock.patch.object(ui.ocsetup, "find", return_value="opencode"), \
+                mock.patch.object(ui, "bridge", lambda: Now()), mock.patch.object(ui, "QTimer", Now):
+            self.w.ai_names()
+        self.assertIn("ai_words", later)
+
+    def test_a_hidden_game_does_not_switch_typo_tolerance_off(self):
+        self.w.library.get(GAME_A).update(hidden=True, keywords=["betta"])
+        self.assertEqual(self.shown("betta"), {str(GAME_B)})
+
+    def test_a_failed_ai_run_is_tried_again_later(self):
+        self.w.profiles.setdefault("ui", {})["ai_words"] = True
+
+        def fail(titles):
+            raise RuntimeError("Free usage limit reached")
+        self.assertEqual(len(self.ai_words_run(fail)), 1)
+        self.assertNotIn("keywords", self.w.library.get(GAME_A))
+        self.assertFalse(self.w.ai_names_busy)
+
+    def test_covers_are_decoded_only_for_what_is_painted(self):
+        for i in range(300):
+            self.w.library.add(GAMES / f"Many{i:03}" / "x.exe", save=False)
+        self.w.tabs.setCurrentWidget(self.w.library_page)
+        for view in ("list", "cards"):
+            next(b for b in self.w.view_group.buttons() if b.property("view") == view).setChecked(True)
+            self.w.icons.clear()
+            self.w.refresh_library()
+            self.assertEqual(len(self.w.icons), 0, view)
+            self.w.library_list.grab()
+            self.assertTrue(0 < len(self.w.icons) < 80, (view, len(self.w.icons)))
+
+    def test_painting_a_cover_again_does_not_read_the_disk(self):
+        entry = self.w.library.get(GAME_A)
+        v2.lib.atomic_write(v2.lib.cover_path(entry["path"]), png_bytes_for_test())
+        self.addCleanup(v2.lib.cover_path(entry["path"]).unlink, missing_ok=True)
+        self.w.tabs.setCurrentWidget(self.w.library_page)
+        self.w.refresh_library()
+        self.w.library_list.grab()
+        with mock.patch.object(self.w.library, "cover", side_effect=AssertionError("disk read while painting")):
+            self.w.library_list.grab()
+
     def test_undo_restores_everything(self):
         entry = self.w.library.get(GAME_B)
         entry.update(rating=4, notes="n", play_seconds=100)
@@ -404,6 +598,7 @@ class LauncherFlows(unittest.TestCase):
         self.w.undo_remove()
         back = self.w.library.get(GAME_B)
         self.assertEqual((back["rating"], back["notes"], back["play_seconds"]), (4, "n", 100))
+        self.assertEqual(self.w.library.history, {})
         self.assertNotIn(str(GAME_B), self.w.library.removed)
 
     def test_undo_after_restart(self):
@@ -431,6 +626,38 @@ class LauncherFlows(unittest.TestCase):
         self.assertEqual(self.w.library.get(moved)["rating"], 5)
         self.assertEqual(self.w.effective_prefix(moved)[0], old_prefix)
         self.assertEqual(self.w.runtime_combo.currentData(), "GE-Proton11-11-x86_64")
+
+    def test_relink_replaces_a_leftover_profile_at_the_new_place(self):
+        old_prefix = v2.dedicated_prefix(GAME_B)
+        old_prefix.mkdir(parents=True, exist_ok=True)
+        moved = HOME / "Games" / "FAVS2" / "Beta" / "Beta.exe"
+        moved.parent.mkdir(parents=True, exist_ok=True)
+        moved.write_bytes(GAME_B.read_bytes())
+        self.w.profiles["games"][str(moved)] = {**self.w.profiles["games"][str(GAME_B)], "launch_options": "STALE=1"}
+        self.assertTrue(self.w.relink_entry(self.w.library.get(GAME_B), moved))
+        self.assertEqual(self.w.profiles["games"][str(moved)]["launch_options"], "")
+        self.w.select_game(moved)
+        self.assertEqual(self.w.effective_prefix(moved)[0], old_prefix)
+
+    def test_new_translation_language_restarts_the_running_fetch(self):
+        self.w.cover_job, self.w.cover_restart = True, False
+        self.w.cover_cancel = mock.Mock(**{"is_set.return_value": False})
+        self.addCleanup(setattr, self.w, "cover_job", False)
+        self.addCleanup(setattr, v2.covers, "LANGUAGE", v2.covers.LANGUAGE)
+        self.w.translate_combo.setCurrentIndex(self.w.translate_combo.findData("de"))
+        self.assertTrue(self.w.cover_cancel.set.called)
+        self.assertTrue(self.w.cover_restart)
+
+    def test_stop_is_not_undone_by_a_language_change(self):
+        import threading
+        self.w.cover_job, self.w.cover_restart, self.w.cover_cancel = True, False, threading.Event()
+        self.addCleanup(setattr, self.w, "cover_job", False)
+        self.addCleanup(setattr, v2.covers, "LANGUAGE", v2.covers.LANGUAGE)
+        self.w.translate_combo.setCurrentIndex(self.w.translate_combo.findData("de"))
+        self.w.stop_covers()                                  # pressed while the fetch is winding down
+        self.assertFalse(self.w.cover_restart)
+        self.w.translate_combo.setCurrentIndex(self.w.translate_combo.findData("fr"))
+        self.assertFalse(self.w.cover_restart)
 
     def test_moved_game_found_by_scan_name(self):
         self.assertTrue(self.w.same_game("/x/FAVS/Beta/Beta.exe", str(GAME_B)))
@@ -1176,6 +1403,144 @@ class LauncherFlows(unittest.TestCase):
         self.assertEqual(data["games"][str(GAME_A)]["notes"], "typed just before closing")
 
 
+class WindowBugs(unittest.TestCase):
+
+    def setUp(self):
+        write_profiles()
+        self.w = fresh()
+
+    def tearDown(self):
+        self.w.close()
+        self.w.deleteLater()
+
+    def test_enter_in_a_search_box_presses_no_button(self):
+        import chira_dialogs as dialogs
+        dialog = dialogs.SearchDialog(self.w)
+        box = v2.QVBoxLayout(dialog)
+        field, button, searches = v2.QLineEdit(), v2.QPushButton("Close"), []
+        box.addWidget(field)
+        box.addWidget(button)
+        button.clicked.connect(dialog.accept)
+        field.returnPressed.connect(lambda: searches.append(1))
+        dialog.show()
+        field.setFocus()
+        QTest.keyClick(field, Qt.Key_Return)
+        self.assertEqual((searches, dialog.result(), dialog.isVisible()), ([1], 0, True))
+        dialog.close()
+        for name in ("CoverPicker", "DiagnoseDialog", "SaveFinder", "AboutPagePicker"):
+            self.assertTrue(issubclass(getattr(dialogs, name), dialogs.SearchDialog), name)
+
+    def test_copying_from_a_label_leaves_out_the_break_points(self):
+        import chira_dialogs as dialogs
+        label = v2.WrapLabel("/a/b_c.d")
+        QTest.keyClick(label, Qt.Key_C, Qt.ControlModifier)
+        self.assertEqual(v2.QApplication.clipboard().text(), "/a/b_c.d")
+        QTest.keyClick(label, Qt.Key_A)
+        label.deleteLater()
+        dialog = dialogs.SearchDialog(self.w)
+        box = v2.QVBoxLayout(dialog)
+        model, button = dialogs.QComboBox(), v2.QPushButton("Close")
+        model.setEditable(True)
+        box.addWidget(model)
+        box.addWidget(button)
+        button.clicked.connect(dialog.accept)
+        dialog.show()
+        model.setFocus()
+        QTest.keyClick(model, Qt.Key_Return)
+        self.assertTrue(dialog.isVisible())
+        dialog.close()
+
+    def test_a_new_cover_reaches_the_window_background(self):
+        with mock.patch.object(self.w, "update_game_cover") as background:
+            self.w.save_cover(self.w.library.get(GAME_A), png_bytes_for_test())
+        self.addCleanup(v2.lib.cover_path(self.w.library.get(GAME_A)["path"]).unlink, missing_ok=True)
+        background.assert_called()
+
+    def test_status_text_reads_back_as_set_so_green_can_fade(self):
+        text = "Ready · 3 Proton versions/found"
+        with mock.patch.object(v2.QTimer, "singleShot", lambda ms, call: call()):
+            self.w.set_status(text, "ok")
+        self.assertEqual((self.w.status.text(), self.w.status.property("kind")), (text, "info"))
+
+    def test_a_tag_fetch_that_finds_nothing_keeps_the_old_tags(self):
+        import chira_dialogs as dialogs
+        entry = self.w.library.get(GAME_A)
+        entry["site_tags"] = {"Steam": ["RPG"]}
+
+        class Now:
+            def run(self, work, done):
+                done({})
+        with mock.patch.object(dialogs, "bridge", lambda: Now()):
+            dialog = dialogs.TagDialog(self.w, [entry], [])
+            dialog.fetch()
+        self.assertEqual(entry["site_tags"], {"Steam": ["RPG"]})
+        self.assertIn("kept", dialog.info.text())
+        dialog.deleteLater()
+
+    def test_setup_again_keeps_the_prefix_choice_and_the_look(self):
+        saved, find = dict(v2.P.data), v2.ocsetup.find
+        v2.P.data["setup_done"] = True
+        v2.ocsetup.find = lambda: None
+        self.w.scan_and_add = lambda dirs: None
+        self.w.setup_ai = lambda: None
+
+        def finish(dialog):
+            dialog.scan.setChecked(False)
+            keep = next(r for r, preset in dialog.looks.items() if preset is None)
+            next(r for r, preset in dialog.looks.items() if preset).setChecked(True)
+            keep.setChecked(True)
+            self.assertEqual(self.w.theme_cfg, dialog.original_theme)
+            dialog.accept()
+            return dialog.result()
+        try:
+            for chosen in ("auto", str(HOME / "my-prefix")):
+                self.w.profiles.setdefault("defaults", {})["prefix"] = chosen
+                with mock.patch.object(v2.SetupWizard, "exec", finish):
+                    self.w.run_setup()
+                self.assertEqual(self.w.profiles["defaults"]["prefix"], chosen)
+        finally:
+            v2.ocsetup.find, v2.P.data = find, saved
+            v2.P.save()
+
+    def test_removing_and_accepting_covers_shows_at_once(self):
+        entry = self.w.library.get(GAME_A)
+        entry["cover_suggestion"] = {"source": "Steam", "id": "1", "url": "u", "title": "A"}
+
+        class Use:
+            USE, NOT_THIS = 1, 2
+            data = png_bytes_for_test()
+
+            def __init__(self, *a):
+                pass
+
+            def exec(self):
+                return 1
+
+            def deleteLater(self):
+                pass
+        module = __import__("chira_ui_library")
+        self.addCleanup(v2.lib.cover_path(entry["path"]).unlink, missing_ok=True)
+        with mock.patch.object(module, "SuggestedCoverDialog", Use), \
+                mock.patch.object(self.w, "update_library_entry") as shown:
+            self.w.check_suggested_cover(entry)
+        shown.assert_called_once_with(entry, ("cover",))
+
+    def test_games_added_while_a_fetch_ends_are_fetched_next(self):
+        entry = self.w.library.get(GAME_A)
+        self.w.cover_later = [entry["path"]]
+        asked = []
+        self.w.auto_covers = lambda entries=None, **k: asked.append([e["path"] for e in entries])
+        self.w.cover_job, self.w.cover_accepting = True, False
+        self.w.cover_cancel, self.w.cover_lock = __import__("threading").Event(), __import__("threading").Lock()
+        self.w.cover_queue, self.w.cover_pending = [], {}
+        self.w.cover_stats = {"wanted_covers": 0, "covers": 0, "wanted_tags": 0, "tagged": 0,
+                              "done": 0, "total": 0}
+        self.w.cover_restart = False
+        with mock.patch.object(__import__("chira_ui_library").QTimer, "singleShot", lambda ms, call: call()):
+            self.w.cover_all_done()
+        self.assertEqual(asked, [[entry["path"]]])
+
+
 class LaunchButton(unittest.TestCase):
     """launch() with subprocess.Popen replaced: checks the command and environment it would start."""
 
@@ -1329,11 +1694,12 @@ class SetupWizardFlows(unittest.TestCase):
 
     def test_finish_saves_every_answer_and_scans(self):
         def steps(d):
-            self.assertEqual(d.step.text(), "Step 1 of 6")
+            self.assertEqual(d.step.text(), "Step 1 of 7")
             self.assertFalse(d.back.isEnabled())
             d.next.click()
             d.back.click()
             self.assertEqual(d.pages.currentIndex(), 0)
+            d.next.click()
             d.next.click()
             d.next.click()
             d.next.click()
@@ -1360,7 +1726,7 @@ class SetupWizardFlows(unittest.TestCase):
 
     def test_ai_ticked_sets_it_up_before_the_scan(self):
         def steps(d):
-            for _ in range(5):
+            for _ in range(6):
                 d.next.click()
             self.assertFalse(d.ai.isHidden())
             d.ai.setChecked(True)
@@ -1374,7 +1740,7 @@ class SetupWizardFlows(unittest.TestCase):
         dialog = v2.SetupWizard(self.w, {})
         self.assertTrue(dialog.ai.isHidden())
         self.assertFalse(dialog.values()["ai"])
-        texts = [lab.text() for lab in dialog.pages.widget(5).findChildren(v2.QLabel)]
+        texts = [lab.text() for lab in dialog.pages.widget(6).findChildren(v2.QLabel)]
         self.assertTrue(any("Ask AI is ready" in t for t in texts), texts)
         dialog.deleteLater()
 
@@ -1390,9 +1756,101 @@ class SetupWizardFlows(unittest.TestCase):
 
     def test_no_proton_page_names_the_installed_steam(self):
         dialog = v2.SetupWizard(self.w, {})
-        texts = [lab.text() for lab in dialog.pages.widget(2).findChildren(v2.QLabel)]
+        texts = [lab.text() for lab in dialog.pages.widget(3).findChildren(v2.QLabel)]
         self.assertTrue(any(v2.short_path(v2.STEAM_DIR / "compatibilitytools.d") in t for t in texts), texts)
         dialog.deleteLater()
+
+    def pick_language(self, d, code):
+        d.languages.setCurrentRow(next(i for i in range(d.languages.count())
+                                       if d.languages.item(i).data(v2.Qt.UserRole) == code))
+
+    def test_language_is_the_first_step_with_flags(self):
+        with mock.patch("chira_i18n.available", lambda: ["en", "de", "ja"]):
+            dialog = v2.SetupWizard(self.w, {})
+        texts = [dialog.languages.item(i).text() for i in range(dialog.languages.count())]
+        self.assertEqual(texts, ["🇬🇧  English", "🇩🇪  Deutsch", "🇯🇵  日本語"])
+        self.assertIs(dialog.pages.currentWidget(), dialog.pages.widget(0))
+        self.assertTrue(dialog.pages.widget(0).isAncestorOf(dialog.languages))
+        dialog.deleteLater()
+
+    def test_the_system_language_is_preselected_on_a_first_start(self):
+        import chira_i18n as i18n
+        with mock.patch.object(i18n, "system_language", lambda: "ja"), mock.patch.object(i18n, "_ui", lambda: {}):
+            wanted = i18n.language()
+        with mock.patch("chira_i18n.shown", wanted), mock.patch("chira_i18n.available", lambda: ["en", "de", "ja"]):
+            dialog = v2.SetupWizard(self.w, {})
+        self.assertEqual(dialog.languages.currentItem().data(v2.Qt.UserRole), "ja")
+        dialog.deleteLater()
+
+    def test_picking_another_language_says_it_will_restart(self):
+        with mock.patch("chira_i18n.shown", "en"), mock.patch("chira_i18n.available", lambda: ["en", "de"]):
+            d = v2.SetupWizard(self.w, {})
+            self.assertTrue(d.language_note.isHidden())
+            self.assertEqual(d.next.text(), "Next")
+            self.pick_language(d, "de")
+            self.assertFalse(d.language_note.isHidden())
+            self.assertIn("restart", d.language_note.text())
+            self.assertIn("setup will continue", d.language_note.text())
+            self.assertEqual(d.next.text(), "Restart and continue")
+            self.pick_language(d, "en")
+            self.assertTrue(d.language_note.isHidden())
+            self.assertEqual(d.next.text(), "Next")
+        d.deleteLater()
+
+    def test_another_language_restarts_back_into_the_language_step(self):
+        def steps(d):
+            self.pick_language(d, "de")
+            d.next.click()
+            self.assertEqual(d.restart_for, "de")
+        with mock.patch("chira_i18n.available", lambda: ["en", "de"]), \
+                mock.patch.object(self.w, "restart_app") as restart:
+            self.drive(steps)
+        restart.assert_called_once()
+        ui = json.loads(PROFILES.read_text())["ui"]
+        self.assertEqual((ui["language"], ui["setup_resume"]), ("de", True))
+        self.assertFalse(v2.P.data["setup_done"])
+        self.assertEqual(self.scanned, [])
+
+        def resumed(d):
+            self.assertEqual(d.pages.currentIndex(), 0)          # a misclick can still be undone here
+            self.assertFalse(d.language_note.isHidden())
+            self.assertIn("pick again", d.language_note.text())
+            d.reject()
+        self.drive(resumed)
+        self.assertNotIn("setup_resume", json.loads(PROFILES.read_text())["ui"])
+
+    def test_no_language_switch_is_saved_while_a_game_is_running(self):
+        def steps(d):
+            self.pick_language(d, "de")
+            d.next.click()
+        self.w.play_now = {"/games/a.exe": 1}
+        with mock.patch("chira_i18n.available", lambda: ["en", "de"]), \
+                mock.patch.object(self.w, "close") as close:
+            self.drive(steps)
+        self.w.play_now = {}
+        close.assert_not_called()
+        self.assertNotIn("setup_resume", self.w.profiles["ui"])
+        self.assertNotEqual(self.w.profiles["ui"].get("language"), "de")
+
+    def test_finishing_in_the_running_language_drops_a_pending_one(self):
+        self.w.profiles.setdefault("ui", {})["language"] = "de"      # picked in Settings, never restarted
+
+        def steps(d):
+            for _ in range(7):
+                d.next.click()
+        with mock.patch("chira_i18n.shown", "en"), mock.patch("chira_i18n.available", lambda: ["en", "de"]):
+            self.drive(steps)
+        self.assertEqual(json.loads(PROFILES.read_text())["ui"]["language"], "en")
+
+    def test_keeping_the_language_does_not_restart(self):
+        def steps(d):
+            d.next.click()
+            self.assertIsNone(d.restart_for)
+            self.assertEqual(d.pages.currentIndex(), 1)
+            d.reject()
+        with mock.patch.object(self.w, "restart_app") as restart:
+            self.drive(steps)
+        restart.assert_not_called()
 
     def test_short_path_of_a_games_folder_is_not_a_dot(self):
         v2.P.data["games_dirs"] = [str(HOME / "Games")]

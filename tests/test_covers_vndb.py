@@ -34,5 +34,19 @@ class VndbSafeCovers(unittest.TestCase):
         self.assertEqual(len(self.titles()), 4)
 
 
+class PageCover(unittest.TestCase):
+    """A VNDB page chosen by link follows the adult-sites switch like every other VNDB cover."""
+
+    def test_an_explicit_cover_only_with_adult_sites_on(self):
+        from unittest import mock
+        answer = {"results": [{"image": {"url": "https://t.vndb.org/x.jpg", "sexual": 2}}]}
+        page = {"source": "VNDB", "id": "v1"}
+        with mock.patch.object(covers, "_json", return_value=answer):
+            with mock.patch.object(covers, "NSFW", False):
+                self.assertIsNone(covers.page_cover(page))
+            with mock.patch.object(covers, "NSFW", True):
+                self.assertEqual(covers.page_cover(page), "https://t.vndb.org/x.jpg")
+
+
 if __name__ == "__main__":
     unittest.main()

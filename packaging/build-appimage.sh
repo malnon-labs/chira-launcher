@@ -27,11 +27,19 @@ echo "== Python environment"
 "$BUILD/venv/bin/pip" install --quiet --upgrade pip
 "$BUILD/venv/bin/pip" install --quiet -r "$ROOT/requirements.txt" "pyinstaller>=6.10"
 
+echo "== Translations"
+rm -rf "$BUILD/translations"; mkdir -p "$BUILD/translations"
+for ts in "$ROOT"/translations/chira_*.ts; do
+    name=$(basename "$ts" .ts)
+    [ "$name" = chira_template ] || "$BUILD/venv/bin/pyside6-lrelease" "$ts" -qm "$BUILD/translations/$name.qm"
+done
+
 echo "== PyInstaller"
 "$BUILD/venv/bin/pyinstaller" --noconfirm --clean --onedir --name chira \
     --distpath "$BUILD/dist" --workpath "$BUILD/work" --specpath "$BUILD" \
     --add-data "$ROOT/packaging/chira.png:." \
     --add-data "$ROOT/icons:icons" \
+    --add-data "$BUILD/translations:translations" \
     --paths "$ROOT" "$ROOT/launcher.py"
 
 echo "== AppDir"

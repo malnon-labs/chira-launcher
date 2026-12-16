@@ -70,29 +70,44 @@ def is_tool_dir(tool_dir):
     return (tool_dir / "gameLib").is_dir() and (tool_dir / "loaders").is_dir()
 
 
+def _read_entry(path):
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
 def _template(tool_dir, dll_path):
-    """A library entry MTool itself wrote for the same hook (so new fields of newer MTool versions are kept),
-    else the built-in default."""
+    """The built-in default plus the fields it doesn't know, taken from an entry MTool itself wrote for the
+    same hook (newer MTool versions). The other game's own settings are not copied."""
+    template = copy.deepcopy(DEFAULT_ENTRY)
     for f in sorted((Path(tool_dir) / "gameLib").glob("*.gljson")):
-        try:
-            entry = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(entry, dict) and entry.get("constArgs", {}).get("dllPath") == dll_path:
-            return entry
-    return copy.deepcopy(DEFAULT_ENTRY)
+        sample = _read_entry(f)
+        if sample and (sample.get("constArgs") or {}).get("dllPath") == dll_path:
+            parts = [(sample, template)] + [(sample.get(k) or {}, template[k]) for k in ("constArgs", "libConf")]
+            for part, into in parts:
+                for field, value in part.items():
+                    into.setdefault(field, value)
+            break
+    return template
 
 
 def build_entry(tool_dir, exe, hook, is64, title, now_ms=None):
-    """(key, entry) for the game at exe."""
+    """(key, entry) for the game at exe. An entry this game already has keeps its settings and names."""
     win = windows_path(exe)
     dll_path = "loaders\\" + hook
-    entry = copy.deepcopy(_template(tool_dir, dll_path))
     now = str(now_ms if now_ms is not None else int(time.time() * 1000))
     key = lib_key(win)
+    entry = _read_entry(Path(tool_dir) / "gameLib" / f"{key}.gljson")
+    new = entry is None or not all(isinstance(entry.get(k, {}), dict) for k in ("constArgs", "libConf"))
+    if new:
+        entry = _template(tool_dir, dll_path)
     entry.setdefault("constArgs", {}).update(gameExe=win, dllPath=dll_path, is64Bit=bool(is64))
-    entry.setdefault("libConf", {}).update(path=win, libConfKey=key, added=now, lastLaunchInLib=now,
-                                           title=title, titleTrs="", titleUser="", pic="", icon="")
+    conf = entry.setdefault("libConf", {})
+    if new:
+        conf.update(added=now, title=title, titleTrs="", titleUser="", pic="", icon="")
+    conf.update(path=win, libConfKey=key, lastLaunchInLib=now)
     return key, entry
 
 

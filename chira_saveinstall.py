@@ -9,6 +9,7 @@ No Qt here (the dialog calls these from a worker thread). Safety rules:
     countdown (Mega, MediaFire, Google Drive, ...) is not scripted: NeedsBrowser tells the dialog to
     offer "open in browser" instead, and the user can then install the file they downloaded.
 """
+import filecmp
 import fnmatch
 import json
 import re
@@ -21,6 +22,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from chira_i18n import tr  # noqa: E402
 import chira_covers as covers
 
 ARCHIVE_EXT = (".zip", ".7z", ".rar")
@@ -58,6 +60,14 @@ NOT_SAVE_EXT = (".txt", ".url", ".html", ".htm", ".nfo", ".md", ".pdf", ".png", 
 ANY = "files as they are"          # label of the fallback: every file, folder structure kept
 
 
+class NotRestored(OSError):
+    """A failed install or undo left game files that could not be put back; .backup holds the originals."""
+
+    def __init__(self, message, backup=None):
+        super().__init__(message)
+        self.backup = backup
+
+
 class NeedsBrowser(Exception):
     """The file is behind a page a program should not click through (captcha, login, countdown)."""
 
@@ -82,12 +92,22 @@ def _browser_only(url):
     return any(h in host for h in BROWSER_ONLY)
 
 
+def _hrefs(page_html, base_url):
+    """The page's links as absolute URLs; a malformed one is skipped, not fatal."""
+    for href in re.findall(r'href=["\']([^"\']+)["\']', page_html, re.I):
+        try:
+            url = safe_url(urllib.parse.urljoin(base_url, href.replace("&amp;", "&").strip()))
+            urllib.parse.urlsplit(url)
+        except ValueError:
+            continue
+        yield url
+
+
 def archive_links(page_html, base_url):
     """Direct archive links on a save post's page, best first (same site first)."""
     base_host = urllib.parse.urlsplit(base_url).netloc
     links = []
-    for href in re.findall(r'href=["\']([^"\']+)["\']', page_html, re.I):
-        url = safe_url(urllib.parse.urljoin(base_url, href.replace("&amp;", "&").strip()))
+    for url in _hrefs(page_html, base_url):
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             continue
         if urllib.parse.urlsplit(url).path.lower().endswith(ARCHIVE_EXT) and url not in links:
@@ -105,8 +125,8 @@ def download(url, dest_dir, progress=lambda text: None, fetch=None, opener=None)
         return _download(url, dest_dir, progress, fetch, opener)
     except urllib.error.HTTPError as err:
         if err.code in BLOCKED_CODES:
-            raise NeedsBrowser(f"The site refused the download (HTTP {err.code}): it only serves files "
-                               "to a browser.") from err
+            raise NeedsBrowser(tr("The site refused the download (HTTP {code}): it only serves files to a "
+                                  "browser.").format(code=err.code)) from err
         raise
 
 
@@ -120,20 +140,20 @@ def _download(url, dest_dir, progress=lambda text: None, fetch=None, opener=None
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     if not urllib.parse.urlsplit(url).path.lower().endswith(ARCHIVE_EXT):
-        progress("Reading the page…")
+        progress(tr("Reading the page…"))
         page = fetch(url).decode("utf-8", "ignore")
         links = [u for u in archive_links(page, url) if not _browser_only(u)]
         if not links:
-            hosts = sorted({urllib.parse.urlsplit(u).netloc for u in re.findall(r'href=["\']([^"\']+)["\']', page, re.I)
+            hosts = sorted({urllib.parse.urlsplit(u).netloc for u in _hrefs(page, url)
                             if u.startswith("http") and _browser_only(u)})
             if hosts:
-                raise NeedsBrowser(f"This save is on {', '.join(hosts[:2])}, which needs the browser "
-                                   "(captcha or a wait).")
-            raise NeedsBrowser("No direct download link on that page (the site hands out its files through "
-                               "a login or a download button that needs the browser).")
+                raise NeedsBrowser(tr("This save is on {join}, which needs the browser (captcha or a wait)."
+                                   ).format(join=', '.join(hosts[:2])))
+            raise NeedsBrowser(tr("No direct download link on that page (the site hands out its files through "
+                                  "a login or a download button that needs the browser)."))
         url = links[0]
     if _browser_only(url):
-        raise NeedsBrowser("That file host needs the browser (captcha, login or wait).")
+        raise NeedsBrowser(tr("That file host needs the browser (captcha, login or wait)."))
     name = Path(urllib.parse.unquote(urllib.parse.urlsplit(url).path)).name or "save.zip"
     target = dest_dir / re.sub(r"[^\w.\- ()\[\]]", "_", name)
     request = urllib.request.Request(url, headers={"User-Agent": covers.UA})
@@ -144,39 +164,41 @@ def _download(url, dest_dir, progress=lambda text: None, fetch=None, opener=None
         final = response.geturl() if hasattr(response, "geturl") else url      # where redirects ended up
         covers.check_web(final)
         if _browser_only(final):
-            raise NeedsBrowser("That file host needs the browser (captcha, login or wait).")
+            raise NeedsBrowser(tr("That file host needs the browser (captcha, login or wait)."))
         total = int(response.headers.get("Content-Length") or 0)
         if total > MAX_DOWNLOAD:
-            raise ValueError("the file is larger than 200 MB, so it is probably not a save")
+            raise ValueError(tr("the file is larger than 200 MB, so it is probably not a save"))
         read = getattr(response, "read1", response.read)      # what has arrived, so the clock is looked at
         try:
             with open(target, "wb") as out:
                 while True:
                     if time.monotonic() > deadline:
-                        raise ValueError("the download takes too long: try it in the browser")
+                        raise ValueError(tr("the download takes too long: try it in the browser"))
                     chunk = read(256 * 1024)
                     if not chunk:
                         break
                     done += len(chunk)
                     if done > MAX_DOWNLOAD:
-                        raise ValueError("the file is larger than 200 MB, so it is probably not a save")
+                        raise ValueError(tr("the file is larger than 200 MB, so it is probably not a save"))
                     out.write(chunk)
-                    progress(f"Downloading {name}: {done // 1024} KB"
-                             + (f" of {total // 1024} KB" if total else ""))
+                    progress(tr("Downloading {name}: {value} KB").format(name=name, value=done // 1024)
+                             + (tr(" of {value} KB").format(value=total // 1024) if total else ""))
+            if done < total:
+                raise ValueError(tr("the download was cut off before the end: try again"))
         except BaseException:
             target.unlink(missing_ok=True)
             raise
     if not target.stat().st_size:
-        raise ValueError("the download is empty")
+        raise ValueError(tr("the download is empty"))
     head = target.read_bytes()[:8]
     if head.startswith(b"<") or head[:5].lower() == b"<!doc":
         target.unlink()
-        raise NeedsBrowser("The host sent a web page instead of the file.")
+        raise NeedsBrowser(tr("The host sent a web page instead of the file."))
     return target
 
 
 def _too_big():
-    return ValueError("the archive unpacks to more than 1 GB, so it is probably not a save")
+    return ValueError(tr("the archive unpacks to more than 1 GB, so it is probably not a save"))
 
 
 def _check_listing(tool, archive):
@@ -187,7 +209,7 @@ def _check_listing(tool, archive):
     result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=300,
                             stdin=subprocess.DEVNULL)
     if result.returncode:
-        return (result.stderr or result.stdout).strip()[-200:] or "can't read the archive"
+        return (result.stderr or result.stdout).strip()[-200:] or tr("can't read the archive")
     # 7-Zip describes the archive itself first; its files come after the dashes
     text = result.stdout if unrar else result.stdout.partition("\n----------\n")[2]
     total = 0
@@ -198,12 +220,19 @@ def _check_listing(tool, archive):
         if key == ("Name" if unrar else "Path"):
             parts = value.replace("\\", "/").split("/")
             if parts[0] == "" or ".." in parts:
-                raise ValueError(f"unsafe name in the archive: {value}")
+                raise ValueError(tr("unsafe name in the archive: {value}").format(value=value))
         elif key == "Size" and value.isdigit():
             total += int(value)
             if total > MAX_UNPACKED:
                 raise _too_big()
     return ""
+
+
+NEEDS_PASSWORD = tr("the archive needs a password: unzip it yourself and use Install save > From a folder")
+
+
+def _encrypted(zipped):
+    return any(info.flag_bits & 1 for info in zipped.infolist())
 
 
 def unpack(archive, dest):
@@ -217,10 +246,15 @@ def unpack(archive, dest):
             for info in z.infolist():
                 target = (root / info.filename).resolve()
                 if root != target and root not in target.parents:
-                    raise ValueError(f"unsafe name in the archive: {info.filename}")
+                    raise ValueError(tr("unsafe name in the archive: {filename}").format(filename=info.filename))
             if sum(info.file_size for info in z.infolist()) > MAX_UNPACKED:
                 raise _too_big()
-            z.extractall(root)
+            try:
+                z.extractall(root)
+            except (RuntimeError, NotImplementedError) as error:       # ZipCrypto, AES
+                if _encrypted(z):
+                    raise ValueError(NEEDS_PASSWORD) from error
+                raise ValueError(tr("can't unpack this zip: {error}").format(error=error)) from error
         return dest
     sniff = archive.read_bytes()[:8]
     # by the first bytes only: 7-Zip opens whatever is inside, and other formats list no sizes to check
@@ -228,23 +262,27 @@ def unpack(archive, dest):
     seven = next((t for t in ("7z", "7zz", "7za") if shutil.which(t)), None)
     attempts = []
     if seven:
-        attempts.append([seven, "x", "-y", "-snl-", f"-o{root}", str(archive)])
+        attempts.append([seven, "x", "-y", "-p", "-snl-", f"-o{root}", str(archive)])   # -p: never ask
     if kind == "rar" and shutil.which("unrar"):      # 7-Zip builds differ in RAR support: unrar is the fallback
-        attempts.append(["unrar", "x", "-y", str(archive), str(root) + "/"])
+        attempts.append(["unrar", "x", "-y", "-p-", str(archive), str(root) + "/"])
     if kind not in ("rar", "7z") or not attempts:
-        raise ValueError(f"can't open a {suffix or 'this'} file: install 7-Zip (p7zip) or unzip it yourself "
-                         "and use Install save > From a folder")
+        raise ValueError(tr("can't open a {value} file: install 7-Zip (p7zip) or unzip it yourself and use "
+                            "Install save > From a folder"
+                         ).format(value=suffix or 'this'))
     error = ""
     for command in attempts:
         error = _check_listing(command[0], archive)
         if error:
             continue
-        result = subprocess.run(command, capture_output=True, text=True, timeout=300)
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=300,
+                                stdin=subprocess.DEVNULL)
         if not result.returncode:
             break
         error = (result.stderr or result.stdout).strip()[-200:]
     else:
-        raise ValueError("unpacking failed: " + error)
+        if re.search(r"password|encrypted", error, re.I):
+            raise ValueError(NEEDS_PASSWORD)
+        raise ValueError(tr("unpacking failed: ") + error)
     for path in root.rglob("*"):                       # a 7z/rar may carry links out of the folder
         if path.is_symlink():
             path.unlink()
@@ -279,16 +317,16 @@ def target_choices(exe, appdata=None):
     out = []
     for rel in ("www/save", "save", "Save", "game/saves", "saves", "savedata", "SaveData"):
         if (root / rel).is_dir():
-            out.append((root / rel, "existing save folder"))
+            out.append((root / rel, tr("existing save folder")))
     if any(root.glob("Save*.rvdata*")) or any(root.glob("Save*.rxdata")) or any(root.glob("Save*.lsd")):
-        out.insert(0, (root, "next to the game (existing saves)"))
+        out.insert(0, (root, tr("next to the game (existing saves)")))
     if appdata:
         appdata = Path(appdata)
         for sub in ("Roaming/RenPy", "Local/" + exe.stem, "Roaming/" + exe.stem):
             if (appdata / sub).is_dir():
-                out.append((appdata / sub, "in the game's AppData"))
+                out.append((appdata / sub, tr("in the game's AppData")))
     if root not in [o[0] for o in out]:
-        out.append((root, "the game folder"))
+        out.append((root, tr("the game folder")))
     return out
 
 
@@ -299,6 +337,8 @@ def suggest_target(files, exe, appdata=None):
     for path, label in files[:1]:
         for pattern, rels, _ in SAVE_PATTERNS:
             if fnmatch.fnmatch(path.name.lower(), pattern.lower()):
+                if not rels:                           # that pattern says nothing about where
+                    break
                 for rel in rels:
                     candidate = (exe.parent / rel).resolve()
                     if candidate.is_dir():
@@ -319,6 +359,21 @@ def loose_path(path, root, target):
     return Path(*rel)
 
 
+def _as_named_there(target, dest):
+    """dest, with every part below target spelled like what is already there when only letter case differs
+    (Windows sees one file)."""
+    there = target
+    for part in dest.relative_to(target).parts:
+        step = there / part
+        try:
+            if not step.exists():
+                step = next((p for p in there.iterdir() if p.name.casefold() == part.casefold()), step)
+        except OSError:
+            pass
+        there = step
+    return there
+
+
 def plan(files, target, root=None):
     """[(source, destination, exists)] for copying every save file into target: known save files flat by file
     name, the "files as they are" fallback with its folders (root = the unpacked archive)."""
@@ -331,6 +386,7 @@ def plan(files, target, root=None):
         root = Path(os.path.commonpath([str(p.parent) for p in loose]))
     for path, label in files:
         dest = target / (loose_path(path, root, target) if label == ANY else path.name)
+        dest = _as_named_there(target, dest)
         if dest in seen:
             continue                                   # the same name twice in the archive: the first wins
         seen.add(dest)
@@ -339,55 +395,70 @@ def plan(files, target, root=None):
 
 
 def install(plan_items, backup_root, label="save"):
-    """Copy the planned files. Replaced files go to backup_root/<time>/ first. Returns the backup folder (or
-    None when nothing was replaced). Raises OSError on a failed copy after restoring what it had replaced."""
+    """Copy the planned files. Replaced files are copied to backup_root/<time>/ and the way back is written
+    down before any game file changes. Returns the backup folder (None when there was nothing to copy).
+    Raises OSError on a failure after putting the files back, NotRestored when that wasn't possible."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     name = f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', label)[:40]}"
     backup, n = Path(backup_root) / name, 1
     while backup.exists():                    # a second install in the same second gets its own folder
         backup, n = Path(backup_root) / f"{name}-{n}", n + 1
+    if not plan_items:
+        return None
+    backup.mkdir(parents=True)
     manifest = {"replaced": [], "created": []}
+    for _src, dest, _exists in plan_items:
+        if dest.exists():
+            keep = backup / f"{len(manifest['replaced'])}-{dest.name}"
+            shutil.copy2(dest, keep)
+            manifest["replaced"].append({"dest": str(dest), "backup": str(keep)})
+        else:
+            manifest["created"].append(str(dest))
+    (backup / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     try:
-        for src, dest, exists in plan_items:
+        for src, dest, _exists in plan_items:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.exists():
-                keep = backup / f"{len(manifest['replaced'])}-{dest.name}"
-                backup.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(dest, keep)
-                manifest["replaced"].append({"dest": str(dest), "backup": str(keep)})
-            else:
-                manifest["created"].append(str(dest))
             shutil.copy2(src, dest)
-    except OSError:
-        _revert(manifest)
+    except OSError as error:
+        failed = _revert(manifest)
+        if failed:
+            raise NotRestored(f"{error}. Could not put back {', '.join(failed)}: the originals are in "
+                              f"{backup}", backup) from error
+        (backup / "manifest.json").rename(backup / "manifest.undone.json")
         raise
-    if manifest["replaced"] or manifest["created"]:
-        backup.mkdir(parents=True, exist_ok=True)
-        (backup / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
-    return backup if (manifest["replaced"] or manifest["created"]) else None
+    return backup
 
 
 def _revert(manifest):
+    """Put back every file it can; returns the paths it couldn't."""
+    failed = []
     for item in manifest["replaced"]:
         try:
-            shutil.copy2(item["backup"], item["dest"])
+            if not (Path(item["dest"]).is_file() and filecmp.cmp(item["backup"], item["dest"], shallow=False)):
+                shutil.copy2(item["backup"], item["dest"])
         except OSError:
-            pass
+            failed.append(item["dest"])
     for dest in manifest["created"]:
         try:
-            Path(dest).unlink()
+            Path(dest).unlink(missing_ok=True)
+        except NotADirectoryError:
+            pass                              # it was never made
         except OSError:
-            pass
+            failed.append(dest)
+    return failed
 
 
 def undo(backup):
-    """Put back what an install replaced and remove what it created. Returns how many files were touched."""
+    """Put back what an install replaced and remove what it created. Returns how many files were touched.
+    Raises NotRestored (and keeps the way back, to try again) when a file could not be put back."""
     backup = Path(backup)
     manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
-    count = len(manifest["replaced"]) + len(manifest["created"])
-    _revert(manifest)
+    failed = _revert(manifest)
+    if failed:
+        raise NotRestored(tr("could not put back {join}. The originals are in {backup}"
+                          ).format(join=', '.join(failed), backup=backup), backup)
     (backup / "manifest.json").rename(backup / "manifest.undone.json")
-    return count
+    return len(manifest["replaced"]) + len(manifest["created"])
 
 
 # ----------------------------------------------------------
@@ -446,4 +517,5 @@ def engine_mismatch(files, game_engine):
     families = {_family(label) for _, label in files} - {None}
     if not families or any(f.lower() in game for f in families):
         return None
-    return f"these look like {' / '.join(sorted(families))} saves, but this game is {game_engine}"
+    return tr("these look like {join} saves, but this game is {game_engine}"
+           ).format(join=' / '.join(sorted(families)), game_engine=game_engine)

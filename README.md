@@ -23,6 +23,8 @@ proper titles, filters and sorting. Your folders stay where they are; Chira does
 - **A visual library of your folders.** Covers and titles are fetched for you. Search, tags, filters, and
   sorting by name, date, rating or play time. Handy if you already have a big folder of games and want to
   see and organise what is in it.
+- **Search that forgives.** It knows a game's other names (the Japanese title, romaji, English) and a typo
+  still finds it. An optional AI step can add words like "farming" or "dungeon crawler" (off by default).
 - **A page for each game,** with its description and screenshots from the store page it was found on, plus
   your rating, status, play time and notes.
 - **Covers, titles and saves.** Pick the right cover and title from Steam, GOG, itch.io, VNDB and more, and
@@ -33,12 +35,20 @@ proper titles, filters and sorting. Your folders stay where they are; Chira does
   and can search the web for it. An optional Ask AI can help too.
 - **Bring your own tools.** Add Translator++, MTool, Textractor or any program as a button
   (Settings → Tool buttons → Add), and run it in the game's prefix.
+- **In your language.** English, Español, Português (Brasil), Français, Deutsch, Italiano, Polski, Русский,
+  Türkçe, 日本語, 한국어, 简体中文 and 繁體中文 (version 0.3 on). The translations are AI-written and not yet
+  checked by native speakers; [corrections are welcome](translations/README.md).
+
+<p align="center"><img src="screenshots/languages.png" alt="The library in Spanish, Japanese and Russian" width="620"></p>
+
+- **A history that lasts.** The History tab lists every game you played, with play time, sessions and your
+  rating. Remove a game from the library and its history, rating and notes wait for it.
 - **Light.** The download is about 75 MB. With a small library it used about 100 MB of memory and
   under 1 % of one CPU core while idle (version 0.1, measured on Fedora). No account, no telemetry.
 
 Linux first. A Windows version is planned.
 
-> **Status:** early release (0.2). It works day to day, but expect rough edges. Bug reports are welcome.
+> **Status:** early release (0.3). It works day to day, but expect rough edges. Bug reports are welcome.
 
 ## Download
 
@@ -93,9 +103,9 @@ Add a folder and Chira does the rest:
 - Finds each game's real exe (it skips setup, redist and crash-handler exes) and detects the engine: Unity,
   Unreal, RPG Maker, KiriKiri, Wolf RPG, Godot, Ren'Py and more.
 - Fetches a cover, a proper title and tags from Steam, GOG, Epic, itch.io, Lutris, VNDB and Bing. Japanese titles
-  can be translated to English.
+  can be translated to your language.
 - Got the wrong match? Open the cover picker: pick another result, paste an image, or choose a file.
-- Rate games with stars, keep notes, and export your reviews as Markdown, JSON, CSV or HTML.
+- Rate games with stars, keep notes, and export your library (or only your reviews) as Markdown, JSON, CSV or HTML.
 
 <p align="center"><img src="screenshots/covers.png" alt="Picking a cover and a title" width="520"></p>
 
@@ -109,8 +119,8 @@ Most launchers just say "it crashed". Chira's **Diagnose** tells you why:
   graphics or VR setting, and more.
 - Searches the web for the error lines in one click (Google, Bing, Yandex, ProtonDB), or relaunches the game
   with a full Proton log.
-- **Ask AI** is optional and off by default. It reads the report and searches the web for a fix. See
-  [Privacy](docs/PRIVACY.md) for exactly what it sends.
+- **Ask AI** is optional and off by default. It reads the report and searches the web for a fix, with a free
+  online model or with a model you run yourself in Ollama. See [Privacy](docs/PRIVACY.md) for exactly what it sends.
 
 <p align="center"><img src="screenshots/diagnose.png" alt="Diagnose with Ask AI" width="600"></p>
 
@@ -124,6 +134,10 @@ Most launchers just say "it crashed". Chira's **Diagnose** tells you why:
   <tr>
     <td align="center"><img src="screenshots/saves.png" alt="Find save game" width="380"><br>Find a full save and install it in one click</td>
     <td align="center"><img src="screenshots/tools.png" alt="Saves and tools" width="380"><br>Saves, files and the Unity translator for each game</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/history.png" alt="The History tab" width="380"><br>Every game you played, kept even after you remove it</td>
+    <td align="center"><img src="screenshots/theme.png" alt="The Theme window" width="380"><br>Background, colours and style, with a hold-to-preview button</td>
   </tr>
 </table>
 
@@ -141,12 +155,14 @@ The full list of features is in [docs/FEATURES.md](docs/FEATURES.md).
   Launch, Select Game ⇄ Library), only while Chira's window is active. Settings → Games → Controller.
 - **Online and anti-cheat games** may not run under Proton at all. A launcher can't fix that.
 - **Planned:** a Windows version, a build for older systems, installing a new game from its setup `.exe` (it
-  can already run any installer inside a game's prefix), updating from inside the launcher, and a Report a
-  bug button.
+  can already run any installer inside a game's prefix).
+- **Updates and bug reports.** Settings → Help → **Check for updates** downloads the newest release, checks
+  it and keeps the old one. **Report a bug** fills in your setup for you to read, then sends it
+  anonymously (no account needed) or opens it as a GitHub issue.
 
 ## Reporting problems
 
-Found a bug? [Open an issue](https://github.com/malnon-labs/chira-launcher/issues/new/choose) and tell us
+Found a bug? Settings → Help → **Report a bug** fills in the details for you, or [open an issue](https://github.com/malnon-labs/chira-launcher/issues/new/choose) and tell us
 your Linux distribution, the Chira version (About tab), and the game's log from
 `~/.cache/chira/logs/`. See [CONTRIBUTING.md](CONTRIBUTING.md) for more, and [SECURITY.md](SECURITY.md) for
 security problems.
@@ -155,7 +171,7 @@ security problems.
 
 - [Features](docs/FEATURES.md): everything Chira does.
 - [Privacy, 18+ sites and your data](docs/PRIVACY.md): what goes online and what stays on your computer.
-  Chira has no account, no telemetry and no update check. Sites for 18+ games are off by default.
+  Chira has no account, no telemetry and no automatic update check. Sites for 18+ games are off by default.
 - [Third-party software](docs/THIRD-PARTY.md): what Chira downloads or bundles, and its licences. Chira is not
   affiliated with or endorsed by any of those projects.
 

@@ -1,0 +1,16 @@
+name = "chira-bugreport"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+
+[vars]
+GITHUB_REPO = "malnon-labs/chira-bug-reports"
+
+[[ratelimits]]
+name = "PER_IP"
+namespace_id = "7301"
+simple = { limit = 3, period = 60 }
+
+[[ratelimits]]
+name = "EVERYONE"
+namespace_id = "7302"
+simple = { limit = 30, period = 60 }

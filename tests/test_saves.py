@@ -45,6 +45,34 @@ class Saves(unittest.TestCase):
                                                 ("japanese", "星空喫茶2")])
         self.assertEqual(saves.queries(e)[-1], ("name", "Hoshizora"))
 
+    def test_translated_name_is_not_searched(self):
+        """The save sites are in English: a name translated into another language finds nothing there."""
+        self.addCleanup(setattr, covers, "LANGUAGE", covers.LANGUAGE)
+        for language, name in (("ru", "Кафе звёздного неба"), ("de", "Sternenhimmel-Café"), ("zh_CN", "星空咖啡馆")):
+            covers.LANGUAGE = language
+            entry = {"path": "/g/Hoshizora Cafe/Game.exe", "name": name, "site_name": name,
+                     "site_name_source": "machine translation", "name_latin": ["Starry Sky Cafe"],
+                     "name_original": "星空喫茶"}
+            names = [t for kind, t in saves.queries(entry) if kind == "name"]
+            if language != "de":
+                self.assertNotIn(name, names, language)
+            self.assertEqual(names[0], "Starry Sky Cafe", language)
+            self.assertIn("Hoshizora Cafe", names, language)
+
+    def test_english_name_survives_a_later_language_change(self):
+        self.addCleanup(setattr, covers, "LANGUAGE", covers.LANGUAGE)
+        covers.LANGUAGE = "de"
+        entry = {"path": "/g/RJ01000003/Game.exe", "name": "Starry Cafe", "site_name": "Starry Cafe",
+                 "site_name_source": "AI translation"}
+        self.assertEqual([t for kind, t in saves.queries(entry) if kind == "name"], ["Starry Cafe"])
+
+    def test_english_translation_is_searched(self):
+        self.addCleanup(setattr, covers, "LANGUAGE", covers.LANGUAGE)
+        covers.LANGUAGE = "en"
+        entry = {"path": "/g/x/Game.exe", "name": "Starry Cafe", "site_name": "Starry Cafe",
+                 "site_name_source": "AI translation"}
+        self.assertIn(("name", "Starry Cafe"), saves.queries(entry))
+
     def test_adult_site_only_when_switch_on(self):
         e = {"path": "/g/RJ01000003/Game.exe", "name": "Hollow Knight"}
         covers.NSFW = False

@@ -20,41 +20,44 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from chira_i18n import tr  # noqa: E402
 from chira_common import *  # noqa: E402,F401,F403
 from chira_dialogs import *  # noqa: E402,F401,F403
 from chira_ui_theme import THEME_DEFAULTS, ThemeMixin, clean_theme  # noqa: E402
 from chira_ui_library import CardDelegate, LibraryMixin  # noqa: E402
 from chira_ui_gamepage import GamePageMixin  # noqa: E402
+from chira_ui_history import HistoryPage  # noqa: E402
+from chira_ui_update import BugReportDialog, UpdateDialog  # noqa: E402
 from chira_launch import LaunchMixin  # noqa: E402
 from chira_icons import menu_icon, set_icon, tab_icon  # noqa: E402
 
 
 
-THIRD_PARTY_HTML = """
-<h3>Third-party software</h3>
-<p>Chira Launcher is an independent project. It is not affiliated with, sponsored by or endorsed by any
-project below; the names are used only to say what Chira works with.</p>
-<p><b>Downloaded only when you ask for it</b> (from the official release pages, checked against fixed
-SHA-256 sums where the launcher pins them; not part of Chira):</p>
-<ul>
-<li><a href="https://github.com/anomalyco/opencode">opencode</a>: the helper behind Ask AI. MIT licence.</li>
-<li><a href="https://github.com/BepInEx/BepInEx">BepInEx</a>: plugin loader used by the Unity Translator.
-LGPL-2.1 licence.</li>
-<li><a href="https://github.com/bbepis/XUnity.AutoTranslator">XUnity.AutoTranslator</a>: the translator
-plugin the Unity Translator installs. MIT licence.</li>
-<li>RPG Maker run-time packages (RTP): from their publishers' own download pages, under the publishers'
-terms.</li>
-<li><a href="https://github.com/mtkennerly/ludusavi-manifest">Ludusavi manifest</a>: where games keep their
-saves (data from PCGamingWiki), fetched when Find save game needs it. MIT licence.</li>
-</ul>
-<p><b>Programs it uses if you have them</b> (not included): Proton / GE-Proton, Wine, winetricks, Gamescope,
-Steam, 7-Zip. Each has its own licence.</p>
-<p><b>Bundled in the AppImage:</b> Python (PSF licence) and Qt 6 through PySide6 (LGPL-3.0), plus the
-PyInstaller bootloader (GPL-2.0 with an exception for the programs it packs). The button and menu icons
-are from <a href="https://lucide.dev">Lucide</a> (ISC licence, <code>icons/LICENSE</code>). Their licence texts are
-available from their projects.</p>
-<p>Chira itself is distributed under the GNU General Public License v3.0 or later, without any warranty.</p>
-"""
+THIRD_PARTY_HTML = tr("""
+   <h3>Third-party software</h3>
+   <p>Chira Launcher is an independent project. It is not affiliated with, sponsored by or endorsed by any
+   project below; the names are used only to say what Chira works with.</p>
+   <p><b>Downloaded only when you ask for it</b> (from the official release pages, checked against fixed
+   SHA-256 sums where the launcher pins them; not part of Chira):</p>
+   <ul>
+   <li><a href="https://github.com/anomalyco/opencode">opencode</a>: the helper behind Ask AI. MIT licence.</li>
+   <li><a href="https://github.com/BepInEx/BepInEx">BepInEx</a>: plugin loader used by the Unity Translator.
+   LGPL-2.1 licence.</li>
+   <li><a href="https://github.com/bbepis/XUnity.AutoTranslator">XUnity.AutoTranslator</a>: the translator
+   plugin the Unity Translator installs. MIT licence.</li>
+   <li>RPG Maker run-time packages (RTP): from their publishers' own download pages, under the publishers'
+   terms.</li>
+   <li><a href="https://github.com/mtkennerly/ludusavi-manifest">Ludusavi manifest</a>: where games keep their
+   saves (data from PCGamingWiki), fetched when Find save game needs it. MIT licence.</li>
+   </ul>
+   <p><b>Programs it uses if you have them</b> (not included): Proton / GE-Proton, Wine, winetricks, Gamescope,
+   Steam, 7-Zip. Each has its own licence.</p>
+   <p><b>Bundled in the AppImage:</b> Python (PSF licence) and Qt 6 through PySide6 (LGPL-3.0), plus the
+   PyInstaller bootloader (GPL-2.0 with an exception for the programs it packs). The button and menu icons
+   are from <a href="https://lucide.dev">Lucide</a> (ISC licence, <code>icons/LICENSE</code>). Their licence texts are
+   available from their projects.</p>
+   <p>Chira itself is distributed under the GNU General Public License v3.0 or later, without any warranty.</p>
+   """)
 
 
 def logo_file():
@@ -78,6 +81,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
+        self.restart_into = None            # the command to start after closing (update, new language)
 
         self.protons = find_protons()
         self.profiles = load_profiles()
@@ -105,6 +109,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.cover_stats = {}
         self.cover_restart = False   # start again after the running fetch has stopped
         covers.NSFW = bool(self.profiles.get("ui", {}).get("nsfw_sources", False))
+        covers.LANGUAGE = i18n.content_language(self.profiles.get("ui", {}))
         self.load_sites_off()
         PRIVATE_BROWSER[0] = bool(self.profiles.get("ui", {}).get("private_browser", True))
         lib.NAME_RULES[:] = self.profiles.get("ui", {}).get("name_rules", [])
@@ -133,7 +138,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.on_game_changed()
         self.loading_done = True
         self.refresh_library()
-        self.set_status(f"Ready · {len(self.protons)} Proton versions found", "ok")
+        self.set_status(tr("Ready · {count} Proton versions found").format(count=len(self.protons)), "ok")
         self.resize(680, 390)
         geometry = self.profiles.get("ui", {}).get("geometry")
         if geometry:
@@ -148,12 +153,13 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
 
     def startup_tasks(self):
         ui = self.profiles.setdefault("ui", {})
-        if not P.data["setup_done"]:
+        if not P.data["setup_done"] or self.profiles.get("ui", {}).get("setup_resume"):
             self.run_setup()
         elif "nsfw_sources" not in ui:
             ui["nsfw_sources"] = False
             write_json(PROFILES_FILE, self.profiles)
         self.auto_covers()
+        QTimer.singleShot(5000, self.ai_words)
         opencode = ocsetup.find()
         if opencode:       # `opencode run --help` takes seconds: learn the flags now, not when Ask AI is clicked
             bridge().run(lambda: ocsetup.run_flags(opencode), lambda _: None)
@@ -176,24 +182,25 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
                     e.pop("site_tags", None)
                 if not e.get("site_name") and not e.get("custom_name"):
                     e.pop("site_name_tried", None)
-            self.set_status("Adult sites on: looking up covers, names and tags again…", "info")
+            self.set_status(tr("Adult sites on: looking up covers, names and tags again…"), "info")
             if self.cover_job:
                 self.cover_restart = True      # cover_all_done starts it once the old fetch has stopped
             else:
                 self.auto_covers(force=True)
         else:
-            self.set_status("Adult sites off: only Steam, GOG, Epic, itch.io, Lutris and VNDB are used", "info")
+            self.set_status(tr("Adult sites off: only Steam, GOG, Epic, itch.io, Lutris and VNDB are used"), "info")
 
     def storage_warning(self):
         bad, fixed = sorted(lib.UNREADABLE), sorted(lib.RECOVERED)
         if fixed:
-            self.set_status(f"Recovered {', '.join(Path(p).name for p in fixed)} from its backup (.bak)", "warn")
+            self.set_status(tr("Recovered {join} from its backup (.bak)"
+                            ).format(join=', '.join(Path(p).name for p in fixed)), "warn")
         if bad:
-            QMessageBox.warning(self, "Settings file damaged",
-                                "These files exist but could not be read:\n\n" + "\n".join(bad) +
-                                "\n\nThey are NOT overwritten while the launcher runs, so nothing is lost. "
-                                "Changes you make now to that data will not be saved. Fix or restore the "
-                                "file (a .bak copy may be next to it), then restart the launcher.")
+            QMessageBox.warning(self, tr("Settings file damaged"),
+                                tr("These files exist but could not be read:\n\n") + "\n".join(bad) +
+                                tr("\n\nThey are NOT overwritten while the launcher runs, so nothing is lost. "
+                                   "Changes you make now to that data will not be saved. Fix or restore the "
+                                   "file (a .bak copy may be next to it), then restart the launcher."))
 
     def closeEvent(self, event):
         """Remember window size and position for the next start."""
@@ -256,9 +263,10 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         """(Re)fill the About tab with the link colour of the current theme (the default is dark blue)."""
         link = theme.color("accent")
         self.about_title.setText(
-            f"<h2>{APP_NAME}</h2>Version {APP_VERSION} · free software, GPL-3.0-or-later<br>"
-            f"<a style='color:{link}' href='https://github.com/malnon-labs/chira-launcher'>"
-            "github.com/malnon-labs/chira-launcher</a>")
+            tr("<h2>{app_name}</h2>Version {app_version} · free software, GPL-3.0-or-later<br><a "
+               "style='color:{link}' "
+               "href='https://github.com/malnon-labs/chira-launcher'>github.com/malnon-labs/chira-launcher</a>"
+            ).format(app_name=APP_NAME, app_version=APP_VERSION, link=link))
         self.about_text.document().setDefaultStyleSheet(f"a {{ color: {link}; }}")
         self.about_text.setHtml(THIRD_PARTY_HTML)
     def build_ui(self):
@@ -288,7 +296,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.prefix_combo.currentIndexChanged.connect(self.on_prefix_changed)
         open_prefix = QToolButton()
         set_icon(open_prefix, "folder-open")
-        open_prefix.setToolTip("Open this prefix's AppData folder (saves, configs)")
+        open_prefix.setToolTip(tr("Open this prefix's AppData folder (saves, configs)"))
         open_prefix.clicked.connect(self.open_prefix_appdata)
 
         self.prefix_label = WrapLabel(grey=True)
@@ -309,16 +317,16 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
                 row.addWidget(part, stretch)
             return w
 
-        grid.addWidget(form_label("Engine"), 0, 0)
+        grid.addWidget(form_label(tr("Engine")), 0, 0)
         grid.addWidget(self.engine_label, 0, 1)
         grid.addWidget(self.game_path_label, 1, 1)
         # Runtime and Prefix side by side when the window is wide enough, stacked when not
-        runtime = block((form_label("Runtime"), 0), (self.runtime_combo, 1))
+        runtime = block((form_label(tr("Runtime")), 0), (self.runtime_combo, 1))
         prefix = QWidget()
         pbox = QGridLayout(prefix)
         pbox.setContentsMargins(0, 0, 0, 0)
         pbox.setHorizontalSpacing(grid.horizontalSpacing() if grid.horizontalSpacing() >= 0 else 6)
-        pbox.addWidget(form_label("Prefix"), 0, 0)
+        pbox.addWidget(form_label(tr("Prefix")), 0, 0)
         pbox.addWidget(self.prefix_combo, 0, 1)
         pbox.addWidget(open_prefix, 0, 2)
         pbox.addWidget(self.prefix_label, 1, 1, 1, 2)
@@ -327,23 +335,23 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         grid.addWidget(self.runtime_prefix, 2, 0, 1, 2, Qt.AlignTop)
         self.options_edit = QLineEdit()
         self.options_edit.setPlaceholderText("PROTON_LOG=1 %command% -windowed")
-        self.options_edit.setToolTip("Steam style: KEY=value sets environment variables · a wrapper before "
-                                     "%command% · game arguments after it.\n/path/to/proton run overrides "
-                                     "Runtime · STEAM_COMPAT_DATA_PATH (Proton) or WINEPREFIX (System Wine) "
-                                     "overrides Prefix.\nKEY=value here wins over the checkboxes and VR.")
+        self.options_edit.setToolTip(tr("Steam style: KEY=value sets environment variables · a wrapper before "
+                                        "%command% · game arguments after it.\n/path/to/proton run overrides "
+                                        "Runtime · STEAM_COMPAT_DATA_PATH (Proton) or WINEPREFIX (System Wine) "
+                                        "overrides Prefix.\nKEY=value here wins over the checkboxes and VR."))
         self.options_edit.textChanged.connect(self.on_setting_changed)
-        options_hint = set_role(QLabel("KEY=value sets env vars · wrapper %command% args"), "hint")
+        options_hint = set_role(QLabel(tr("KEY=value sets env vars · wrapper %command% args")), "hint")
         options_hint.setToolTip(self.options_edit.toolTip())
-        self.jp_cb = QCheckBox("Japanese locale (ja_JP.UTF-8)")
-        self.jp_cb.setToolTip("Fixes garbled text and start crashes in many Japanese games")
-        self.protonlog_cb = QCheckBox("Proton log")
-        self.protonlog_cb.setToolTip("PROTON_LOG=1, saved in the logs folder")
-        self.gamescope_cb = QCheckBox("Gamescope (fullscreen)")
-        self.gamescope_cb.setToolTip("gamescope -f at the size of the screen the launcher is on "
-                                     "(Settings → Gamescope to change). Skipped when the launch options "
-                                     "already start gamescope.")
-        self.nvapi_cb = QCheckBox("Disable NVAPI")
-        self.nvapi_cb.setToolTip("For diagnosing D3D12 / NVAPI crashes")
+        self.jp_cb = QCheckBox(tr("Japanese locale (ja_JP.UTF-8)"))
+        self.jp_cb.setToolTip(tr("Fixes garbled text and start crashes in many Japanese games"))
+        self.protonlog_cb = QCheckBox(tr("Proton log"))
+        self.protonlog_cb.setToolTip(tr("PROTON_LOG=1, saved in the logs folder"))
+        self.gamescope_cb = QCheckBox(tr("Gamescope (fullscreen)"))
+        self.gamescope_cb.setToolTip(tr("gamescope -f at the size of the screen the launcher is on "
+                                        "(Settings → Gamescope to change). Skipped when the launch options "
+                                        "already start gamescope."))
+        self.nvapi_cb = QCheckBox(tr("Disable NVAPI"))
+        self.nvapi_cb.setToolTip(tr("For diagnosing D3D12 / NVAPI crashes"))
         self.options_panel = QWidget()
         panel = QGridLayout(self.options_panel)
         panel.setContentsMargins(0, 0, 0, 0)
@@ -354,7 +362,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
             cb.toggled.connect(self.on_setting_changed)
         panel.addWidget(SideBySide(boxes, min_each=170, spacing=12), 2, 0)
         grid.setRowMinimumHeight(3, 8)
-        options_label = form_label("Options")
+        options_label = form_label(tr("Options"))
         options_label.setAlignment(Qt.AlignRight | Qt.AlignTop)
         options_label.setContentsMargins(0, 5, 0, 0)
         grid.addWidget(options_label, 4, 0)
@@ -363,13 +371,13 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.vr_combo = QComboBox()
         for key, label in vr_modes():
             self.vr_combo.addItem(label, key)
-        self.vr_combo.setToolTip("Per launch only, nothing global changes. Off hides your desktop VR setup "
-                                 "(WiVRn / OpenComposite) from the game; Session default passes it through. "
-                                 "Big VR titles: use the Universal VR Launcher.")
+        self.vr_combo.setToolTip(tr("Per launch only, nothing global changes. Off hides your desktop VR setup "
+                                    "(WiVRn / OpenComposite) from the game; Session default passes it through. "
+                                    "Big VR titles: use the Universal VR Launcher."))
         self.vr_combo.currentIndexChanged.connect(self.on_setting_changed)
-        self.wow64_cb = QCheckBox("WoW64 (32-bit VR games)")
-        self.wow64_cb.setToolTip("PROTON_USE_WOW64=1, needed for 32-bit VR games. Use a per-game prefix: "
-                                 "a prefix keeps the mode it was created with.")
+        self.wow64_cb = QCheckBox(tr("WoW64 (32-bit VR games)"))
+        self.wow64_cb.setToolTip(tr("PROTON_USE_WOW64=1, needed for 32-bit VR games. Use a per-game prefix: "
+                                    "a prefix keeps the mode it was created with."))
         self.wow64_cb.toggled.connect(self.on_setting_changed)
         self.vr_hint = set_role(QLabel(""), "hint")
         self.vr_hint.setWordWrap(True)
@@ -388,40 +396,40 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         width = max(l.fontMetrics().horizontalAdvance(l.text()) for l in labels) + 4
         for l in labels:                  # one label column, also inside the side-by-side blocks
             l.setFixedWidth(width)
-        self.tabs.addTab(self.build_game_page(page), tab_icon("gamepad-2"), "Game")
+        self.tabs.addTab(self.build_game_page(page), tab_icon("gamepad-2"), tr("Game"))
 
         # --- Library tab ---
         page = QWidget()
         box = QVBoxLayout(page)
         row = QHBoxLayout()
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Search library (name, folder, engine, tag)…")
+        self.search_edit.setPlaceholderText(tr("Search library (name, folder, engine, tag)…"))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self.refresh_library)
         self.build_search_extras()
-        add_folder = set_icon(set_role(QPushButton("Add folder…"), "secondary"), "folder-plus")
-        add_folder.setToolTip("Scan a folder (e.g. one of your dated folders) for games")
+        add_folder = set_icon(set_role(QPushButton(tr("Add folder…")), "secondary"), "folder-plus")
+        add_folder.setToolTip(tr("Scan a folder (e.g. one of your dated folders) for games"))
         add_folder.clicked.connect(self.add_folder)
         more = QToolButton()
         set_icon(more, "ellipsis")
-        more.setToolTip("More library actions")
+        more.setToolTip(tr("More library actions"))
         more.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(more)
-        menu.addAction(menu_icon("file-plus"), "Add a game's exe…", self.browse_game)
+        menu.addAction(menu_icon("file-plus"), tr("Add a game's exe…"), self.browse_game)
         menu.addSeparator()
-        menu.addAction(menu_icon("images"), "Fetch missing covers, descriptions + site tags now",
+        menu.addAction(menu_icon("images"), tr("Fetch missing covers, descriptions + site tags now"),
                        lambda: self.auto_covers(force=True))
-        menu.addAction(menu_icon("circle-stop"), "Stop cover / site-tag fetch", self.stop_covers)
-        menu.addAction(menu_icon("sparkles"), "English names with AI (romaji / machine-translated)",
+        menu.addAction(menu_icon("circle-stop"), tr("Stop cover / site-tag fetch"), self.stop_covers)
+        menu.addAction(menu_icon("sparkles"), tr("Translate names with AI (romaji / machine-translated)"),
                        lambda: self.ai_names(manual=True))
         menu.addSeparator()
-        self.undo_action = menu.addAction(menu_icon("undo-2"), "Undo remove", self.undo_remove)
+        self.undo_action = menu.addAction(menu_icon("undo-2"), tr("Undo remove"), self.undo_remove)
         self.undo_action.setEnabled(bool(self.library.undo))
-        menu.addAction(menu_icon("file-down"), "Export reviews && ratings…", self.export_reviews_dialog)
-        menu.addAction(menu_icon("chart-column"), "Play report…", self.play_report)
+        menu.addAction(menu_icon("file-down"), tr("Export library…"), self.export_library_dialog)
+        menu.addAction(menu_icon("chart-column"), tr("Play report"), self.play_report)
         menu.addSeparator()
-        menu.addAction(menu_icon("refresh-cw"), "Re-detect engines", self.redetect_engines)
-        menu.addAction(menu_icon("file-x"), "Remove games whose exe is gone", self.prune_library)
+        menu.addAction(menu_icon("refresh-cw"), tr("Re-detect engines"), self.redetect_engines)
+        menu.addAction(menu_icon("file-x"), tr("Remove games whose exe is gone"), self.prune_library)
         more.setMenu(menu)
         row.addWidget(self.search_edit, 1)
         row.addWidget(add_folder)
@@ -431,7 +439,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         ui = self.profiles.setdefault("ui", {})
         row = QHBoxLayout()
         self.view_group = QButtonGroup(self)
-        for key, name, tip in (("list", "list", "List view"), ("cards", "layout-grid", "Card view")):
+        for key, name, tip in (("list", "list", tr("List view")), ("cards", "layout-grid", tr("Card view"))):
             button = QToolButton()
             set_icon(button, name)
             button.setToolTip(tip)
@@ -444,35 +452,35 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.size_slider = QSlider(Qt.Horizontal)
         self.size_slider.setRange(30, 200)
         self.size_slider.setValue(int(ui.get("size", 54)))
-        self.size_slider.setToolTip("Cover / card size")
+        self.size_slider.setToolTip(tr("Cover / card size"))
         self.size_slider.setMaximumWidth(140)
         self.size_slider.valueChanged.connect(self.on_view_changed)
-        row.addWidget(QLabel("Size"))
+        row.addWidget(QLabel(tr("Size")))
         row.addWidget(self.size_slider)
         self.sort_combo = QComboBox()
-        for key, text in (("folder", "By folder"), ("engine", "By engine"), ("tag", "By tag"),
-                          ("played", "Last played"), ("time", "Most played"), ("name", "Name"),
-                          ("added", "By date"), ("rating", "Rating")):
+        for key, text in (("folder", tr("By folder")), ("engine", tr("By engine")), ("tag", tr("By tag")),
+                          ("played", tr("Last played")), ("time", tr("Most played")), ("name", tr("Name")),
+                          ("added", tr("By date")), ("rating", tr("Rating"))):
             self.sort_combo.addItem(text, key)
         self.sort_combo.setCurrentIndex(max(self.sort_combo.findData(ui.get("sort", "folder")), 0))
-        self.sort_combo.setToolTip("Sort / group the library")
+        self.sort_combo.setToolTip(tr("Sort / group the library"))
         self.sort_combo.currentIndexChanged.connect(self.on_view_changed)
         self.sub_combo = QComboBox()
-        for key, text in (("played", "then Last played"), ("name", "then Name"), ("added", "then Date"),
-                          ("time", "then Most played"), ("rating", "then Rating")):
+        for key, text in (("played", tr("then Last played")), ("name", tr("then Name")), ("added", tr("then Date")),
+                          ("time", tr("then Most played")), ("rating", tr("then Rating"))):
             self.sub_combo.addItem(text, key)
         self.sub_combo.setCurrentIndex(max(self.sub_combo.findData(ui.get("sub_sort", "played")), 0))
-        self.sub_combo.setToolTip("Order of the games inside each folder")
+        self.sub_combo.setToolTip(tr("Order of the games inside each folder"))
         self.sub_combo.currentIndexChanged.connect(self.on_view_changed)
         self.folder_order_button = QToolButton()
         set_icon(self.folder_order_button, "arrow-up-down")
-        self.folder_order_button.setToolTip("Drag the folders into the order you want")
+        self.folder_order_button.setToolTip(tr("Drag the folders into the order you want"))
         self.folder_order_button.clicked.connect(self.edit_folder_order)
         self.tag_combo = QComboBox()
-        self.tag_combo.setToolTip("Show only games with this tag")
+        self.tag_combo.setToolTip(tr("Show only games with this tag"))
         self.tag_combo.currentIndexChanged.connect(self.on_view_changed)
         self.filter_button = QToolButton()
-        self.filter_button.setText("Filter")
+        self.filter_button.setText(tr("Filter"))
         self.filter_button.setPopupMode(QToolButton.InstantPopup)
         set_icon(self.filter_button, "funnel")
         self.filter_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -480,10 +488,10 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.filter_menu.setToolTipsVisible(True)
         self.filter_menu.aboutToShow.connect(self.build_filter_menu)
         self.filter_button.setMenu(self.filter_menu)
-        self.filter_button.setToolTip("Show only some games: played / unplayed, engine, rated, notes, missing…")
+        self.filter_button.setToolTip(tr("Show only some games: played / unplayed, engine, rated, notes, missing…"))
         dice = QToolButton()
         set_icon(dice, "shuffle")
-        dice.setToolTip("Pick a random game from the games shown")
+        dice.setToolTip(tr("Pick a random game from the games shown"))
         dice.clicked.connect(self.random_game)
         row.addWidget(self.sort_combo)
         row.addWidget(self.sub_combo)
@@ -514,7 +522,11 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.library_list.viewport().installEventFilter(self)
         box.addWidget(self.library_list, 1)
         self.library_page = page
-        self.tabs.addTab(page, tab_icon("library-big"), "Library")
+        self.tabs.addTab(page, tab_icon("library-big"), tr("Library"))
+
+        self.library.on_moved = self.carry_settings
+        self.history_page = HistoryPage(self.library, self.open_game_page, self.history_cleared)
+        self.tabs.addTab(self.history_page, tab_icon("history"), tr("History"))
 
         # --- Settings tab: pages with their names on the left (a click shows one page) ---
         pages = SidePages(self.scrolled)
@@ -533,75 +545,102 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
                 row.setToolTip(tip)
             return row, control
 
-        classic, self.classic_cb = switch("rotate-ccw", "Classic look",
-                                          "v0.1: system tabs, plain buttons, colours exactly as picked",
+        classic, self.classic_cb = switch("rotate-ccw", tr("Classic look"),
+                                          tr("v0.1: system tabs, plain buttons, colours exactly as picked"),
                                           self.theme_cfg.get("ui_style") == "classic", self.set_classic_look)
-        pages.add("Look", "palette", [
-            action("palette", "Theme…", self.edit_theme,
-                   "Background image, blur, tint, parallax, transparency, colours and style"),
-            classic])
+        self.language_combo = QComboBox()
+        self.language_combo.addItem(tr("Same as the system"), "")
+        for code in i18n.available():
+            self.language_combo.addItem(i18n.label(code), code)
+        self.language_combo.setCurrentIndex(max(self.language_combo.findData(ui.get("language", "")), 0))
+        self.language_combo.currentIndexChanged.connect(self.set_language)
+        self.restart_button = set_icon(set_role(QPushButton(tr("Restart now")), "primary"), "refresh-cw")
+        self.restart_button.clicked.connect(self.restart_app)
+        self.restart_row = SettingRow("refresh-cw", tr("Restart Chira to use the new language"), "",
+                                      self.restart_button)
+        self.restart_row.setVisible(False)
+        self.translate_combo = QComboBox()
+        self.translate_combo.addItem(tr("Same as the interface"), "")
+        for code in i18n.LANGUAGES:
+            self.translate_combo.addItem(i18n.label(code), code)
+        self.translate_combo.setCurrentIndex(max(self.translate_combo.findData(ui.get("translate_to", "")), 0))
+        self.translate_combo.currentIndexChanged.connect(self.set_translate_to)
+        pages.add(tr("Look"), "palette", [
+            action("palette", tr("Theme…"), self.edit_theme,
+                   tr("Background image, blur, tint, parallax, transparency, colours and style")),
+            classic,
+            SettingRow("languages", tr("Language"), tr("Of the interface; shows at the next start"),
+                       self.language_combo, 200),
+            self.restart_row,
+            SettingRow("languages", tr("Translate games into"), tr("Names and descriptions translated from now on"),
+                       self.translate_combo, 200)])
 
         self.gs_args = QLineEdit(ui.get("gamescope_args", ""))
-        self.gs_args.setPlaceholderText("empty = -f -W <screen width> -H <screen height>")
+        self.gs_args.setPlaceholderText(tr("empty = -f -W <screen width> -H <screen height>"))
         self.gs_args.editingFinished.connect(self.save_gamescope_args)
-        gamescope = SettingRow("monitor", "Gamescope options", "Used by a game's Gamescope checkbox",
+        gamescope = SettingRow("monitor", tr("Gamescope options"), tr("Used by a game's Gamescope checkbox"),
                                self.gs_args, 240)
-        gamescope.setToolTip("Arguments for the Gamescope checkbox, e.g.  -f -W 2560 -H 1440 -r 144")
-        pad, self.pad_cb = switch(
-            "gamepad-2", "Controller", "Move around Chira with a gamepad while its window is active",
+        gamescope.setToolTip(tr("Arguments for the Gamescope checkbox, e.g.  -f -W 2560 -H 1440 -r 144"))
+        pad, _ = switch(
+            "gamepad-2", tr("Controller"), tr("Move around Chira with a gamepad while its window is active"),
             ui.get("gamepad", True), self.set_gamepad,
-            "D-pad / left stick: move · A: press · B: back · X: right-click menu · Y: ⋯ menu or search · "
-            "LB/RB: main tabs · Start: Launch · Select: Game ⇄ Library. Arrow keys and Enter work too.")
-        pages.add("Games", "gamepad-2", [
+            tr("D-pad / left stick: move · A: press · B: back · X: right-click menu · Y: ⋯ menu or search · "
+               "LB/RB: main tabs · Start: Launch · Select: Game ⇄ Library. Arrow keys and Enter work too."))
+        pages.add(tr("Games"), "gamepad-2", [
             pad,
-            action("sliders-horizontal", "New-game defaults…", self.edit_defaults,
-                   "Runtime, prefix and options a game gets the first time you open it"),
-            action("download", "Download Proton…", self.download_proton,
-                   "GE-Proton or UMU-Proton from GitHub (about 500 MB, no admin rights)"),
+            action("sliders-horizontal", tr("New-game defaults…"), self.edit_defaults,
+                   tr("Runtime, prefix and options a game gets the first time you open it")),
+            action("download", tr("Download Proton…"), self.download_proton,
+                   tr("GE-Proton or UMU-Proton from GitHub (about 500 MB, no admin rights)")),
             gamescope,
-            action("folders", "Folders && tools…", self.edit_folders,
-                   "Games folders, prefixes, Unity packages, VR runtimes"),
-            action("folder-cog", "Open shared prefix AppData", self.open_shared_appdata,
-                   "Saves and settings of games in the shared prefix"),
-            action("scroll-text", "Open logs folder",
+            action("folders", tr("Folders && tools…"), self.edit_folders,
+                   tr("Games folders, prefixes, Unity packages, VR runtimes")),
+            action("folder-cog", tr("Open shared prefix AppData"), self.open_shared_appdata,
+                   tr("Saves and settings of games in the shared prefix")),
+            action("scroll-text", tr("Open logs folder"),
                    lambda: (LOG_DIR.mkdir(parents=True, exist_ok=True), open_path(LOG_DIR)),
-                   "Launcher and Proton logs of every game")])
+                   tr("Launcher and Proton logs of every game"))])
 
-        adult, self.nsfw_cb = switch("shield", "Adult (18+) sites", "For covers, names and tags",
+        adult, self.nsfw_cb = switch("shield", tr("Adult (18+) sites"), tr("For covers, names and tags"),
                                      bool(ui.get("nsfw_sources", False)), self.set_nsfw, NSFW_HELP)
         private, self.private_cb = switch(
-            "venetian-mask", "Private browser window", "Web pages open in incognito, out of your history",
+            "venetian-mask", tr("Private browser window"), tr("Web pages open in incognito, out of your history"),
             PRIVATE_BROWSER[0], self.set_private_browser,
-            "Searches from Diagnose, Find cover and Find save game open in a private window, so they stay "
-            "out of your browser history")
+            tr("Searches from Diagnose, Find cover and Find save game open in a private window, so they stay "
+               "out of your browser history"))
         ask, self.ask_save_cb = switch(
-            "message-circle-question-mark", "Ask before Get this save installs",
-            "Off: installs right away (what it replaces is backed up; Undo)",
+            "message-circle-question-mark", tr("Ask before Get this save installs"),
+            tr("Off: installs right away (what it replaces is backed up; Undo)"),
             ui.get("save_install_ask", True), self.set_ask_save,
-            "Find save game → Get this save: show where the files go and wait for Install")
+            tr("Find save game → Get this save: show where the files go and wait for Install"))
         self.engine_combo = QComboBox()
         self.engine_combo.addItems(saves.ENGINE_NAMES)
         self.engine_combo.setCurrentIndex(max(self.engine_combo.findText(ui.get("search_engine", "Google")), 0))
         self.engine_combo.currentTextChanged.connect(self.set_search_engine)
         from_cover, self.about_cover_cb = switch(
-            "scroll-text", "Cover and description from the same page",
-            "A cover you pick brings its page's description; a page you choose brings its cover",
+            "scroll-text", tr("Cover and description from the same page"),
+            tr("A cover you pick brings its page's description; a page you choose brings its cover"),
             ui.get("about_from_cover", True), self.set_about_from_cover,
-            "Find cover & name: the page the chosen cover came from (Steam, GOG, VNDB, DLsite, Ryuugames, "
-            "Otomi) becomes the game's description page, and Overview → Choose page… also takes that page's "
-            "cover. Off: the two are chosen separately (right-click a result → Use this page for the "
-            "description still works).")
-        pages.add("Library && web", "library-big", [
-            adult, private, from_cover,
-            SettingRow("search", "Default search engine", "For Find save game → Search in browser",
+            tr("Find cover & name: the page the chosen cover came from (Steam, GOG, VNDB, DLsite, Ryuugames, "
+               "Otomi) becomes the game's description page, and Overview → Choose page… also takes that page's "
+               "cover. Off: the two are chosen separately (right-click a result → Use this page for the "
+               "description still works)."))
+        words, self.ai_words_cb = switch(
+            "sparkles", tr("AI search words"), tr("Find games by nickname or genre: sends your game titles to Ask AI"),
+            ui.get("ai_words", False), self.set_ai_words,
+            tr("Needs Ask AI (Diagnose → Ask AI). One pass per new game; the words are saved, so searching "
+               "itself stays offline. Only titles are sent."))
+        pages.add(tr("Library && web"), "library-big", [
+            adult, private, from_cover, words,
+            SettingRow("search", tr("Default search engine"), tr("For Find save game → Search in browser"),
                        self.engine_combo, 150),
             ask,
-            action("globe", "Sites searched…", self.edit_sites,
-                   "Which sites Find cover, the cover fetch and Find save game ask"),
-            action("tags", "Tag preferences…", self.edit_tag_prefs,
-                   "Liked ♥ and disliked ✕ tags (tint in the library, filter)"),
-            action("replace", "Name cleanup rules…", self.edit_name_rules,
-                   "Your own find → replace rules for game names")])
+            action("globe", tr("Sites searched…"), self.edit_sites,
+                   tr("Which sites Find cover, the cover fetch and Find save game ask")),
+            action("tags", tr("Tag preferences…"), self.edit_tag_prefs,
+                   tr("Liked ♥ and disliked ✕ tags (tint in the library, filter)")),
+            action("replace", tr("Name cleanup rules…"), self.edit_name_rules,
+                   tr("Your own find → replace rules for game names"))])
 
         box = QWidget()
         grid = QGridLayout(box)
@@ -616,10 +655,10 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.tool_actions = {}
         moves = QHBoxLayout()
         for key, text, name, slot, tip in (
-                ("add", "Add…", "plus", self.add_tool, ""), ("edit", "Edit…", "pencil", self.edit_tool, ""),
-                ("remove", "Remove", "trash", self.remove_tool, ""),
-                ("up", "", "chevron-up", lambda: self.move_tool(-1), "Move up (first = the button's tool)"),
-                ("down", "", "chevron-down", lambda: self.move_tool(1), "Move down")):
+                ("add", tr("Add…"), "plus", self.add_tool, ""), ("edit", tr("Edit…"), "pencil", self.edit_tool, ""),
+                ("remove", tr("Remove"), "trash", self.remove_tool, ""),
+                ("up", "", "chevron-up", lambda: self.move_tool(-1), tr("Move up (first = the button's tool)")),
+                ("down", "", "chevron-down", lambda: self.move_tool(1), tr("Move down"))):
             button = set_icon(set_role(QPushButton(text), "secondary"), name)
             button.clicked.connect(slot)
             button.setToolTip(tip)
@@ -629,21 +668,25 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         column.addStretch(1)
         grid.addLayout(column, 0, 1)
         self.tools_list.setFixedHeight(column.sizeHint().height())
-        hint = set_role(QLabel("Programs you start next to your games: MTool, Textractor, LunaTranslator… One tool "
-                               "gets its own button by Launch; several share a Tools ▾ menu."), "hint")
+        hint = set_role(QLabel(tr("Programs you start next to your games: MTool, Textractor, LunaTranslator… "
+                                  "One tool gets its own button by Launch; several share a Tools ▾ menu.")), "hint")
         hint.setWordWrap(True)
         grid.addWidget(hint, 1, 0, 1, 2)
         box.setContentsMargins(6, 4, 6, 4)
-        pages.add("Tool buttons", "wrench", [box])
+        pages.add(tr("Tool buttons"), "wrench", [box])
 
-        pages.add("Help", "circle-question-mark", [
-            action("wand-sparkles", "Run setup again…", self.run_setup, "The first-start questions"),
-            action("sparkles", "Ask AI: remove helper…", self.remove_ai_helper,
-                   "Delete the opencode copy this launcher downloaded (yours is kept)", role="danger")])
+        pages.add(tr("Help"), "circle-question-mark", [
+            action("refresh-cw", tr("Check for updates…"), self.check_updates,
+                   tr("Asks GitHub for the newest version, only when you press this")),
+            action("triangle-alert", tr("Report a bug…"), self.report_bug,
+                   tr("A new GitHub issue with your setup filled in; you read it before sending")),
+            action("wand-sparkles", tr("Run setup again…"), self.run_setup, tr("The first-start questions")),
+            action("sparkles", tr("Ask AI: remove helper…"), self.remove_ai_helper,
+                   tr("Delete the opencode copy this launcher downloaded (yours is kept)"), role="danger")])
         self.tint_selection(pages.index)
         self.settings_pages = pages
-        self.tabs.addTab(pages, tab_icon("settings"), "Settings")
-        self.tabs.addTab(self.build_about_tab(), tab_icon("info"), "About")
+        self.tabs.addTab(pages, tab_icon("settings"), tr("Settings"))
+        self.tabs.addTab(self.build_about_tab(), tab_icon("info"), tr("About"))
 
         self.update_tools()
 
@@ -693,15 +736,27 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         pal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
         view.setPalette(pal)
 
+    def check_updates(self):
+        dialog = UpdateDialog(self)
+        if dialog.exec() == QDialog.Accepted and dialog.restart_path:
+            self.restart_into = [str(dialog.restart_path)]     # main() starts it once this window is gone
+            self.close()
+        dialog.deleteLater()
+
+    def report_bug(self):
+        dialog = BugReportDialog(self, getattr(self, "last_diagnosis", ""))
+        dialog.exec()
+        dialog.deleteLater()
+
     def remove_ai_helper(self):
         if not ocsetup.own_binary():
-            self.set_status("This launcher has not installed an Ask AI helper"
-                            + (" (an opencode you installed yourself is used)." if ocsetup.find() else "."), "info")
+            self.set_status(tr("This launcher has not installed an Ask AI helper")
+                            + (tr(" (an opencode you installed yourself is used).") if ocsetup.find() else "."), "info")
             return
-        if ask(self, "Remove Ask AI helper", "Remove the opencode copy downloaded by this launcher?\n"
-               "You can set it up again from Diagnose → Ask AI.", "Remove", "Keep it", danger=True):
+        if ask(self, tr("Remove Ask AI helper"), tr("Remove the opencode copy downloaded by this launcher?\n"
+                  "You can set it up again from Diagnose → Ask AI."), tr("Remove"), tr("Keep it"), danger=True):
             ocsetup.uninstall()
-            self.set_status("Ask AI helper removed", "ok")
+            self.set_status(tr("Ask AI helper removed"), "ok")
 
     def set_status(self, text, kind="info"):
         """Status line; kind = info | ok | warn | bad sets its colour. Green (ok) fades back to the muted
@@ -726,7 +781,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
             self.runtime_combo.blockSignals(True)
             self.runtime_combo.setCurrentIndex(index)
             self.runtime_combo.blockSignals(False)
-        self.set_status(f"{len(self.protons)} Proton versions found", "ok")
+        self.set_status(tr("{count} Proton versions found").format(count=len(self.protons)), "ok")
 
     def download_proton(self):
         dialog = ProtonSetupDialog(self)
@@ -735,7 +790,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         dialog.deleteLater()
         if done and name:
             self.refresh_protons()
-            self.set_status(f"{name} is ready: pick it on the Game tab", "ok")
+            self.set_status(tr("{name} is ready: pick it on the Game tab").format(name=name), "ok")
 
     def fill_runtime_combo(self):
         self.runtime_combo.blockSignals(True)
@@ -750,7 +805,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         c = self.prefix_combo
         c.blockSignals(True)
         c.addItem(shared_label(), "shared")
-        c.addItem("Per-game (created automatically)", "auto")
+        c.addItem(tr("Per-game (created automatically)"), "auto")
         named = []
         # Per-game prefixes of library games stay hidden; anything else (also an orphaned per-game prefix
         # of a moved game) is listed so it can be picked again.
@@ -767,12 +822,8 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
             for d in named:
                 c.addItem(f"game-prefixes/{d.name}", str(d))
         c.insertSeparator(c.count())
-        c.addItem("Other folder…", "__browse__")
+        c.addItem(tr("Other folder…"), "__browse__")
         c.blockSignals(False)
-
-    def game_title(self, path):
-        entry = self.library.get(path)
-        return entry["name"] if entry else path.stem
 
     def game_order(self):
         """Library games whose exe exists, most recently played first, then newest folders."""
@@ -795,7 +846,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
             c.addItem(text, e["path"])
             c.setItemData(c.count() - 1, e["path"], Qt.ToolTipRole)
         if not games:
-            c.addItem("No game yet — Browse…, Library, or drop an .exe here", None)
+            c.addItem(tr("No game yet — Browse…, Library, or drop an .exe here"), None)
         lost = keep is None and bool(games)      # no game yet: follow the first one the dropdown shows
         if keep:
             i = c.findData(keep)
@@ -879,25 +930,45 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
 
     def run_setup(self):
         """First-run wizard (also Settings → Run setup again)."""
-        dialog = SetupWizard(self, self.protons)
         ui = self.profiles.setdefault("ui", {})
+        resuming = "setup_resume" in ui
+        dialog = SetupWizard(self, self.protons)
+        if resuming:                               # the wizard took the flag: once is enough
+            write_json(PROFILES_FILE, self.profiles)
         dialog.nsfw.setChecked(bool(ui.get("nsfw_sources", False)))
         dialog.private.setChecked(bool(ui.get("private_browser", True)))
+        current = self.profiles.get("defaults", {}).get("prefix")
+        dialog.auto_mode.setChecked(current == "auto")
         accepted = dialog.exec() == QDialog.Accepted
         v = dialog.values()
+        restart_for = dialog.restart_for
         dialog.deleteLater()
+        if restart_for:                            # setup goes on after the restart, in that language
+            self.apply_theme(self.theme_cfg)
+            if self.play_now:                      # no restart now, so nothing is saved for one
+                self.restart_app()                 # says why
+                return
+            ui["language"], ui["setup_resume"] = restart_for, True
+            write_json(PROFILES_FILE, self.profiles)
+            self.restart_app()
+            return
         if not accepted:
             self.apply_theme(self.theme_cfg)       # the wizard previewed a look; back to the saved one
             if "nsfw_sources" not in ui:
                 ui["nsfw_sources"] = False
                 write_json(PROFILES_FILE, self.profiles)
             return
+        if (ui.get("language") or i18n.system_language()) != i18n.shown:
+            ui["language"] = i18n.shown            # step 1 was answered with the running language
+            write_json(PROFILES_FILE, self.profiles)
         P.set(games_dirs=v["games_dirs"], prefix_dir=v["prefix_dir"], setup_done=True)
         # the shared prefix follows the prefixes folder only while it is still the untouched default
         if P.data["shared_prefix"] == DEFAULTS_SETTINGS["shared_prefix"] and not P.shared_prefix.exists():
             P.set(shared_prefix=v["shared_prefix"])
         P.save()
-        self.profiles.setdefault("defaults", {})["prefix"] = v["new_game_prefix"]
+        # a folder of the user's own shows as "shared": kept unless the other choice was picked
+        if current is None or v["new_game_prefix"] != ("auto" if current == "auto" else "shared"):
+            self.profiles.setdefault("defaults", {})["prefix"] = v["new_game_prefix"]
         self.nsfw_cb.setChecked(v["nsfw"])            # set_nsfw saves and refreshes
         ui["nsfw_sources"] = v["nsfw"]
         self.private_cb.setChecked(v["private"])
@@ -914,7 +985,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
 
     def setup_ai(self):
         """The wizard's "Set up Ask AI": shows what it is and waits for the "Set it up for me" button."""
-        dialog = AISetupDialog(self, ready_text="Ready! Ask AI is on the Diagnose window.")
+        dialog = AISetupDialog(self, ready_text=tr("Ready! Ask AI is on the Diagnose window."))
         path = dialog.run()
         dialog.deleteLater()
         return path
@@ -925,7 +996,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
             P.set(**dialog.values())
             P.save()
             self.settings_changed()
-            self.set_status("Folders & tools saved", "ok")
+            self.set_status(tr("Folders & tools saved"), "ok")
         dialog.deleteLater()
 
     def settings_changed(self):
@@ -967,7 +1038,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         write_json(PROFILES_FILE, self.profiles)
         self.load_sites_off()
         n = len(result["covers"]) + len(result["saves"])
-        self.set_status(f"Sites searched saved · {n} switched off" if n else "Sites searched saved · all on", "ok")
+        self.set_status(tr("Sites searched saved · {n} switched off").format(n=n) if n else tr("Sites searched saved · all on"), "ok")
 
     def set_private_browser(self, on):
         PRIVATE_BROWSER[0] = bool(on)
@@ -981,6 +1052,14 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
     def set_about_from_cover(self, on):
         self.profiles.setdefault("ui", {})["about_from_cover"] = bool(on)
         write_json(PROFILES_FILE, self.profiles)
+
+    def set_ai_words(self, on):
+        self.profiles.setdefault("ui", {})["ai_words"] = bool(on)
+        write_json(PROFILES_FILE, self.profiles)
+        if on and not ocsetup.find():
+            self.set_status(tr("AI search words need the Ask AI helper: open Diagnose → Ask AI once to set it up"),
+                            "warn")
+        self.ai_words()
 
     def set_gamepad(self, on):
         self.profiles.setdefault("ui", {})["gamepad"] = bool(on)
@@ -1017,6 +1096,39 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
                 from PySide6.QtTest import QTest
                 QTest.keyClick(focus, Qt.Key_Menu)
 
+    def set_language(self, *_):
+        self.profiles.setdefault("ui", {})["language"] = self.language_combo.currentData()
+        write_json(PROFILES_FILE, self.profiles)
+        wanted = self.language_combo.currentData() or i18n.system_language()
+        if wanted not in i18n.available():
+            wanted = "en"
+        self.restart_row.setVisible(wanted != i18n.shown)
+        if wanted != i18n.shown:
+            self.set_status(tr("The new language shows the next time Chira starts"), "info")
+
+    def restart_app(self):
+        if self.play_now:
+            self.set_status(tr("A game is running: close it first, or its play time would be miscounted"), "warn")
+            return
+        app = running_appimage()
+        if app:
+            self.restart_into = [str(app)]
+        elif getattr(sys, "frozen", False):
+            self.restart_into = [sys.executable]
+        else:
+            self.restart_into = [sys.executable, str(Path(__file__).resolve())]
+        self.close()
+
+    def set_translate_to(self, *_):
+        ui = self.profiles.setdefault("ui", {})
+        ui["translate_to"] = self.translate_combo.currentData()
+        if self.cover_job and not self.cover_cancel.is_set():
+            self.stop_covers()          # workers read covers.LANGUAGE: don't mix two languages in one fetch
+            self.cover_restart = True   # cover_all_done starts it again, in the new language
+        covers.LANGUAGE = i18n.content_language(ui)
+        write_json(PROFILES_FILE, self.profiles)
+        self.show_about(self.review_entry())
+
     def set_search_engine(self, name):
         self.profiles.setdefault("ui", {})["search_engine"] = name
         write_json(PROFILES_FILE, self.profiles)
@@ -1038,7 +1150,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         vr_on = self.vr_combo.currentData() not in ("off", "session")
         self.wow64_cb.setEnabled(vr_on)
         if hasattr(self, "page_tabs"):      # VR on: the Launch settings tab says so (it's set there)
-            self.page_tabs.setTabText(1, "Launch settings · VR" if vr_on else "Launch settings")
+            self.page_tabs.setTabText(1, tr("Launch settings · VR") if vr_on else tr("Launch settings"))
             self.page_tabs.tabBar().setTabTextColor(1, QColor(theme.color("warning_text")) if vr_on
                                                     else self.palette().windowText().color())
         self.update_vr_note()
@@ -1046,22 +1158,24 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         entry = self.library.get(self.game) if self.game else None
         has_sim = bool(entry) and engines.VR_SIMULATOR in (entry.get("engine") or "").split(" · ")
         if has_sim and self.vr_combo.currentData() == "off":
-            self.vr_hint.setText("This game ships Unity's built-in VR simulator: with VR Off it can start it and "
-                                 "play on the desktop, no headset (W A S D to move, hold right-click to look, "
-                                 "click to select). A game can ship it without using it; launch it to see.")
+            self.vr_hint.setText(tr("This game ships Unity's built-in VR simulator: with VR Off it can start "
+                                    "it and play on the desktop, no headset (W A S D to move, hold right-click "
+                                    "to look, click to select). A game can ship it without using it; launch it "
+                                    "to see."))
             set_role(self.vr_hint, "hint")
         elif has_sim and self.vr_combo.currentData() == "session":
-            self.vr_hint.setText("No headset? This game ships Unity's built-in VR simulator: pick Off (VR hidden "
-                                 "from the game) and it can start on the desktop with W A S D and the mouse.")
+            self.vr_hint.setText(tr("No headset? This game ships Unity's built-in VR simulator: pick Off (VR "
+                                    "hidden from the game) and it can start on the desktop with W A S D and "
+                                    "the mouse."))
             set_role(self.vr_hint, "hint")
         elif vr_on and self.runtime_combo.currentData() == "wine":
-            self.vr_hint.setText("⚠ VR modes need Proton: System Wine has no VR bridge.")
+            self.vr_hint.setText(tr("⚠ VR modes need Proton: System Wine has no VR bridge."))
             set_role(self.vr_hint, "status", kind="warn")
         elif vr_on and self.wow64_cb.isChecked() and prefix_now is not None \
                 and prefix_now != self.dedicated_prefix_of(self.game):
-            self.vr_hint.setText("⚠ WoW64 in a shared or named prefix: a prefix keeps the mode it was "
-                                 "created with, and other games in it don't use WoW64. "
-                                 "Use a per-game prefix (Prefix above).")
+            self.vr_hint.setText(tr("⚠ WoW64 in a shared or named prefix: a prefix keeps the mode it was "
+                                    "created with, and other games in it don't use WoW64. "
+                                    "Use a per-game prefix (Prefix above)."))
             set_role(self.vr_hint, "status", kind="warn")
         else:
             self.vr_hint.setText("")          # nothing to say: no line under the VR row
@@ -1075,31 +1189,32 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
 
         prefix, overridden = self.effective_prefix(self.game)
         if prefix is None:
-            text = "Select a game to see its prefix"
+            text = tr("Select a game to see its prefix")
         else:
             text = short_path(prefix)
             if overridden:
-                text = f"⚠ overridden by launch options → {text}"
+                text = tr("⚠ overridden by launch options → {text}").format(text=text)
             elif not prefix.exists():
-                text += "   (new, created on first launch)"
+                text += tr("   (new, created on first launch)")
             elif prefix == P.shared_prefix:
-                text += "   (shared with other games)"
+                text += tr("   (shared with other games)")
         warn = prefix is not None and overridden
         if prefix is not None:
             ver = core.prefix_version(prefix)
             backend = self.runtime_combo.currentData()
             if ver:
-                text += f"\nLast run with {ver}"
+                text += tr("\nLast run with {ver}").format(ver=ver)
                 runtime_ver = core.runtime_version(self.protons[backend]) if backend in self.protons else None
                 if backend == "wine":
-                    text += "  ⚠ System Wine on a Proton prefix"
+                    text += tr("  ⚠ System Wine on a Proton prefix")
                     warn = True
                 elif core.is_older(runtime_ver, ver):
-                    text += f"  ⚠ {runtime_ver} is older"
+                    text += tr("  ⚠ {runtime_ver} is older").format(runtime_ver=runtime_ver)
                     warn = True
         missing = self.runtime_missing
         if missing and missing[0] == self.game:
-            text += f"\n⚠ Saved runtime {missing[1]} is not installed; {missing[2]} will be used"
+            text += tr("\n⚠ Saved runtime {value} is not installed; {value2} will be used"
+                    ).format(value=missing[1], value2=missing[2])
             warn = True
         self.prefix_label.setText(text)
         set_role(self.prefix_label, "status", kind="warn" if warn else "info")
@@ -1142,8 +1257,9 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         # A game without a profile starts from the new-game defaults (Tools → New-game defaults…).
         self.apply_settings(profile if profile is not None else self.new_game_settings(self.game))
         if self.runtime_missing:
-            self.set_status(f"{self.runtime_missing[1]} is not installed: {self.runtime_missing[2]} is "
-                            "selected for now (saved only when you launch or pick one)", "warn")
+            self.set_status(tr("{value} is not installed: {value2} is selected for now (saved only when you "
+                               "launch or pick one)"
+                            ).format(value=self.runtime_missing[1], value2=self.runtime_missing[2]), "warn")
         self.update_engine_label()
         self.update_game_cover()
         self.diag_follow_game()
@@ -1184,7 +1300,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         if dialog.exec() == QDialog.Accepted:
             self.profiles["defaults"] = dialog.values()
             write_json(PROFILES_FILE, self.profiles)
-            self.set_status("New-game defaults saved", "ok")
+            self.set_status(tr("New-game defaults saved"), "ok")
 
     def detect_engine(self, path):
         """Engine detection, cached by the exe's and its folder's modification time."""
@@ -1214,7 +1330,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
                 return
             text = engines.label(info)
             if info["engine"].startswith("Unity") and "XUnity" not in info["notes"]:
-                text += "   (Unity Translator: Tools tab)"
+                text += tr("   (Unity Translator: game page → Translation)")
             if not info["known"]:
                 text = "⚠ " + text
             self.engine_label.setText(text)
@@ -1232,8 +1348,8 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
 
         bridge().run(work, done)
 
-    def select_game(self, path, bump=None):
-        """Make path the current game (added to the library if it is new). `bump` is ignored: the dropdown
+    def select_game(self, path):
+        """Make path the current game (added to the library if it is new). The dropdown
         is ordered by when games were last played."""
         path = Path(path)
         if self.library.get(path) is None and path.is_file():
@@ -1258,8 +1374,8 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
     def browse_game(self):
         start = self.game.parent if self.game else P.games_root
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select Windows game", str(start),
-            "Windows executables (*.exe);;All files (*)")
+            self, tr("Select Windows game"), str(start),
+            (tr("Windows executables") + " (*.exe);;" + tr("All files") + " (*)"))
         if path:
             self.add_to_library(path)
             self.select_game(path)
@@ -1295,16 +1411,17 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
     def on_prefix_changed(self, index):
         if self.prefix_combo.itemData(index) == "__browse__":
             path = QFileDialog.getExistingDirectory(
-                self, "Select prefix folder (the one containing pfx/)", str(P.prefix_dir))
+                self, tr("Select prefix folder (the one containing pfx/)"), str(P.prefix_dir))
             problem = core.check_prefix_folder(path) if path else None
             if problem:
                 message, suggestion = problem
-                if suggestion and ask(self, "Prefix folder", f"{message}\n\nUse {suggestion} instead?",
-                                      "Use that folder"):
+                if suggestion and ask(self, tr("Prefix folder"), tr("{message}\n\nUse {suggestion} instead?"
+                                                             ).format(message=message, suggestion=suggestion),
+                                      tr("Use that folder")):
                     path = str(suggestion)
                 else:
                     if not suggestion:
-                        QMessageBox.warning(self, "Prefix folder", message)
+                        QMessageBox.warning(self, tr("Prefix folder"), message)
                     path = ""
             if path:
                 self.select_prefix(path)
@@ -1330,9 +1447,6 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         stored = self.auto_prefix_of(exe)
         return Path(stored) if stored else dedicated_prefix(exe)
 
-    def chosen_prefix(self, exe):
-        return self.effective_prefix(exe)[0]
-
     def effective_prefix(self, exe):
         """(prefix, overridden_by_launch_options)"""
         return core.effective_prefix(self.prefix_combo.currentData(), exe, self.options_edit.text(),
@@ -1354,7 +1468,7 @@ def enable_crash_log():
     except OSError:
         pass
     log = open(CRASH_LOG, "a", buffering=1)
-    log.write(f"\n=== start {datetime.now():%Y-%m-%d %H:%M:%S} pid {os.getpid()}\n")
+    log.write("\n=== start {now:%Y-%m-%d %H:%M:%S} pid {getpid}\n".format(now=datetime.now(), getpid=os.getpid()))
     faulthandler.enable(file=log, all_threads=True)
 
     def hook(kind, value, tb):
@@ -1365,6 +1479,11 @@ def enable_crash_log():
     sys.excepthook = hook
     threading.excepthook = lambda args: hook(args.exc_type, args.exc_value, args.exc_traceback)
     return log
+
+
+def running_appimage():
+    from chira_update import running_appimage as find
+    return find()
 
 
 def main():
@@ -1381,22 +1500,27 @@ def main():
     if logo_file():                                  # the title-bar icon when started without the .desktop file
         app.setWindowIcon(QIcon(str(logo_file())))
     theme.install(app)
+    i18n.install(app)
     set_bridge(Bridge())
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(CONFIG_DIR / "launcher.lock"))     # two windows would overwrite each other's saves
     lock.setStaleLockTime(0)
     if not lock.tryLock(200):
-        QMessageBox.information(None, APP_NAME, f"{APP_NAME} is already running.")
+        QMessageBox.information(None, APP_NAME, tr("{app_name} is already running.").format(app_name=APP_NAME))
         sys.exit(0)
     window = Launcher()
     import chira_nav
     window.nav = chira_nav.Navigator(app, window)      # arrow keys everywhere; the controller
     window.nav.use_pads(window.profiles.get("ui", {}).get("gamepad", True))
     lib.ON_SAVE_ERROR = lambda path, error: window.set_status(
-        f"⚠ Could not save {Path(path).name}: {error}", "bad")
+        tr("⚠ Could not save {name}: {error}").format(name=Path(path).name, error=error), "bad")
     window.show()
     QTimer.singleShot(300, window.storage_warning)
-    sys.exit(app.exec())
+    code = app.exec()
+    if window.restart_into:                 # an update was installed, or Restart now was pressed
+        lock.unlock()                       # or the new one would say "already running"
+        subprocess.Popen(window.restart_into, env=child_env({"PYINSTALLER_RESET_ENVIRONMENT": "1"}), start_new_session=True)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

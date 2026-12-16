@@ -138,6 +138,11 @@ QPushButton[role] { border-radius: 16px; border: none; padding: 4px 18px; backgr
 QPushButton[role]:hover   { background: $accent_fill; color: #ffffff; }
 QPushButton[role]:pressed { background: $accent; color: #ffffff; }
 QPushButton[role]:focus   { border: 2px solid #ffffff; padding: 2px 16px; }
+QPushButton[role="primary"] { background: $primary; color: $on_primary; }
+QPushButton[role="primary"]:hover   { background: $primary_hover; color: $on_primary; }
+QPushButton[role="primary"]:pressed { background: $primary_pressed; color: $on_primary; }
+QPushButton[role="download"] { background: $success; color: $on_primary; }
+QPushButton[role="download"]:hover { background: $success_soft; color: $on_primary; }
 QPushButton[role="launch"] { border: none; background: $success; }
 QPushButton[role="launch"]:hover { background: $success_soft; color: #ffffff; }
 QPushButton[role="danger"] { border: none; background: $card_top; }
