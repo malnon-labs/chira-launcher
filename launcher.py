@@ -739,8 +739,12 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
     def check_updates(self):
         dialog = UpdateDialog(self)
         if dialog.exec() == QDialog.Accepted and dialog.restart_path:
-            self.restart_into = [str(dialog.restart_path)]     # main() starts it once this window is gone
-            self.close()
+            if self.play_now:              # the update is in place already; it starts with the next launch
+                self.set_status(tr("A game is running: close it first, or its play time would be miscounted"),
+                                "warn")
+            else:
+                self.restart_into = [str(dialog.restart_path)]     # main() starts it once this window is gone
+                self.close()
         dialog.deleteLater()
 
     def report_bug(self):

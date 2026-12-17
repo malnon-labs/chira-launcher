@@ -9,7 +9,7 @@ app = QApplication.instance() or QApplication([])
 import launcher  # noqa: E402
 
 
-class Restart(unittest.TestCase):
+class Base(unittest.TestCase):
 
     def setUp(self):
         for target, name in ((launcher.Launcher, "check_running"), (launcher, "write_json")):
@@ -29,6 +29,9 @@ class Restart(unittest.TestCase):
         for code in ("", "en", "de"):
             combo.addItem(code or "system", code)
         combo.blockSignals(False)
+
+
+class Restart(Base):
 
     def pick(self, code):
         self.w.language_combo.setCurrentIndex(self.w.language_combo.findData(code))
@@ -53,6 +56,27 @@ class Restart(unittest.TestCase):
         with mock.patch.object(self.w, "close") as close:
             self.w.restart_button.click()
         close.assert_not_called()
+        self.assertFalse(self.w.restart_into)
+
+
+class RestartAfterUpdate(Base):
+    """Check for updates → Restart now: the same rule as the language restart."""
+
+    def updated(self):
+        dialog = mock.Mock(restart_path="/apps/Chira.AppImage")
+        dialog.exec.return_value = launcher.QDialog.Accepted
+        with mock.patch.object(launcher, "UpdateDialog", return_value=dialog), \
+                mock.patch.object(self.w, "close") as close:
+            self.w.check_updates()
+        return close
+
+    def test_restarts_into_the_new_version(self):
+        self.updated().assert_called_once()
+        self.assertEqual(self.w.restart_into, ["/apps/Chira.AppImage"])
+
+    def test_update_restart_waits_for_a_running_game(self):
+        self.w.play_now = {"/games/a.exe": 1}
+        self.updated().assert_not_called()
         self.assertFalse(self.w.restart_into)
 
 
