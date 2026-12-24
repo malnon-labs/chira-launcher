@@ -11,6 +11,7 @@ No Qt here (the dialog calls these from a worker thread). Safety rules:
 """
 import filecmp
 import fnmatch
+import hashlib
 import json
 import re
 import shutil
@@ -24,6 +25,8 @@ from pathlib import Path
 
 from chira_i18n import tr  # noqa: E402
 import chira_covers as covers
+import chira_win as win
+from chira_platform import WINDOWS
 
 ARCHIVE_EXT = (".zip", ".7z", ".rar")
 MAX_DOWNLOAD = 200 * 1024 * 1024
@@ -201,13 +204,32 @@ def _too_big():
     return ValueError(tr("the archive unpacks to more than 1 GB, so it is probably not a save"))
 
 
+def _check_tar_listing(tool, archive):
+    """_check_listing through bsdtar. It refuses names that leave the folder by itself; the size is ours to check."""
+    result = subprocess.run([tool, "-t", "-v", "-f", str(archive)], capture_output=True, timeout=300,
+                            stdin=subprocess.DEVNULL, **win.no_window())
+    if result.returncode:
+        return result.stderr.decode("utf-8", "replace").strip()[-200:] or tr("can't read the archive")
+    total = 0
+    for line in result.stdout.decode("utf-8", "replace").splitlines():
+        size = re.match(r"\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s", line)
+        if not size:                  # unknown layout: the size limit could not be kept
+            return tr("can't read the archive")
+        total += int(size.group(1))
+        if total > MAX_UNPACKED:
+            raise _too_big()
+    return ""
+
+
 def _check_listing(tool, archive):
     """Read a 7z/rar file list before unpacking: refuse names that leave the folder and a total that is too
     big. Returns an error text when the tool can't list the archive."""
+    if WINDOWS and tool == win.system_tar():
+        return _check_tar_listing(tool, archive)
     unrar = tool == "unrar"
     command = [tool, "lt", "-p-", str(archive)] if unrar else [tool, "l", "-slt", str(archive)]
     result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=300,
-                            stdin=subprocess.DEVNULL)
+                            stdin=subprocess.DEVNULL, **win.no_window())
     if result.returncode:
         return (result.stderr or result.stdout).strip()[-200:] or tr("can't read the archive")
     # 7-Zip describes the archive itself first; its files come after the dashes
@@ -259,29 +281,33 @@ def unpack(archive, dest):
     sniff = archive.read_bytes()[:8]
     # by the first bytes only: 7-Zip opens whatever is inside, and other formats list no sizes to check
     kind = "rar" if sniff.startswith(b"Rar!") else "7z" if sniff.startswith(b"7z\xbc\xaf") else ""
-    seven = next((t for t in ("7z", "7zz", "7za") if shutil.which(t)), None)
+    seven = next((t for t in ("7z", "7zz", "7za") if shutil.which(t)), None) or win.seven_zip()
     attempts = []
     if seven:
         attempts.append([seven, "x", "-y", "-p", "-snl-", f"-o{root}", str(archive)])   # -p: never ask
     if kind == "rar" and shutil.which("unrar"):      # 7-Zip builds differ in RAR support: unrar is the fallback
         attempts.append(["unrar", "x", "-y", "-p-", str(archive), str(root) + "/"])
+    if WINDOWS:                          # Windows 10 and 11 bring bsdtar, which reads both
+        attempts.append([win.system_tar(), "-x", "-f", str(archive), "-C", str(root)])
+    cannot_open = tr("can't open a {value} file: install 7-Zip (p7zip) or unzip it yourself and use "
+                     "Install save > From a folder").format(value=suffix or 'this')
     if kind not in ("rar", "7z") or not attempts:
-        raise ValueError(tr("can't open a {value} file: install 7-Zip (p7zip) or unzip it yourself and use "
-                            "Install save > From a folder"
-                         ).format(value=suffix or 'this'))
+        raise ValueError(cannot_open)
     error = ""
     for command in attempts:
         error = _check_listing(command[0], archive)
         if error:
             continue
         result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=300,
-                                stdin=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, **win.no_window())
         if not result.returncode:
             break
         error = (result.stderr or result.stdout).strip()[-200:]
     else:
         if re.search(r"password|encrypted", error, re.I):
             raise ValueError(NEEDS_PASSWORD)
+        if WINDOWS and not seven:          # tar.exe can't read names outside the system's code page
+            raise ValueError(cannot_open)
         raise ValueError(tr("unpacking failed: ") + error)
     for path in root.rglob("*"):                       # a 7z/rar may carry links out of the folder
         if path.is_symlink():
@@ -349,6 +375,51 @@ def suggest_target(files, exe, appdata=None):
     return choices[0][0]
 
 
+def unsure(choices, files, game_engine):
+    """Why the suggested folder (choices[0]) can't be trusted without the user (None when it can)."""
+    mismatch = engine_mismatch(files, game_engine)
+    if mismatch:
+        return mismatch
+    if choices[0][1] == tr("the game folder"):
+        return tr("Chira doesn't know where this game keeps its saves")
+    return None
+
+
+def prefix_missing(folder, appdata):
+    """True when folder lies in the game's Wine prefix and the prefix isn't made yet (first launch)."""
+    if not appdata:
+        return False
+    users = Path(appdata).parent.parent
+    try:
+        Path(folder).relative_to(users.parent.parent)          # .../pfx: inside the prefix
+    except ValueError:
+        return False
+    return not users.is_dir()
+
+
+def target_list(exe, appdata, files, located):
+    """Folders to offer, best first: the folder these save files' engine uses when it exists, then the located
+    save folders (engine files, Ludusavi manifest, crawl), then the old fixed guesses. [(folder, why)]"""
+    exe = Path(exe)
+    choices = []
+
+    def add(folder, why):
+        folder = Path(folder).resolve() if Path(folder).exists() else Path(folder)
+        if folder not in [c[0] for c in choices]:
+            choices.append((folder, why))
+    by_pattern = suggest_target(files, exe, appdata)
+    known = any(label not in (ANY, "other") for _, label in files)
+    if known and by_pattern.is_dir() and by_pattern.resolve() != exe.parent.resolve():
+        add(by_pattern, tr("where this engine keeps saves"))
+    for folder, why, _ in located:
+        add(folder, why)
+    for folder, why in target_choices(exe, appdata):
+        add(folder, why)
+    if not choices:
+        add(by_pattern, tr("suggested for these files"))
+    return choices
+
+
 def loose_path(path, root, target):
     """Where a "files as they are" file goes below target: its path inside the archive (root), without the
     top folders named like the target ("Valheim/characters_local/a.fch" into .../Valheim gives
@@ -406,7 +477,7 @@ def install(plan_items, backup_root, label="save"):
     if not plan_items:
         return None
     backup.mkdir(parents=True)
-    manifest = {"replaced": [], "created": []}
+    manifest = {"replaced": [], "created": [], "installed": {}}
     for _src, dest, _exists in plan_items:
         if dest.exists():
             keep = backup / f"{len(manifest['replaced'])}-{dest.name}"
@@ -414,6 +485,8 @@ def install(plan_items, backup_root, label="save"):
             manifest["replaced"].append({"dest": str(dest), "backup": str(keep)})
         else:
             manifest["created"].append(str(dest))
+    for src, dest, _exists in plan_items:     # what was put there: undo keeps anything the game changed since
+        manifest["installed"][str(dest)] = _digest(src)
     (backup / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     try:
         for src, dest, _exists in plan_items:
@@ -429,17 +502,42 @@ def install(plan_items, backup_root, label="save"):
     return backup
 
 
-def _revert(manifest):
-    """Put back every file it can; returns the paths it couldn't."""
+def _digest(path):
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+    except OSError:
+        return None
+
+
+def _keep_changed(dest, manifest, keep):
+    """Before undo touches dest: when the file is no longer what the install put there (the game saved since,
+    or an old manifest that doesn't say), copy it into keep, so newer progress is never lost."""
+    dest = Path(dest)
+    if keep is None or not dest.is_file():
+        return
+    if _digest(dest) == (manifest.get("installed") or {}).get(str(dest)):
+        return
+    keep.mkdir(parents=True, exist_ok=True)
+    target, n = keep / dest.name, 1
+    while target.exists():
+        target, n = keep / f"{n}-{dest.name}", n + 1
+    shutil.copy2(dest, target)
+
+
+def _revert(manifest, keep=None):
+    """Put back every file it can; returns the paths it couldn't. keep: folder for files changed since."""
     failed = []
     for item in manifest["replaced"]:
         try:
             if not (Path(item["dest"]).is_file() and filecmp.cmp(item["backup"], item["dest"], shallow=False)):
+                _keep_changed(item["dest"], manifest, keep)
                 shutil.copy2(item["backup"], item["dest"])
         except OSError:
             failed.append(item["dest"])
     for dest in manifest["created"]:
         try:
+            _keep_changed(dest, manifest, keep)
             Path(dest).unlink(missing_ok=True)
         except NotADirectoryError:
             pass                              # it was never made
@@ -450,10 +548,15 @@ def _revert(manifest):
 
 def undo(backup):
     """Put back what an install replaced and remove what it created. Returns how many files were touched.
+    A file the game changed after the install is copied to <backup>/before-undo first.
     Raises NotRestored (and keeps the way back, to try again) when a file could not be put back."""
     backup = Path(backup)
     manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
-    failed = _revert(manifest)
+    if not (isinstance(manifest, dict) and isinstance(manifest.get("replaced"), list)
+            and isinstance(manifest.get("created"), list)
+            and all(isinstance(i, dict) and "dest" in i and "backup" in i for i in manifest["replaced"])):
+        raise ValueError(f"the way back in {backup} can't be read")
+    failed = _revert(manifest, backup / "before-undo")
     if failed:
         raise NotRestored(tr("could not put back {join}. The originals are in {backup}"
                           ).format(join=', '.join(failed), backup=backup), backup)

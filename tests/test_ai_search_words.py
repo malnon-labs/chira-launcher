@@ -17,6 +17,12 @@ def run(answer, titles):
 
 class SearchWords(unittest.TestCase):
 
+    def test_the_answer_is_read_as_utf8_whatever_the_system_uses(self):
+        with mock.patch.object(common.subprocess, "run", return_value=SimpleNamespace(stdout='{"1": ["a"]}')) as called, \
+                mock.patch.object(common.ocsetup, "run_flags", return_value=[]):
+            common._ai_json("opencode", "model", "t", "p", [{"id": "1"}], 5)
+        self.assertEqual(called.call_args[1]["encoding"], "utf-8")
+
     def test_only_titles_are_sent(self):
         _, prompt = run('{"1": ["sr"]}', [{"id": 1, "titles": ["Stardew Ridge"]}])
         self.assertEqual(json.loads(prompt[prompt.index("["):]), [{"id": 1, "titles": ["Stardew Ridge"]}])

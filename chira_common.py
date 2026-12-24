@@ -45,10 +45,14 @@ import chira_launchcore as core    # noqa: E402
 import chira_saves as saves        # noqa: E402
 import chira_saveinstall as sv    # noqa: E402
 import chira_savepaths as savepaths  # noqa: E402
+import chira_savebulk as bulk     # noqa: E402
+import chira_dupes as dupes       # noqa: E402
 import chira_mtool as mtool      # noqa: E402
 from chira_launchcore import parse_launch_options, latest_ge, wine_dir, expand_template, windows_path  # noqa: E402,F401
 from chira_theme import set_role   # noqa: E402
 from chira_log import note_error  # noqa: E402
+from chira_platform import WINDOWS  # noqa: E402
+import chira_win as win  # noqa: E402
 
 import shiboken6
 from PySide6.QtCore import Qt, QBuffer, QByteArray, QEvent, QFile, QIODevice, QItemSelectionModel, QLockFile, QObject, QPoint, QRectF, QSize, QTimer, Signal
@@ -62,6 +66,27 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QFrame, QScrollArea,
     QRadioButton, QStackedWidget,
 )
+if WINDOWS:
+    class QFileDialog(QFileDialog):
+        """Qt gives C:/Games/x; everything here compares and shows C:\\Games\\x."""
+        @staticmethod
+        def getExistingDirectory(*args, **kwargs):
+            return _native(_FileDialog.getExistingDirectory(*args, **kwargs))
+
+        @staticmethod
+        def getOpenFileName(*args, **kwargs):
+            path, chosen = _FileDialog.getOpenFileName(*args, **kwargs)
+            return _native(path), chosen
+
+        @staticmethod
+        def getSaveFileName(*args, **kwargs):
+            path, chosen = _FileDialog.getSaveFileName(*args, **kwargs)
+            return _native(path), chosen
+
+    _FileDialog = QFileDialog.__base__
+
+    def _native(path):
+        return path and str(Path(path))
 from chira_settings import P, HOME, APP_ID, APP_NAME, APP_VERSION, CONFIG_DIR, DATA_DIR, CACHE_DIR  # noqa: E402,F401  (folders: Settings)
 from chira_settings import DEFAULTS as DEFAULTS_SETTINGS  # noqa: E402,F401
 STEAM_CANDIDATES = [HOME / ".local" / "share" / "Steam", HOME / ".steam" / "steam", HOME / ".steam" / "root",
@@ -77,6 +102,8 @@ LOG_DIR = CACHE_DIR / "logs"
 
 def vr_modes():
     """VR tab choices. The runtime modes appear only when their runtime is set in Settings → Folders."""
+    if WINDOWS:
+        return [("session", tr("On, if the game uses it")), ("off", tr("Off (VR hidden from the game)"))]
     modes = [("off", tr("Off (VR hidden from the game)")),
              ("session", tr("Session default (your desktop VR setup)"))]
     if P.openvr_runtime:
@@ -123,6 +150,8 @@ NEW_GAME_DEFAULTS = {**DEFAULTS, "runtime": GE_LATEST}
 
 
 def default_runtime(protons):
+    if WINDOWS:
+        return "windows"
     """For a game whose runtime is unknown: newest GE-Proton, else the newest other Proton, else Wine."""
     return latest_ge(protons) or (sorted(protons)[-1] if protons else "wine")
 
@@ -176,7 +205,7 @@ def steam_libraries():
         if apps.is_dir():
             found.append(apps)
         try:
-            vdf = (apps / "libraryfolders.vdf").read_text(errors="ignore")
+            vdf = (apps / "libraryfolders.vdf").read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
         for path in re.findall(r'"path"\s+"([^"]+)"', vdf):
@@ -189,6 +218,8 @@ def steam_libraries():
 def find_protons():
     """Proton folders by name: custom builds (compatibilitytools.d) and Steam-installed ones in any
     Steam library, also Flatpak Steam."""
+    if WINDOWS:
+        return {}
     roots = [steam / "compatibilitytools.d" for steam in STEAM_CANDIDATES]
     roots += [apps / "common" for apps in steam_libraries()]
     seen = {}
@@ -236,7 +267,7 @@ def short_path(path):
     except ValueError:
         pass
     try:
-        return "~/" + str(path.relative_to(HOME))
+        return "~" + os.sep + str(path.relative_to(HOME))
     except ValueError:
         return str(path)
 
@@ -253,6 +284,12 @@ def child_env(extra=None):
 
 
 def open_path(path):
+    if WINDOWS:
+        try:
+            os.startfile(str(path))
+        except OSError as error:          # nothing is set to open this kind of file
+            note_error(error)
+        return
     track(subprocess.Popen(["xdg-open", str(path)], env=child_env()))
 
 
@@ -267,6 +304,15 @@ def open_private(url):
         return
     if not PRIVATE_BROWSER[0]:
         open_path(url)
+        return
+    if WINDOWS:
+        exe = win.browser_exe()
+        name = exe.stem.lower() if exe else ""
+        flag = private_flag("chromium" if name == "browser" else name)          # browser.exe: Yandex Browser
+        if flag:
+            track(subprocess.Popen([str(exe), flag, url], env=child_env()))
+        else:
+            open_path(url)
         return
     try:
         desktop = subprocess.run(["xdg-settings", "get", "default-web-browser"],
@@ -338,11 +384,17 @@ class WrapLabel(QLabel):
 # Running games: processes whose environment names a prefix
 # ----------------------------------------------------------
 
+win.games_folders = lambda: P.games_dirs
+SEEN = [win.Running()]          # Windows: the last look at what runs, for process_name() and the others below
 PREFIX_VARS = (b"WINEPREFIX=", b"STEAM_COMPAT_DATA_PATH=")
 
 
 def running_prefixes():
-    """{prefix dir (the one holding pfx/): [pids]} for this user's Wine/Proton processes."""
+    """{prefix dir (the one holding pfx/): [pids]} for this user's Wine/Proton processes. On Windows the same
+    question by game folder (chira_win.Running)."""
+    if WINDOWS:
+        SEEN[0] = win.running()
+        return SEEN[0]
     result = {}
     uid = os.getuid()
     own = os.getpid()
@@ -384,7 +436,10 @@ def play_stats(entry, long=False):
 
 
 def wine_cmdlines(running):
-    """{pid: lower-case command line with / separators} for the running Wine processes."""
+    """{pid: lower-case command line with / separators} for the running Wine processes. On Windows the program's
+    path: that already says which game it is."""
+    if WINDOWS:
+        return {pid: p.path.replace("\\", "/").lower() for pid, p in running.procs.items() if p.path}
     result = {}
     for pids in running.values():
         for pid in pids:
@@ -397,24 +452,32 @@ def wine_cmdlines(running):
 
 
 def process_start(pid):
-    """Process start time (seconds since boot), or None."""
+    """Process start time (seconds since boot; on Windows since 1970, like uptime() there), or None."""
+    if WINDOWS:
+        proc = SEEN[0].procs.get(pid)
+        return proc.created if proc else None
     try:
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
         return int(fields[19]) / os.sysconf("SC_CLK_TCK")
     except (OSError, IndexError, ValueError):
         return None
 
 
 def uptime():
+    if WINDOWS:
+        return time.time()
     try:
-        return float(Path("/proc/uptime").read_text().split()[0])
+        return float(Path("/proc/uptime").read_text(encoding="utf-8").split()[0])
     except (OSError, ValueError):
         return None
 
 
 def process_name(pid):
+    if WINDOWS:
+        proc = SEEN[0].procs.get(pid)
+        return proc.name if proc else ""
     try:
-        return Path(f"/proc/{pid}/comm").read_text().strip()
+        return Path(f"/proc/{pid}/comm").read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 
@@ -630,8 +693,13 @@ def track(proc):
 
 def reap_children():
     """Collect finished children (called every 2 s by the running check). A finished Proton/wineserver or
-    xdg-open stayed a zombie until the launcher quit, because nothing waited for it."""
-    CHILDREN[:] = [p for p in CHILDREN if p.poll() is None]
+    xdg-open stayed a zombie until the launcher quit, because nothing waited for it. A child with an `on_exit`
+    gets it called with the exit code."""
+    done = [p for p in CHILDREN if p.poll() is not None]
+    CHILDREN[:] = [p for p in CHILDREN if p not in done]
+    for proc in done:
+        if getattr(proc, "on_exit", None):
+            proc.on_exit(proc.returncode)
 
 
 def guard_wheel(root):
@@ -749,6 +817,8 @@ def ai_env():
     env = child_env()
     for key in [k for k in env if k.startswith("OPENCODE_")]:
         env.pop(key)
+    if WINDOWS:
+        env.update(USERPROFILE=str(AI_HOME))
     env.update(HOME=str(AI_HOME), XDG_CONFIG_HOME=str(AI_HOME / ".config"),
                XDG_DATA_HOME=str(AI_HOME / ".local" / "share"), XDG_STATE_HOME=str(AI_HOME / ".local" / "state"),
                XDG_CACHE_HOME=str(AI_HOME / ".cache"), OPENCODE_DISABLE_CLAUDE_CODE="1",
@@ -766,7 +836,7 @@ def prepare_ai_dir(webfetch=True):
     cfg = json.loads(json.dumps(AI_CONFIG))
     if not webfetch:
         cfg["permission"]["webfetch"] = "ask"
-    (folder / "opencode.json").write_text(json.dumps(cfg, indent=2))
+    (folder / "opencode.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     return folder
 AI_PROMPT = """A Windows game fails to start or crashes on Linux when launched \
 through Proton/Wine from a custom launcher (not Steam: Steam paths like ~/steam-<appid>.log or \
@@ -800,6 +870,32 @@ Diagnosis from the logs:
 {report}
 """
 
+if WINDOWS:
+    AI_PROMPT = """A Windows game fails to start or crashes on Windows when started from a custom launcher (not \
+Steam). Search the web (PCGamingWiki, GitHub issues, Reddit, Steam discussions, forums) for these errors and this \
+game, then answer.
+
+Answer in this format, short, in Markdown:
+**Most likely cause:** one or two sentences, and say how sure you are.
+**Try in this order:** numbered steps. For each give the exact thing to change: a launch-options string in Steam \
+style (e.g. `%command% -dx11`), a runtime from Microsoft to install, a compatibility setting, or a file to fix.
+**Sources:** the links you actually used.
+Do not invent fixes; if the evidence is thin, say so.
+
+How this launcher works (write your steps in terms of these controls):
+- "Launch options" field, saved per game, Steam style: `KEY=value ... %command% -game -args`.
+- A "Japanese locale" checkbox, which starts the game through Locale Emulator. A VR choice per game.
+- Saves & tools > Install runtimes: Microsoft's pages for Visual C++, DirectX 9 and .NET, and the RPG Maker RTPs.
+- Diagnose re-reads the logs after each launch, so "launch again and check the log" is easy.
+Rules: prefer changes to this game only. Never suggest turning off antivirus or User Account Control, downloading \
+single DLL files, or editing the registry. Use only the facts given below.
+
+{context}
+
+Diagnosis from the logs:
+{report}
+"""
+
 ANSI_RX = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 TITLE_VERSION = 2       # bump to look titles up again (2: DLsite page titles, AI for romaji)
@@ -826,7 +922,8 @@ def _ai_json(opencode, model, run_title, prompt, items, timeout):
     try:
         proc = subprocess.run([opencode, "run", *ocsetup.run_flags(opencode), "--title", run_title,
                                "-m", model, prompt], cwd=str(folder), capture_output=True, text=True,
-                              errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=ai_env())
+                              encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+                              env=ai_env(), **win.no_window())
     except subprocess.TimeoutExpired:          # its own message holds the whole command, titles included
         raise RuntimeError(tr("no answer after {timeout} s").format(timeout=timeout)) from None
     out = ANSI_RX.sub("", proc.stdout)
@@ -1001,6 +1098,12 @@ WINETRICKS_SETS = {
     "vc_old": ("Visual C++ 2005–2013", ["vcrun2005", "vcrun2008", "vcrun2010", "vcrun2012", "vcrun2013"]),
     "jpfonts": (QT_TR_NOOP("Japanese / CJK fonts"), ["cjkfonts"]),
 }
+
+
+# Windows: Microsoft's own pages for what old and new games ask for
+RUNTIME_PAGES = (("Visual C++ 2005–2022", "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"),
+                 ("DirectX 9 (d3dx9, xinput, xaudio)", "https://www.microsoft.com/download/details.aspx?id=8109"),
+                 (".NET Framework 3.5 / 4.8", "https://dotnet.microsoft.com/download/dotnet-framework"))
 
 
 def download_rtp(key):

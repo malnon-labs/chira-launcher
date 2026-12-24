@@ -29,7 +29,9 @@ from pathlib import Path
 from chira_i18n import tr  # noqa: E402
 import chira_covers as covers
 from chira_library import GENERIC_NAMES, GENERIC_EXES
+from chira_platform import WINDOWS
 from chira_settings import CACHE_DIR
+import chira_win as win
 
 MANIFEST_URL = "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/master/data/manifest.yaml"
 MANIFEST_LABEL = "Ludusavi manifest"            # name in Settings → Sites searched (save games)
@@ -239,6 +241,8 @@ def prefix_places(appdata):
     home = appdata.parent
     drive_c = home.parent.parent
     docs = next((home / d for d in ("Documents", "My Documents") if (home / d).is_dir()), home / "Documents")
+    if WINDOWS and appdata == Path.home() / "AppData":
+        docs = win.documents()
     return {"<winAppData>": appdata / "Roaming", "<winLocalAppData>": appdata / "Local",
             "<winLocalAppDataLow>": appdata / "LocalLow", "<winDocuments>": docs, "<home>": home,
             "<winPublic>": drive_c / "users" / "Public", "<winProgramData>": drive_c / "ProgramData",
@@ -468,6 +472,8 @@ def crawl(exe, appdata, names=(), limit=CRAWL_LIMIT):
     seen = 0
     for root, depth in roots:
         in_game = root == exe.parent
+        if WINDOWS:
+            seen = 0             # the whole user's AppData, not a prefix's: one big folder must not use it all up
         for dirpath, dirs, files in os.walk(root):
             seen += 1 + len(files)
             if seen > limit:
@@ -490,7 +496,7 @@ def crawl(exe, appdata, names=(), limit=CRAWL_LIMIT):
                     continue
                 score += 4
             why = (tr("save files") if save_files else tr("a folder named like saves")) + \
-                  (tr(" in the game folder") if in_game else tr(" in the prefix"))
+                  (tr(" in the game folder") if in_game else (tr(" in your user folder") if WINDOWS else tr(" in the prefix")))
             if score > 0:
                 found[here] = (score, _mtime(here), why)
     ranked = sorted(found.items(), key=lambda kv: (-kv[1][0], -kv[1][1]))

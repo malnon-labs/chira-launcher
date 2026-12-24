@@ -10,14 +10,20 @@ import os
 import shutil
 from pathlib import Path
 
+from chira_platform import WINDOWS
+
 APP_ID = "chira"                  # folder names under ~/.config, ~/.local/share, ~/.cache; desktop file chira.desktop
 APP_NAME = "Chira Launcher"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 OLD_IDS = ()   # earlier folder ids, newest first, moved to APP_ID once at start-up (none since the public release)
 HOME = Path.home()
 
 
 def app_dirs(app_id):
+    if WINDOWS:          # settings roam with the user; covers, downloads and logs stay on this PC
+        roaming = Path(os.environ.get("APPDATA") or HOME / "AppData" / "Roaming")
+        local = Path(os.environ.get("LOCALAPPDATA") or HOME / "AppData" / "Local")
+        return {"config": roaming / app_id, "data": local / app_id, "cache": local / app_id / "cache"}
     return {"config": HOME / ".config" / app_id, "data": HOME / ".local" / "share" / app_id,
             "cache": HOME / ".cache" / app_id}
 
@@ -30,7 +36,10 @@ SETTINGS_FILE = CONFIG_DIR / "settings-v2.json"
 def _lock_held(config_dir):
     """True when a running launcher still holds the lock in config_dir (QLockFile: pid on the first line)."""
     try:
-        pid = int((config_dir / "launcher.lock").read_text().split()[0])
+        pid = int((config_dir / "launcher.lock").read_text(encoding="utf-8").split()[0])
+        if WINDOWS:                 # there os.kill(pid, 0) would end the program
+            import chira_win
+            return pid in chira_win.processes()
         os.kill(pid, 0)
         return pid != os.getpid()
     except (OSError, ValueError, IndexError):
@@ -70,6 +79,7 @@ DEFAULTS = {
     "unity_tools_dir": str(DATA_DIR / "unity-tools"),     # BepInEx / XUnity packages
     "openvr_runtime": "",          # VR tab "OpenVR game" mode: an OpenVR runtime folder (xrizer, OpenComposite)
     "openxr_runtime_json": "",     # VR tab "OpenXR game" modes: an OpenXR runtime .json (e.g. a WiVRn build)
+    "locale_emulator": "",         # Windows: LEProc.exe of Locale Emulator, for the Japanese locale checkbox
     "setup_done": False,           # the first-run wizard has run
 }
 
@@ -146,6 +156,11 @@ class Settings:
     @property
     def openxr_runtime_json(self):
         p = self._path(self.data["openxr_runtime_json"])
+        return p if p and p.is_file() else None
+
+    @property
+    def locale_emulator(self):
+        p = self._path(self.data["locale_emulator"])
         return p if p and p.is_file() else None
 
 

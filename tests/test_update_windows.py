@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from _env import HOME
+from _env import HOME, linux_only
 from PySide6.QtWidgets import QApplication
 
 app = QApplication.instance() or QApplication([])
@@ -35,7 +35,7 @@ class Windows(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def window(self, appimage=None):
-        patch = mock.patch.object(ui.update, "running_appimage", return_value=appimage)
+        patch = mock.patch.object(ui.update, "running_app", return_value=appimage)
         patch.start()
         self.addCleanup(patch.stop)
         dialog = ui.UpdateDialog(None)
@@ -67,6 +67,20 @@ class Windows(unittest.TestCase):
             dialog = self.window(Path("/x.AppImage"))
         self.assertEqual(dialog.go.text(), "Open release page")
 
+    @unittest.skipUnless(ui.WINDOWS, "Windows only")
+    def test_download_then_install(self):
+        setup = HOME / "Chira-setup.exe"
+        dialog = self.window(HOME / "chira.exe")
+        with mock.patch.object(ui.update, "fetch_setup", return_value=setup) as fetch, \
+                mock.patch.object(ui.update, "remember_new"):
+            dialog.go.click()
+        self.assertEqual(fetch.call_args[0][0], RELEASE)
+        self.assertIsNone(dialog.restart_path)
+        self.assertEqual(dialog.go.text(), "Install and restart")
+        dialog.go.click()
+        self.assertEqual(dialog.restart_path, setup)
+
+    @linux_only
     def test_download_then_restart(self):
         appimage = HOME / "C.AppImage"
         dialog = self.window(appimage)

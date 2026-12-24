@@ -1,7 +1,7 @@
 """Arrow-key / controller navigation: the direction choice, the pad reader, device detection."""
 import unittest
 
-from _env import HOME  # noqa: F401  (sets HOME first)
+from _env import HOME, linux_only  # noqa: F401  (sets HOME first)
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtWidgets import QApplication, QGridLayout, QLineEdit, QPushButton, QWidget
 
@@ -115,6 +115,7 @@ class Pads(unittest.TestCase):
 
 class GamepadThread(unittest.TestCase):
 
+    @linux_only
     def test_one_error_does_not_switch_the_gamepad_off(self):
         import threading
         from unittest import mock

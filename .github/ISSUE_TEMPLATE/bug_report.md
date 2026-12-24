@@ -11,7 +11,7 @@ What you did, what you expected, what happened instead.
 - Chira version (About tab):
 - Linux distribution and desktop:
 - Installed from: AppImage / source
-- Game engine and Proton/Wine build (Game tab):
+- Game engine and Proton/Wine build (the game's Launch settings tab):
 
 **Log**
 The game's log from `~/.cache/chira/logs/` (look it over first: it can contain folder names), or the

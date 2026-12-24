@@ -2,7 +2,7 @@
 import unittest
 from unittest import mock
 
-from _env import HOME  # noqa: F401
+from _env import HOME, linux_only  # noqa: F401
 from PySide6.QtWidgets import QApplication
 
 app = QApplication.instance() or QApplication([])
@@ -70,14 +70,23 @@ class RestartAfterUpdate(Base):
             self.w.check_updates()
         return close
 
+    @linux_only
     def test_restarts_into_the_new_version(self):
         self.updated().assert_called_once()
         self.assertEqual(self.w.restart_into, ["/apps/Chira.AppImage"])
 
     def test_update_restart_waits_for_a_running_game(self):
         self.w.play_now = {"/games/a.exe": 1}
-        self.updated().assert_not_called()
+        with mock.patch.object(launcher, "WINDOWS", False):
+            self.updated().assert_not_called()
         self.assertFalse(self.w.restart_into)
+
+    def test_on_windows_the_installer_waits_until_chira_is_closed(self):
+        self.w.play_now = {"/games/a.exe": 1}
+        with mock.patch.object(launcher, "WINDOWS", True):
+            self.updated().assert_not_called()
+        self.assertEqual(self.w.restart_into[0], "/apps/Chira.AppImage")
+        self.assertNotIn("/RELAUNCH=1", self.w.restart_into)
 
 
 if __name__ == "__main__":

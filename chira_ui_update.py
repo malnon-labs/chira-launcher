@@ -5,6 +5,36 @@ from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 from chira_icons import set_icon
 import chira_update as update
 
+NOTES_FILE = CACHE_DIR / "releases.json"          # the last check's notes, for offline
+WHATS_NEW_FILE = DATA_DIR / "whats-new.json"      # an installed update's notes, shown once after the restart
+
+
+def release_notes(releases):
+    """Every release's notes as Markdown, the installed version marked."""
+    installed = tr("installed")
+    return "\n\n".join(f"## {r['version']} — {r.get('date', '')}"
+                        + (f" · {installed}" if r["version"] == APP_VERSION else "")
+                        + f"\n\n{r.get('notes', '')}" for r in releases)
+
+
+class WhatsNewDialog(QDialog):
+    """Shown once at the first start after an update from Check for updates: that version's notes."""
+
+    def __init__(self, parent, release):
+        super().__init__(parent)
+        self.setWindowTitle(tr("What’s new in {version}").format(version=release.get("version", "")))
+        self.resize(560, 480)
+        box = QVBoxLayout(self)
+        box.addWidget(set_role(QLabel(tr("Chira was updated to {version}.").format(
+            version=release.get("version", ""))), "title"))
+        self.notes = QTextBrowser()
+        self.notes.setOpenExternalLinks(True)
+        self.notes.setMarkdown(release.get("notes") or tr("This version has no notes."))
+        box.addWidget(self.notes, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        box.addWidget(buttons)
+
 
 def _buttons(dialog, box, *go):
     row = QHBoxLayout()
@@ -42,7 +72,7 @@ class UpdateDialog(QDialog):
         names.setSpacing(2)
         names.addStretch(1)
         names.addWidget(set_role(QLabel(APP_NAME), "title"))
-        how = tr("AppImage") if update.running_appimage() else tr("running from source")
+        how = (tr("installed") if WINDOWS else tr("AppImage")) if update.running_app() else tr("running from source")
         names.addWidget(set_role(QLabel(tr("Version {version} · {how}").format(version=APP_VERSION, how=how)),
                                  "muted"))
         names.addStretch(1)
@@ -82,19 +112,22 @@ class UpdateDialog(QDialog):
             return
         if isinstance(releases, Exception) or not releases:
             why = releases if isinstance(releases, Exception) else tr("no release is published yet")
-            self.say(tr("Could not check: {release}").format(release=why), "error")
+            text = tr("Could not check: {release}").format(release=why)
+            kept, saved = update.kept_notes(NOTES_FILE)
+            if kept:
+                self.notes.setMarkdown(release_notes(kept))
+                text += "\n" + tr("The notes below are from the last check ({date}).").format(date=saved)
+            self.say(text, "error")
             return
-        installed = tr("installed")
-        self.notes.setMarkdown("\n\n".join(
-            f"## {r['version']} — {r['date']}" + (f" · {installed}" if r["version"] == APP_VERSION else "")
-            + f"\n\n{r['notes']}" for r in releases))
+        update.keep_notes(releases, NOTES_FILE)
+        self.notes.setMarkdown(release_notes(releases))
         release = releases[0]
         if not update.newer(release["version"]):
             self.say(tr("Chira {app_version} is the newest version.").format(app_version=APP_VERSION))
             return
         text = tr("Version {version} is out (you have {app_version})."
                ).format(version=release['version'], app_version=APP_VERSION)
-        app = update.running_appimage()
+        app = update.running_app()
         if app and release["url"] and release["sha256_url"]:
             self.offer(tr("Download and install"), "download", lambda: self.download(release, app))
         else:
@@ -117,6 +150,11 @@ class UpdateDialog(QDialog):
             if not alive(self):
                 return
             self.bar.hide()
+            if WINDOWS and not isinstance(result, Exception):
+                self.say(tr("Version {version} is downloaded and checked. Chira closes, installs it and starts again."
+                            ).format(version=release["version"]))
+                self.offer(tr("Install and restart"), "refresh-cw", lambda: self.restart(result))
+                return
             if isinstance(result, Exception):
                 self.say(tr("The update did not finish: {result}").format(result=result), "error")
                 self.offer(tr("Try again"), "download", lambda: self.download(release, app))
@@ -124,7 +162,14 @@ class UpdateDialog(QDialog):
             self.say(tr("Version {version} is installed. The old one is kept as {name}.old."
                         ).format(version=release['version'], name=app.name))
             self.offer(tr("Restart now"), "refresh-cw", lambda: self.restart(app))
-        bridge().run(lambda: update.install(release, app, progress, lambda: self.cancel_flag), finished)
+        def work():          # the notes are kept here: the window may be closed before the download ends
+            if WINDOWS:
+                setup = update.fetch_setup(release, CACHE_DIR / "update", progress, lambda: self.cancel_flag)
+                update.remember_new(release, WHATS_NEW_FILE)
+                return setup
+            update.install(release, app, progress, lambda: self.cancel_flag)
+            update.remember_new(release, WHATS_NEW_FILE)
+        bridge().run(work, finished)
 
     def show_progress(self, done, total):
         if alive(self) and total:

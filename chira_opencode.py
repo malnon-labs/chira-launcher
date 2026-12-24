@@ -18,6 +18,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import chira_win as win
 from chira_settings import APP_ID, CACHE_DIR, DATA_DIR  # noqa: E402,F401
 
 HOME = Path.home()
@@ -38,7 +39,9 @@ def own_binary():
 
 def find():
     """Path of a usable opencode, preferring one the user installed themselves."""
-    for candidate in (shutil.which("opencode"), HOME / ".opencode" / "bin" / EXE_NAME,
+    # on Windows only a real .exe: npm's opencode.cmd hands the prompt to cmd.exe, which cuts it at the first line
+    # end and would run what follows a quote and an & in a log line
+    for candidate in (shutil.which(EXE_NAME), HOME / ".opencode" / "bin" / EXE_NAME,
                       HOME / ".local" / "bin" / EXE_NAME, own_binary()):
         if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
@@ -53,7 +56,7 @@ def run_flags(binary):
     if binary not in _flags:
         try:
             help_text = subprocess.run([binary, "run", "--help"], capture_output=True, text=True,
-                                       errors="replace", timeout=30).stdout
+                                       errors="replace", timeout=30, **win.no_window()).stdout
         except (OSError, subprocess.TimeoutExpired):
             help_text = ""
         flags = ["--archived"] if "--archived" in help_text else []
@@ -73,7 +76,7 @@ def asset_name():
     target = f"{os_name}-{arch}"
     if arch == "x64" and os_name == "linux":
         try:
-            if not re.search(r"\bavx2\b", Path("/proc/cpuinfo").read_text()):
+            if not re.search(r"\bavx2\b", Path("/proc/cpuinfo").read_text(encoding="utf-8")):
                 target += "-baseline"           # older CPUs
         except OSError:
             pass
@@ -111,7 +114,7 @@ def newest_release():
 
 def own_version():
     try:
-        return (OWN_DIR / "VERSION").read_text().strip()
+        return (OWN_DIR / "VERSION").read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 
@@ -177,7 +180,7 @@ def install(progress=lambda text, done, total: None, cancelled=lambda: False):
         target = staged / EXE_NAME
         shutil.move(str(binary), target)
         target.chmod(0o755)
-        (staged / "VERSION").write_text(release.get("tag_name", "") + "\n")
+        (staged / "VERSION").write_text(release.get("tag_name", "") + "\n", encoding="utf-8")
         old = OWN_DIR.with_name(OWN_DIR.name + ".old")
         if old.exists():
             shutil.rmtree(old)

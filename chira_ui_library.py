@@ -18,6 +18,7 @@ CARD_COVER_W, CARD_COVER_H = 3, 2     # cover shape on cards (most covers are 4:
 CARD_PAD = CARD_MX    # kept for callers: the smallest card is the cover width + 2 * CARD_PAD
 CARD_ROLE = Qt.UserRole + 1     # dict with what a card shows (title, sub, badges)
 ICON_ROLE = Qt.UserRole + 2     # (width, height, fill) of the row's cover, decoded when it is first painted
+FOLDER_ROLE = Qt.UserRole + 3   # a folder header's group (library sorted by folder)
 STATUS_COLOURS = {"playing": None, "completed": "#3fb36b", "dropped": "#8a8a8a"}
 HOVER_MS = 120
 
@@ -930,6 +931,8 @@ class LibraryMixin:
             if group is not None:
                 header = QListWidgetItem(f"{group}   ({len(members)})")
                 header.setFlags(Qt.NoItemFlags)
+                if sort == "folder":
+                    header.setData(FOLDER_ROLE, group)        # right-click: the folder's menu
                 header.setFont(bold)
                 header.setForeground(self.palette().highlight())
                 if cards:                                  # a full-width row between the card rows
@@ -1002,6 +1005,14 @@ class LibraryMixin:
         self.notes_edit.setPlainText(entry.get("notes", "") if entry else "")
         self.notes_edit.blockSignals(False)
         self.update_play_info()
+
+    def reload_review(self):
+        """Show the current game's rating and notes again after they changed underneath (Find duplicate
+        games); the notes typed were saved before that, so the editor's old text must not be saved back."""
+        if hasattr(self, "notes_timer"):
+            self.notes_timer.stop()
+        self.notes_game = None
+        self.load_review()
 
     def update_play_info(self):
         entry = self.review_entry()
@@ -1409,7 +1420,13 @@ class LibraryMixin:
         def work():
             existing = sorted({str(f) for f in folders.values() if os.path.isdir(f)})
             born = {}
-            if existing:
+            if WINDOWS:
+                for folder in existing:
+                    try:
+                        born[folder] = int(os.stat(folder).st_birthtime)
+                    except (OSError, AttributeError):
+                        pass
+            elif existing:
                 try:
                     out = subprocess.run(["stat", "--printf", "%W %Y %n\\0", "--", *existing],
                                          capture_output=True, text=True, timeout=20).stdout
@@ -1512,9 +1529,23 @@ class LibraryMixin:
             self.select_game(path)
             self.launch_game()
 
+    def header_group(self, item):
+        """The library folder (group) a header row in the "folder" sort stands for, else None."""
+        return item.data(FOLDER_ROLE) if item is not None else None
+
+    def folder_menu(self, group):
+        """Right-click on a folder's name (library sorted by folder)."""
+        menu = QMenu(self)
+        menu.addAction(menu_icon("save"), tr("Get saves for this folder…"), lambda: self.get_all_saves(group))
+        return menu
+
     def library_menu(self, position):
         item = self.library_list.itemAt(position)
         path = item.data(Qt.UserRole) if item else None
+        group = self.header_group(item)
+        if not path and group is not None:
+            self.folder_menu(group).exec(self.library_list.viewport().mapToGlobal(position))
+            return
         if not path:
             return
         entry = self.library.get(path)
@@ -1785,7 +1816,7 @@ class LibraryMixin:
         self.set_status(tr("Looking up the site title for {name}…").format(name=entry['name']), "info")
         self.auto_covers([entry], force=True)
 
-    def remove_entries(self, entries, ask=True):
+    def remove_entries(self, entries, ask=True, before=None):
         """Remove games from the library (covers stay, so re-adding a game brings its cover back). Library ⋯ →
         Undo remove puts them back with ratings, notes and play time. The files stay unless the user ticks
         "Delete the game files" (moved to the trash; see delete_game_files)."""
@@ -1816,6 +1847,8 @@ class LibraryMixin:
             box.deleteLater()
             if not agreed:
                 return
+        if before is not None:
+            before()                       # (Find duplicate games: the merge, only once the user agreed)
         if not self.library.archive(entries):
             self.set_status(tr("Nothing removed: the history file can't be written"), "bad")
             return
@@ -1901,10 +1934,16 @@ class LibraryMixin:
         back = self.library.undo
         if not back:
             return
-        restored = []
+        self.save_notes()
+        restored, warnings = [], []
         for e in back:
             if e["path"] in self.library.games:      # added again meanwhile: keep the newer entry
                 continue
+            merged = e.pop("merged_into", None)      # removed by Find duplicate games: take back what moved
+            if isinstance(merged, dict):
+                e, warning = self.unmerge(e, merged)
+                if warning:
+                    warnings.append(warning)
             self.library.games[e["path"]] = e
             self.library.removed.discard(e["path"])
             restored.append(e["path"])
@@ -1914,7 +1953,30 @@ class LibraryMixin:
         self.undo_action.setEnabled(False)
         self.refresh_library()
         self.fill_game_combo_keep()
-        self.set_status(tr("Restored {count} game{s}").format(count=len(back), s='s' * (len(back) > 1)), "ok")
+        self.reload_review()                         # the shown game may have taken back its notes
+        if warnings:
+            self.set_status(" · ".join(warnings), "warn")
+        else:
+            self.set_status(tr("Restored {count} game{s}").format(count=len(back), s='s' * (len(back) > 1)), "ok")
+
+    def unmerge(self, entry, merged):
+        """Undo remove of a duplicate: when the kept copy is as the merge left it, both go back to before;
+        else (played since) the removed copy comes back without what moved, which stays on the kept copy.
+        Returns (the entry to put back, a warning or None)."""
+        kept = self.library.games.get(merged.get("path"))
+        fields = lambda e: {k: e.get(k) for k in lib.KEPT_FIELDS}       # noqa: E731
+        if kept is not None and fields(kept) == merged.get("after") and isinstance(merged.get("before"), dict) \
+                and isinstance(merged.get("gone"), dict):
+            for k in lib.KEPT_FIELDS:                # only what the merge changed (a rename since stays)
+                if k in merged["before"]:
+                    kept[k] = merged["before"][k]
+                else:
+                    kept.pop(k, None)
+            return merged["gone"], None
+        if kept is not None:
+            return entry, tr("{name} was played since: the rating, notes and play time stay on it").format(
+                name=kept["name"])
+        return entry, None
 
     def save_cover(self, entry, data):
         try:
@@ -2387,9 +2449,10 @@ class LibraryMixin:
             self.refresh_library()
             self.fill_game_combo_keep()
             self.on_game_changed()
-            self.set_status(tr("{name} now points to {short_path} (rating, notes, settings, cover and prefix "
-                               "kept)"
-                            ).format(name=entry['name'], short_path=short_path(path)), "ok")
+            self.set_status((tr("{name} now points to {short_path} (rating, notes, settings and cover kept)")
+                             if WINDOWS else
+                             tr("{name} now points to {short_path} (rating, notes, settings, cover and prefix "
+                                "kept)")).format(name=entry['name'], short_path=short_path(path)), "ok")
 
     def scan_and_add(self, folders):
         """Scan one folder or a list of folders; one window lists what was found in all of them."""

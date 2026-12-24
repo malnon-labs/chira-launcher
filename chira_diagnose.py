@@ -10,6 +10,7 @@ Runnable on its own:  python3 chira_diagnose.py <game.exe> <prefix-dir> [engine]
 import os
 import functools
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,10 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+import chira_win as win
+import chira_windiag as windiag
 from chira_i18n import QT_TR_NOOP  # noqa: E402
+from chira_platform import WINDOWS
 from chira_settings import APP_ID, CACHE_DIR, DATA_DIR  # noqa: E402,F401
 
 HOME = Path.home()
@@ -38,6 +42,8 @@ DLL_ADVICE = [
     (r"d3dcompiler_\d+", QT_TR_NOOP("winetricks d3dcompiler_47 (and d3dcompiler_43).")),
     (r"xinput1_\d|xinput9_1_0", QT_TR_NOOP("winetricks xinput.")),
     (r"x3daudio|xaudio2_\d|xapofx", QT_TR_NOOP("winetricks xact (older games) or xaudio2_7.")),
+    (r"mfc42", QT_TR_NOOP("Visual C++ 6 runtime missing: winetricks mfc42 (vcrun6 has it too).")),     # not in vcrun2022
+    (r"msvcp60", QT_TR_NOOP("Visual C++ 6 runtime missing: winetricks vcrun6.")),
     (r"msvcp\d+|msvcr\d+|vcruntime\d+|vcomp\d+|concrt\d+|mfc\d+|ucrtbase|api-ms-win-crt",
      QT_TR_NOOP("Visual C++ runtime missing: winetricks vcrun2022 (or the year the game needs, e.g. vcrun2010).")),
     (r"mscoree|mscorlib|clr", QT_TR_NOOP(".NET Framework missing: winetricks dotnet48 (or the version the game asks for).")),
@@ -50,6 +56,25 @@ DLL_ADVICE = [
     (r"quartz|qedit|wmvcore|mfplat|mf\.dll|mfreadwrite", (QT_TR_NOOP("Video/media components: try GE-Proton (better "
                                                             "codecs), or winetricks quartz / mf."))),
 ]
+
+# Unity and Unreal have their own flag for DirectX 11: general advice names both, and for_engine() picks the right one
+DEVICE_LOST = QT_TR_NOOP("Try DX11 instead of DX12 (launch options, Unity: '-force-d3d11', Unreal: '-dx11'), lower "
+                         "settings, or another Proton.")
+NO_DX12 = QT_TR_NOOP("Try DirectX 11 in launch options (Unity: '-force-d3d11', Unreal: '-dx11').")
+BY_ENGINE = {               # general advice: (for Unity, for Unreal)
+    windiag.GPU: (windiag.GPU_UNITY, windiag.GPU_UNREAL),
+    DEVICE_LOST: (QT_TR_NOOP("Try DX11 instead of DX12 ('-force-d3d11' in launch options), lower settings, or another "
+                             "Proton."),
+                  QT_TR_NOOP("Try DX11 instead of DX12 ('-dx11' in launch options), lower settings, or another Proton.")),
+    NO_DX12: (QT_TR_NOOP("Try '-force-d3d11' in launch options."),
+              QT_TR_NOOP("Try '-dx11' (or '-d3d11') in launch options.")),
+}
+
+
+def for_engine(advice, engine):
+    unity, unreal = BY_ENGINE.get(advice, (advice, advice))
+    return unity if engine.startswith("Unity") else unreal if engine.startswith("Unreal") else advice
+
 
 PATTERNS = [
     # ---- Wine / Proton ----
@@ -78,12 +103,11 @@ PATTERNS = [
      QT_TR_NOOP("Usually raised by the C++ runtime on a fatal error: check engine logs, try winetricks vcrun2022."),
      "possible"),
     (r"VK_ERROR_DEVICE_LOST|DXVK: Device lost|vkd3d.*[Dd]evice lost|Lost device",
-     QT_TR_NOOP("GPU device lost (graphics driver crash)"), (QT_TR_NOOP("Try DX11 instead of DX12 ('-dx11' in launch options), "
-        "lower settings, or another Proton.")), "known"),
+     QT_TR_NOOP("GPU device lost (graphics driver crash)"), DEVICE_LOST, "known"),
     (r"vkCreateInstance failed|DXVK: Failed to create Vulkan instance|No Vulkan (devices|adapters)",
      QT_TR_NOOP("Vulkan is not working"), QT_TR_NOOP("Check the NVIDIA driver / 32-bit Vulkan libraries (vulkan-loader.i686)."), "known"),
     (r"D3D12CreateDevice failed|DXGI_ERROR_UNSUPPORTED|vkd3d.*Failed to create device",
-     QT_TR_NOOP("DirectX 12 could not start"), QT_TR_NOOP("Try '-dx11' (or '-d3d11') in launch options."), "known"),
+     QT_TR_NOOP("DirectX 12 could not start"), NO_DX12, "known"),
     (r"EasyAntiCheat|EAC.*(failed|error|not installed)|BattlEye|BEService",
      QT_TR_NOOP("Anti-cheat in the game"), (QT_TR_NOOP("Online anti-cheat usually blocks Linux. Look for an offline / no-EAC launch "
         "option or start the game's non-EAC exe.")), "possible"),
@@ -238,7 +262,7 @@ def might_match(rx, text):
 def launch_time(game_log):
     """Start time written in the launcher's log header, else its mtime."""
     try:
-        with open(game_log, errors="ignore") as f:
+        with open(game_log, encoding="utf-8", errors="ignore") as f:
             first = f.readline()
         m = re.match(r"# (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", first)
         if m:
@@ -261,6 +285,8 @@ def _newer(paths, since, limit=4):
 
 
 def _users(prefix):
+    if WINDOWS:
+        return [HOME]
     users = Path(prefix) / "pfx" / "drive_c" / "users"
     try:
         return [u for u in users.iterdir() if u.is_dir() and u.name != "Public"]
@@ -272,6 +298,46 @@ def proton_log_dir(game_log):
     """Each game's Proton log lives in its own folder (Proton always names it steam-<id>.log)."""
     game_log = Path(game_log)
     return game_log.parent / re.sub(r"(\.prev)?\.log$", "", game_log.name)
+
+
+def _plain(name):
+    """A program's or folder's name without spaces, signs, Unreal's build suffix or a version, for comparing."""
+    name = re.sub(r"[-_ ](win(32|64)|shipping|x64|x86)\b.*", "", name, flags=re.I)
+    return "".join(c for c in name.lower() if c.isalnum())
+
+
+COMMON_NAMES = {"game", "games", "bin", "binaries", "win32", "win64", "windows", "launcher", "start", "nw", "x64", "x86",
+                "downloads", "desktop", "documents", "programs", "common", "steamapps", "programfiles", "temp"}
+
+
+def own_logs(paths, data, exe):
+    """Windows: those logs in the user's AppData that are this game's. There every program has its logs, so the
+    folder must carry the game's name: its exe, its own folders or what Unity's app.info says."""
+    exe = Path(exe)
+    names = {_plain(exe.stem)}
+    for parent in list(exe.parents)[:4]:
+        if parent == HOME or parent == parent.parent or win._wide(parent):
+            break
+        names.add(_plain(parent.name))
+    try:
+        info = (exe.parent / f"{exe.stem}_Data" / "app.info").read_text(encoding="utf-8", errors="replace")
+        names.update(_plain(x) for x in info.splitlines()[1:2])
+    except OSError:
+        pass
+    names -= COMMON_NAMES | {""}
+
+    def same(folder):
+        folder = _plain(folder)
+        return any(folder == n or (min(len(folder), len(n)) >= 5 and folder not in COMMON_NAMES
+                                   and (folder in n or n in folder)) for n in names)
+    # LocalLow/<company>/<product>/…, Roaming/Godot/app_userdata/<name>/…, Local/<name>/…
+    place = {"LocalLow": 2, "Roaming": 3, "Local": 1}
+    out = []
+    for path in paths:
+        parts = path.relative_to(data).parts
+        if len(parts) > place[parts[0]] and same(parts[place[parts[0]]]):
+            out.append(path)
+    return out
 
 
 def find_logs(exe, prefix, game_log):
@@ -313,7 +379,8 @@ def find_logs(exe, prefix, game_log):
                         "Local/*/Saved/Logs/*.log", "Local/*/Saved/Crashes/*/CrashContext.runtime-xml",
                         "Roaming/Godot/app_userdata/*/logs/*.log", "Local/*/*.log"):
             try:
-                found.extend(data.glob(pattern))
+                paths = list(data.glob(pattern))
+                found.extend(own_logs(paths, data, exe) if WINDOWS else paths)
             except OSError:
                 pass
     for p in _newer(found, since, 4):
@@ -389,10 +456,26 @@ def debug_message(line):
     return "Debug message: " + msg.split("\\n at ")[0].replace("\\n", " ").rstrip('"')
 
 
+def _scan_events(path, limit):
+    """grep_events without grep (Windows): the same lines, read by Python."""
+    events, offset, rx = [], 0, re.compile(FATAL_GREP.encode())
+    try:
+        with open(path, "rb") as f:
+            for number, line in enumerate(f, 1):
+                if rx.search(line):
+                    events.append((number, offset, line.decode("utf-8", "replace").rstrip("\r\n")))
+                    if len(events) >= limit:
+                        break
+                offset += len(line)
+    except OSError:
+        pass
+    return events
+
+
 def grep_events(path, limit=200):
     """[(line_no, byte_offset, text)] of fatal-looking lines in the whole file (grep: ~1 s per GB)."""
     if not shutil.which("grep"):
-        return []
+        return _scan_events(path, limit)
     try:
         out = subprocess.run(["grep", "-a", "-n", "-b", "-E", "-m", str(limit), "-e", FATAL_GREP, "--", str(path)],
                              capture_output=True, timeout=180).stdout.decode("utf-8", "replace")
@@ -473,7 +556,43 @@ def _dll_advice(name):
                       "game's redist folder.")
 
 
-def analyze(exe, prefix, engine="", game_log=None):
+FIX_QUOTE = re.compile(r"'([^']+)'")
+FIX_ENV = re.compile(r"^[A-Z][A-Z0-9_]*=\S*$")
+
+
+def fixes(advice):
+    """Launch options quoted in an advice text ("try 'PROTON_USE_WINED3D=1 %command%'"), for Apply: a quote
+    counts when it holds %command% or only KEY=value words. Read from the English text, so translations
+    can't change what is applied."""
+    found = []
+    for m in FIX_QUOTE.finditer(advice or ""):
+        text = m.group(1).strip()
+        try:
+            tokens = shlex.split(text)
+        except ValueError:
+            continue
+        if tokens and ("%command%" in tokens or all(FIX_ENV.match(t) for t in tokens)):
+            found.append(text)
+    return found
+
+
+EXIT_LINE = re.compile(r"# exit code 0x[0-9A-F]{8}\s*")
+
+
+def launcher_lines(text):
+    """How many lines at the top of a launcher log are the launcher's own (up to the first empty one). What a game
+    prints itself may start with "# " too: Java reports its crashes that way."""
+    if not re.match(r"# \d{4}-\d\d-\d\d ", text):
+        return 0
+    count = 0
+    for line in text.splitlines():
+        if not line.startswith("# "):
+            break
+        count += 1
+    return count
+
+
+def analyze(exe, prefix, engine="", game_log=None, windows=WINDOWS):
     """Returns {"logs": [(label, path, size)], "findings": [...], "errors": [...], "notes": [...]}."""
     exe = Path(exe)
     game_log = Path(game_log) if game_log else None
@@ -486,9 +605,13 @@ def analyze(exe, prefix, engine="", game_log=None):
     for label, path in logs:
         text = read_log(path)
         texts[path] = text
+        own = launcher_lines(text) if path == game_log else 0
+        header = {x.strip() for x in text.splitlines()[:own]}
         if not path.name.endswith("runtime-xml"):
             first = None
             for line_no, offset, line in grep_events(path):
+                if path == game_log and (line_no <= own or EXIT_LINE.fullmatch(line)):
+                    continue                     # the launcher's own header: a game may be called "Crash…"
                 if "OutputDebugString" in line:
                     line = debug_message(line)
                     if not line:
@@ -516,12 +639,20 @@ def analyze(exe, prefix, engine="", game_log=None):
             if m and m.group(1).strip():
                 text = "Fatal error: " + m.group(1).strip()
                 texts[path] = text
+        if path == game_log:
+            text = "\n".join(x for x in text.splitlines()      # the context added above may hold some again
+                             if x.strip() not in header and not EXIT_LINE.fullmatch(x))
         for rx, title, advice, certainty in PATTERNS:
             if title is None or not might_match(rx, text):
                 continue
+            if windows:
+                use, advice = windiag.rule_advice(title, advice)
+                if not use:
+                    continue
             for m in re.finditer(rx, text):
                 t = title.format(*m.groups()) if m.groups() else title
-                a = advice or (_dll_advice(m.group(1)) if m.groups() else "")
+                dll = windiag.dll_advice if windows else _dll_advice
+                a = advice or (dll(m.group(1)) if m.groups() else "")
                 if (t, a) in seen:
                     continue
                 seen.add((t, a))
@@ -550,6 +681,12 @@ def analyze(exe, prefix, engine="", game_log=None):
                 errors[k] = {"line": line.strip()[:300], "clean": clean, "source": label,
                              "count": 1, "order": order}
 
+    if windows:
+        since = launch_time(game_log) if game_log and game_log.is_file() else None
+        findings = windiag.findings(exe, read_log(game_log) if since else "", since) + findings
+    for f in findings:
+        f["advice"] = for_engine(f["advice"], engine)
+
     def score(e):
         c = e["clean"]
         s = 0
@@ -573,7 +710,7 @@ def analyze(exe, prefix, engine="", game_log=None):
         if label == "Proton log" and since and path.stat().st_mtime < since - 5:
             notes.append(("The Proton log is from an earlier launch ({fromtimestamp:%Y-%m-%d %H:%M}); the "
                             "last launch ran without Proton log.").format(fromtimestamp=datetime.fromtimestamp(path.stat().st_mtime)))
-    if "Proton log" not in labels:
+    if "Proton log" not in labels and not windows:
         notes.append(("No detailed Proton log for this launch (the launcher log only has what Proton prints by "
                         "default). Use 'Relaunch with Proton log' for the full log."))
     if not logs:
@@ -592,7 +729,8 @@ def analyze(exe, prefix, engine="", game_log=None):
                         "crash details are in the Engine log (AppData/Local/<game>/Saved)."))
     if "nw.js" in low or "rpg maker mv" in low or "rpg maker mz" in low:
         notes.append(("{engine}: black screen / instant close is often the bundled NW.js; try "
-                        "'--in-process-gpu' as a game argument, or another Proton.").format(engine=engine))
+                        "'--in-process-gpu' as a game argument{more}.").format(
+                            engine=engine, more="" if windows else ", or another Proton"))
     return {"logs": [(label, path, path.stat().st_size if path.exists() else 0) for label, path in logs],
             "findings": findings, "errors": ranked, "notes": notes, "events": events, "loops": loops}
 
@@ -606,39 +744,56 @@ ENV_KEYS = re.compile(r"^(VR_OVERRIDE|XR_\w+|OPENXR\w*|PROTON_\w+|WINE\w*|DXVK_\
                       r"ENABLE_VKBASALT|STEAM_COMPAT_\w+|PRESSURE_VESSEL\w*|SDL_\w+)$")
 
 
+# C:\\one\\two\\three\\four, spaces included, ending before another drive's path in the same line
+_PART = r"(?:(?![A-Za-z]:\\)[^\\/:*?\"<>|;,\r\n])+"
+DRIVE_PATH = re.compile(rf"(?:(?<![A-Za-z])[A-Za-z]:|~)\\(?:{_PART}\\)*({_PART}\\{_PART})")
+
+
 def strip_paths(text):
+    text = DRIVE_PATH.sub(r"…\\\1", text)
     return re.sub(r"(/[^\s/:;,\"']+)*/([^\s/:;,\"']+/[^\s/:;,\"']+)", r"…/\2", text)
+
+
+def names_only(options, windows=WINDOWS):
+    """Launch options with every path cut down to its last name (folders can hold the user's name)."""
+    if windows:
+        options = DRIVE_PATH.sub(lambda m: m[0].rsplit("\\", 1)[1], options)
+    return re.sub(r"(/[^\s/]+)+/([^\s/]+)", r"\2", options)
 
 
 def _run(cmd, timeout=10):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout).stdout
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
+                              **win.no_window()).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
+
+
+# for the AI: one took the bare value as proof that VR was on
+VR_SESSION = "Chira leaves the PC's own VR setup alone; this does not mean the game uses VR"
 
 
 def env_facts(exe, game_log):
     """What the last launch actually got (recorded in the launcher log header)."""
     facts = []
     try:
-        header = [x for x in Path(game_log).read_text(errors="ignore").splitlines()[:80] if x.startswith("# env ")]
+        text = Path(game_log).read_text(encoding="utf-8", errors="ignore")
     except OSError:
-        header = []
+        text = ""
+    header = [x for x in text.splitlines()[:80] if x.startswith("# env ")]
+    settings = next((x[2:] for x in text.splitlines()[:5] if x.startswith("# settings ")), None)
     if header:
         facts += ["Env at launch: " + strip_paths(x[6:]) for x in header]
-    else:
+    elif not settings:
         facts.append("Env at launch: not recorded (launched before this feature); current session values:")
         facts += [f"  {k}={strip_paths(v)}" for k, v in sorted(os.environ.items()) if ENV_KEYS.match(k)]
-    try:
-        settings = next((x[2:] for x in Path(game_log).read_text(errors="ignore").splitlines()[:5]
-                         if x.startswith("# settings ")), None)
-    except OSError:
-        settings = None
     if settings:
-        facts.append("Launcher " + settings)
+        facts.append("Launcher " + settings + (f" (vr=session: {VR_SESSION})" if "vr=session" in settings.split() else ""))
+    if WINDOWS:
+        facts += windiag.launch_facts(text)
     env = {x[6:].split("=", 1)[0]: x[6:].split("=", 1)[1] for x in header if "=" in x}
     override = env.get("VR_OVERRIDE")
-    vrpaths = HOME / ".config" / "openvr" / "openvrpaths.vrpath"
+    vrpaths = windiag.openvr_paths() if WINDOWS else HOME / ".config" / "openvr" / "openvrpaths.vrpath"
     if override and override.startswith("/nonexistent"):
         facts.append("OpenVR: blocked for this launch (VR mode Off)")
     elif override:
@@ -646,7 +801,7 @@ def env_facts(exe, game_log):
     else:
         try:
             facts.append("OpenVR runtime (openvrpaths.vrpath): " + strip_paths(
-                " ".join(json_runtime(vrpaths.read_text()))))
+                " ".join(json_runtime(vrpaths.read_text(encoding="utf-8")))))
         except OSError:
             facts.append("OpenVR runtime: none registered")
     xr = env.get("XR_RUNTIME_JSON", "")
@@ -664,7 +819,7 @@ def wivrn_build_facts(runtime_json):
     """A self-built WiVRn library older than the installed WiVRn package may not match it any more."""
     try:
         import json
-        lib_path = Path(json.loads(Path(runtime_json).read_text())["runtime"]["library_path"])
+        lib_path = Path(json.loads(Path(runtime_json).read_text(encoding="utf-8"))["runtime"]["library_path"])
         if not lib_path.is_absolute():
             lib_path = Path(runtime_json).parent / lib_path
         built = lib_path.stat().st_mtime
@@ -687,6 +842,8 @@ def json_runtime(text):
 
 
 def system_facts():
+    if WINDOWS:
+        return windiag.system_facts()
     facts = []
     gpu = _run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader"]).strip()
     if gpu:
@@ -707,8 +864,8 @@ def system_facts():
         for pkg, line in zip(pkgs, out.splitlines()):
             facts.append("32-bit package {pkg}: ".format(pkg=pkg) + ("missing" if "not installed" in line else "installed"))
     try:
-        cpu = re.search(r"model name\s*:\s*(.+)", Path("/proc/cpuinfo").read_text()).group(1)
-        mem = int(re.search(r"MemTotal:\s*(\d+)", Path("/proc/meminfo").read_text()).group(1)) / 1e6
+        cpu = re.search(r"model name\s*:\s*(.+)", Path("/proc/cpuinfo").read_text(encoding="utf-8")).group(1)
+        mem = int(re.search(r"MemTotal:\s*(\d+)", Path("/proc/meminfo").read_text(encoding="utf-8")).group(1)) / 1e6
         facts.append(f"CPU: {cpu}, RAM: {mem:.0f} GB")
     except (OSError, AttributeError):
         pass
@@ -717,23 +874,32 @@ def system_facts():
 
 
 def prefix_facts(exe, prefix):
+    return ([] if WINDOWS else _wine_facts(prefix)) + game_facts(exe)
+
+
+def _wine_facts(prefix):
     facts = []
     pfx = Path(prefix) / "pfx"
     try:
-        head = pfx.joinpath("system.reg").open(errors="ignore").read(4000)
+        head = pfx.joinpath("system.reg").open(encoding="utf-8", errors="ignore").read(4000)
         arch = re.search(r"#arch=(\w+)", head)
         facts.append("Prefix architecture: " + (arch.group(1) if arch else "unknown"))
     except OSError:
         facts.append("Prefix: no system.reg (prefix not created yet?)")
     try:
-        facts.append("Prefix made by: " + Path(prefix, "version").read_text().strip()[:80])
+        facts.append("Prefix made by: " + Path(prefix, "version").read_text(encoding="utf-8").strip()[:80])
     except OSError:
         pass
     try:
-        verbs = sorted({x.strip() for x in pfx.joinpath("winetricks.log").read_text().splitlines() if x.strip()})
+        verbs = sorted({x.strip() for x in pfx.joinpath("winetricks.log").read_text(encoding="utf-8").splitlines() if x.strip()})
         facts.append("winetricks verbs installed: " + (", ".join(verbs) or "none"))
     except OSError:
         facts.append("winetricks verbs installed: none recorded")
+    return facts
+
+
+def game_facts(exe):
+    facts = []
     try:
         dlls = sorted(p.name for p in Path(exe).parent.iterdir() if p.suffix.lower() == ".dll")
         facts.append("DLLs next to the exe ({count}): ".format(count=len(dlls)) + (", ".join(dlls[:50]) or "none"))
@@ -757,6 +923,8 @@ def search_query(clean, engine=""):
     clean = re.sub(r"^Debug message:\s*", "", clean)
     eng = engine.split(" · ")[0].split(" (")[0]
     eng = "" if eng.startswith("Unknown") else eng
+    if WINDOWS:
+        return " ".join(x for x in (clean, eng) if x)
     return " ".join(x for x in (clean, "proton" if "err:" in clean or "wine" in clean.lower()
                                 else "wine proton", eng) if x)
 

@@ -4,6 +4,7 @@ runtime/prefix compatibility, Unity mod-loader install/restore and checked downl
 Everything here takes its inputs as arguments so it can be unit-tested (tests/).
 """
 import hashlib
+from chira_engines import architecture
 from chira_i18n import tr
 import json
 import os
@@ -15,6 +16,8 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
+
+from chira_platform import WINDOWS
 
 # The launcher sets QT_QPA_PLATFORM=xcb for itself (main()); games and helpers get the user's own value.
 ORIGINAL_QT_QPA = os.environ.get("QT_QPA_PLATFORM")
@@ -46,10 +49,26 @@ ENV_TOKEN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Launch options
 # ----------------------------------------------------------
 
+def split_words(text, windows=WINDOWS):
+    """Words like a shell splits them. On Windows a \\ is part of a path, never an escape, and only "…" quotes."""
+    if not windows:
+        return shlex.split(text or "")
+    lexer = shlex.shlex(text or "", posix=True, punctuation_chars=False)
+    lexer.whitespace_split, lexer.commenters, lexer.escape, lexer.quotes = True, "", "", '"'
+    return list(lexer)
+
+
+def quote_word(word, windows=WINDOWS):
+    """The reverse of split_words for one word."""
+    if not windows:
+        return shlex.quote(word)
+    return f'"{word}"' if not word or re.search(r"\s", word) else word
+
+
 def parse_launch_options(text):
     """Steam-style options -> (env, proton_override, wrapper_cmd, game_args). Raises ValueError."""
     env, rest = {}, []
-    for token in shlex.split(text or ""):
+    for token in split_words(text):
         if not rest and ENV_TOKEN.match(token):
             key, value = token.split("=", 1)
             env[key] = os.path.expanduser(value)
@@ -69,13 +88,56 @@ def parse_launch_options(text):
     return env, proton_override, [], rest
 
 
+def _quote(token):
+    """One launch-option word for the text field: KEY=value keeps its name bare (X='a b', not 'X=a b')."""
+    if ENV_TOKEN.match(token):
+        key, value = token.split("=", 1)
+        return f"{key}={quote_word(value) if value else ''}"
+    return quote_word(token)
+
+
+def merge_options(current, fix):
+    """current launch options with fix added (Diagnose → Apply): fix's KEY=value replace the same key or join
+    the others, and its game arguments (after %command%) are added once. Raises ValueError on bad quoting."""
+    def split(text):
+        tokens = split_words(text)
+        n = 0
+        while n < len(tokens) and ENV_TOKEN.match(tokens[n]):
+            n += 1
+        return tokens[:n], tokens[n:]
+    env, rest = split(current)
+    fix_env, fix_rest = split(fix)
+    keys = [t.split("=", 1)[0] for t in env]
+    for token in fix_env:
+        key = token.split("=", 1)[0]
+        if key in keys:
+            env[keys.index(key)] = token
+        else:
+            env.append(token)
+            keys.append(key)
+    if "%command%" in fix_rest:              # a wrapper goes before %command%, game arguments after it
+        at = fix_rest.index("%command%")
+        wrapper, args = fix_rest[:at], fix_rest[at + 1:]
+    else:
+        wrapper, args = [], fix_rest
+    if "%command%" not in rest and (wrapper or not rest and "%command%" in fix_rest):
+        rest = ["%command%"] + rest          # options without %command% are all game arguments
+    if wrapper:
+        at = rest.index("%command%")
+        if not any(rest[j:j + len(wrapper)] == wrapper for j in range(at)):
+            rest = wrapper + rest
+    if args and not any(rest[j:j + len(args)] == args for j in range(len(rest))):
+        rest += args                         # as one piece: "-h 1280" keeps its value
+    return " ".join(_quote(t) for t in env + rest)
+
+
 def expand_template(template, values):
     """Split `template` like a shell would, then replace {name} inside each word.
 
     Quoting the placeholder ("{game}") works, and a path with spaces or quotes stays one argument.
     Raises ValueError on unbalanced quotes in the template itself."""
     out = []
-    for token in shlex.split(template or ""):
+    for token in split_words(template):
         for key, value in values.items():
             token = token.replace("{" + key + "}", value)
         out.append(token)
@@ -83,7 +145,9 @@ def expand_template(template, values):
 
 
 def windows_path(path):
-    """Linux path -> the Z:\\ path Wine maps it to."""
+    """Linux path -> the Z:\\ path Wine maps it to. On Windows a path is one already."""
+    if WINDOWS:
+        return str(path)
     return "Z:" + str(path).replace("/", "\\")
 
 
@@ -166,7 +230,10 @@ def effective_prefix(mode, exe, options_text, backend, *, shared, dedicated, aut
     """(prefix folder, overridden_by_launch_options).
 
     mode: "shared", "auto" or a folder. Launch options win: STEAM_COMPAT_DATA_PATH for Proton,
-    WINEPREFIX for System Wine (a trailing /pfx is stripped)."""
+    WINEPREFIX for System Wine (a trailing /pfx is stripped). On Windows (backend "windows") the game's own
+    folder stands in for the prefix: it tells which running programs are this game's."""
+    if backend == "windows":
+        return (Path(exe).parent if exe else None), False
     try:
         env = parse_launch_options(options_text)[0]
     except ValueError:
@@ -206,7 +273,7 @@ def check_prefix_folder(path):
 def prefix_version(prefix):
     """The Proton build that last ran in the prefix (Proton's `version` file), or None."""
     try:
-        return (Path(prefix) / "version").read_text(errors="ignore").strip() or None
+        return (Path(prefix) / "version").read_text(encoding="utf-8", errors="ignore").strip() or None
     except OSError:
         return None
 
@@ -214,7 +281,7 @@ def prefix_version(prefix):
 def runtime_version(proton_dir):
     """The version string a Proton build writes into prefixes ("GE-Proton11-11")."""
     try:
-        parts = (Path(proton_dir) / "version").read_text(errors="ignore").split()
+        parts = (Path(proton_dir) / "version").read_text(encoding="utf-8", errors="ignore").split()
         return parts[-1] if parts else None
     except OSError:
         return None
@@ -283,7 +350,7 @@ def locale_installed(name, listing):
 def os_release_ids(path="/etc/os-release"):
     """ID and ID_LIKE of /etc/os-release, lowercase ("linuxmint ubuntu debian")."""
     try:
-        text = Path(path).read_text(errors="ignore")
+        text = Path(path).read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return set()
     ids = set()
@@ -324,9 +391,41 @@ def jp_locale_hint(ids):
 # Building the command
 # ----------------------------------------------------------
 
+def build_windows_launch(exe, s, environ, is_tool=False, tool_args=(), locale_emulator=None):
+    """build_launch for Windows: the exe itself, with the launch options around it. The Japanese locale goes
+    through Locale Emulator; VR Off points the OpenXR and OpenVR loaders at nothing, as on Linux."""
+    exe = Path(exe)
+    opt_env, _, wrapper, game_args = parse_launch_options(s.get("launch_options", ""))
+    env, notes = dict(environ), []
+    if is_tool:
+        return {"command": [str(exe), *tool_args], "env": env, "cwd": str(exe.parent), "runtime_label": "Windows",
+                "notes": notes, "jp_skipped": "", "error": None}
+    if (s.get("vr_mode") or "session") == "off":
+        env.update(VR_BLOCK)
+    env.update(opt_env)
+    command = [str(exe), *game_args, *tool_args]
+    skipped = ""
+    if s.get("jp_locale"):
+        if architecture(exe) == "x64":
+            skipped = "64-bit game"
+            notes.append(tr("Japanese locale skipped: Locale Emulator only runs 32-bit games"))
+        elif locale_emulator and Path(locale_emulator).is_file() and not (
+                Path(locale_emulator).with_name("LECommonLibrary.dll").is_file()):      # its installer writes it
+            skipped = "LEInstaller.exe was never opened"
+            notes.append(tr("Japanese locale skipped: open LEInstaller.exe in Locale Emulator's folder once, then try again"))
+        elif locale_emulator and Path(locale_emulator).is_file():
+            # LEProc joins its arguments again without quotes, so words with spaces bring their own
+            command = [str(locale_emulator), str(exe), *(quote_word(a, windows=True) for a in command[1:])]
+        else:
+            skipped = "Locale Emulator is not set up"
+            notes.append(tr("Japanese locale skipped: choose Locale Emulator in Settings → Folders & tools"))
+    return {"command": wrapper + command, "env": env, "cwd": str(exe.parent), "runtime_label": "Windows",
+            "notes": notes, "jp_skipped": skipped, "error": None}
+
+
 def build_launch(exe, s, backend, protons, prefix, environ, *, is_tool=False, tool_args=(),
                  steam_dir, openvr_runtime, openxr_json, proton_log_dir, gamescope_args=None,
-                 screen_size=None, which=shutil.which):
+                 screen_size=None, which=shutil.which, locale_emulator=None):
     """Everything needed to start `exe`, without starting it.
 
     s: the game's settings (runtime, launch_options, gamescope, nvapi_off, jp_locale, proton_log,
@@ -336,6 +435,8 @@ def build_launch(exe, s, backend, protons, prefix, environ, *, is_tool=False, to
 
     Returns a dict: command, env, cwd, runtime_label, notes (list), error (str or None).
     Raises ValueError for unparsable launch options."""
+    if backend == "windows":
+        return build_windows_launch(exe, s, environ, is_tool, tool_args, locale_emulator)
     exe = Path(exe)
     prefix = Path(prefix)
     opt_env, proton_override, wrapper, game_args = parse_launch_options(s.get("launch_options", ""))
@@ -597,7 +698,7 @@ def fetch_unity_package(key, tools_dir, cache_dir, opener=None):
             z.extractall(tmp)
         if package_kind(tmp) != kind:
             raise RuntimeError(tr("{label}: the download does not contain the expected files").format(label=label))
-        (tmp / "SOURCE.txt").write_text(f"{label}\n{url}\nsha256 {sha}\n")
+        (tmp / "SOURCE.txt").write_text(f"{label}\n{url}\nsha256 {sha}\n", encoding="utf-8")
         tmp.rename(target)
     finally:
         if tmp.exists():

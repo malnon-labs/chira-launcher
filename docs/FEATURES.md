@@ -2,6 +2,11 @@
 
 The full list. The [README](../README.md) has the short version.
 
+**On Windows** games start directly: everything below about Proton, Wine, prefixes, Gamescope and winetricks is
+Linux only. Install runtimes opens Microsoft's own pages (Visual C++, DirectX 9, .NET), Japanese locale goes through
+Locale Emulator, controllers work through XInput, and Diagnose reads the game's exit code, Windows' event log and the
+DLLs its exe needs.
+
 ## Library
 
 - Scans your game folders and finds the game's exe (it skips setup, redist and crash-handler exes).
@@ -14,7 +19,7 @@ The full list. The [README](../README.md) has the short version.
 - Search also knows a game's other names (original Japanese title, romaji, English) and forgives a typo.
   Optional: AI search words (nicknames, genre), saved once per game.
 - Cards that fill the window, or a list; search (Ctrl+F), tags, filters, sort by name, date, rating or play
-  time, a status per game (Not started, Playing, Completed, Dropped) and a 🎲 random pick.
+  time, a status per game (Not started, Playing, Completed, Dropped), hidden games and a 🎲 random pick.
 - Detects the engine: Unity, Unreal, RPG Maker, KiriKiri, Wolf RPG, Godot, Ren'Py and more.
 
 ## Game page
@@ -22,7 +27,7 @@ The full list. The [README](../README.md) has the short version.
 - A click on a game opens its page: the cover as a header with the title, status, rating and a Launch card,
   then tabs: Overview · Launch settings · Saves & tools · Notes & tags.
 - Overview: the game's description and screenshots from the page it was found on (Steam, GOG, VNDB, DLsite,
-  and the download sites), translated to English on request. Choose page… picks another page or takes a
+  and the download sites), translated to your language on request. Choose page… picks another page or takes a
   pasted link, and can bring that page's cover too.
 
 ## Play
@@ -35,17 +40,21 @@ The full list. The [README](../README.md) has the short version.
   back if you add the game again. Only you can clear it (single games or everything).
 - A Stop button that closes the game properly, and forcibly if it has to.
 - Guards against breaking a prefix (two Wine builds in one prefix, downgrades).
+- Settings → Games → Proton versions: the Proton builds you added, with their size and how many games use
+  each; delete old ones (never one a running game uses). Steam's own Protons are left to Steam.
 
 ## Languages
 
-- Settings → Look → Language picks the interface language: English or one of the 12 bundled translations
-  (AI-written; corrections welcome, see `translations/README.md`).
+- The interface comes in English or one of 12 bundled translations (AI-written; corrections welcome, see
+  `translations/README.md`). It starts in your system's language. Change it in the first step of the setup or
+  in Settings → Look → Language; Chira offers to restart into it.
 - "Translate games into" sets the language of machine-translated and AI-translated names and descriptions.
 
 ## Updates and bug reports
 
 - Settings → Help → Check for updates downloads the newest release, checks it, swaps it in and keeps the old
-  one. Only when you press it.
+  one. Only when you press it. The window keeps the last notes it got, so they still open offline, and the
+  first start after an update shows that version's notes once (saved at download time, no request).
 - Report a bug fills in your setup and last Diagnose for you to read, then sends it anonymously (no account
   needed) or opens it as a new GitHub issue.
 
@@ -53,18 +62,32 @@ The full list. The [README](../README.md) has the short version.
 
 - Reads the game's and Proton's logs, drops the thousands of harmless lines, and shows the first fatal
   error with what led to it.
-- A table of known errors with the fix (missing runtimes, VR, locale, graphics…).
+- A table of known errors with the fix (missing runtimes, VR, locale, graphics…). When the fix is a launch
+  option (e.g. `PROTON_USE_WINED3D=1`), **Apply** puts it into the game's launch options, with Undo.
 - One-click web search of the error lines (Google, Bing, Yandex, ProtonDB).
-- **Ask AI** (optional, off by default): sends the report to an AI that searches the web for a fix, or answers
-  with a model you run yourself in Ollama (Chira does the web search). See [Privacy](PRIVACY.md).
+- **Ask AI** (optional, off by default), with a choice of model next to the button: a free online model that
+  reads the report and searches the web for a fix, or a model on your own PC (Gemma, which Chira can download, on Linux for now, or one you run in Ollama), which reads web results
+  Chira fetches for it. Both link their sources. See [Privacy](PRIVACY.md).
 
 ## Saves, notes and reviews
 
 - Find save game: looks for full (100 %) saves on save-sharing sites. Get this save downloads it and puts the
-  files in the game's save folder (shown file by file before anything is written; back up your own save
-  first). Save folders are found from the engine (Unity, Ren'Py, RPG Maker) and the Ludusavi manifest, even
+  files in the game's save folder: you see them file by file before anything is written, any file it replaces
+  is backed up first, and the install can be undone. Save folders are found from the engine (Unity, Ren'Py, RPG Maker) and the Ludusavi manifest, even
   before the game's first launch.
-- ★ ratings and notes per game, saved locally. Export the library (or only the reviewed games) as Markdown, text, JSON, CSV, XML or HTML.
+- Get saves for all games (Settings → Library & web): does the same for every game in the library in one go.
+  For one folder only, sort the library by folder and right-click the folder's name → Get saves for this
+  folder. A game with saves already is left alone (switch off in the window), the others are searched,
+  downloaded and installed when the save and its folder are both clear, with the same backups; Undo all puts
+  everything back (a save a game wrote since is kept in the backup folder first). Games it could not
+  finish by itself (nothing found, a host that needs the browser, a folder it is unsure of, another engine's
+  saves) stay marked ⚠ in the list, and Go through the ⚠ games opens the normal Find save game for each.
+  It runs in the background: close the window and keep using the launcher; the "Saves 40/166" chip in the
+  status bar opens it again, and the last result is kept between sessions.
+- Find duplicate games (Library ⋯): the same game twice, as another version or another shop's edition (also by
+  DLsite code). Remove the copy you don't want and its rating, notes, status, tags and play time move to the one
+  you keep; or mark them as not the same game.
+- ★ ratings and notes per game, saved locally. Export the library (or only the reviewed games) as CSV, HTML, Markdown, text, JSON or XML.
 
 ## Tools
 
@@ -75,7 +98,7 @@ The full list. The [README](../README.md) has the short version.
   program, in the game's prefix or a shared one.
 - VR: per-game OpenVR / OpenXR runtime choice; games that ship Unity's VR simulator are marked as playable
   without a headset.
-- Launch with MTool for RPG Maker and Wolf RPG games.
+- Launch with MTool for RPG Maker MV/MZ, Wolf RPG, Ren'Py, KiriKiri and Pixel Game Maker MV games.
 
 ## Keyboard and controller
 

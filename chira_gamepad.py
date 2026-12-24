@@ -1,4 +1,5 @@
-"""Game controllers on Linux, read straight from /dev/input (evdev): no extra library, no root.
+"""Game controllers, without an extra library. On Windows through XInput (Xbox pads, and others through Steam
+Input or DS4Windows); on Linux straight from /dev/input (evdev), without root. The rest is about Linux:
 
 Any pad the kernel calls a gamepad (it has the "south" face button: A on Xbox pads, ✕ on PlayStation ones)
 is used; the kernel gives every pad the same button names, so Xbox, PlayStation, 8BitDo and Switch pads all
@@ -7,18 +8,23 @@ work alike. The desktop already lets the logged-in user read them (the uaccess r
 A background thread turns the pad's events into named presses: up, down, left, right (D-pad or left stick,
 repeated while held), a, b, x, y, lb, rb, start, select. Gamepads.pressed carries them to the GUI thread.
 """
-import fcntl
+import ctypes
 import os
 import re
 import select
 import struct
 import threading
 import time
+try:
+    import fcntl
+except ImportError:          # Windows
+    fcntl = None
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
 from chira_log import note_error
+from chira_platform import WINDOWS
 
 EVENT = struct.Struct("llHHi")                 # struct input_event on 64-bit Linux: time, type, code, value
 EV_KEY, EV_ABS = 0x01, 0x03
@@ -42,7 +48,7 @@ def gamepad_events(text=None):
     tools that hold a stick) are left out while a real pad is connected: they mirror it, so every press
     would count twice, or move things by themselves."""
     try:
-        text = DEVICES.read_text(errors="replace") if text is None else text
+        text = DEVICES.read_text(encoding="utf-8", errors="replace") if text is None else text
     except OSError:
         return []
     real, virtual = [], []
@@ -135,6 +141,27 @@ class PadState:
         return []
 
 
+# XInput's button bits -> the evdev code PadState knows
+XINPUT = {0x1000: 0x130, 0x2000: 0x131, 0x4000: 0x133, 0x8000: 0x134, 0x0100: 0x136, 0x0200: 0x137,
+          0x0020: 0x13a, 0x0010: 0x13b, 0x0001: 0x220, 0x0002: 0x221, 0x0004: 0x222, 0x0008: 0x223}
+
+
+class XInputState(ctypes.Structure):
+    _fields_ = [("packet", ctypes.c_uint32), ("buttons", ctypes.c_uint16), ("triggers", ctypes.c_uint8 * 2),
+                ("lx", ctypes.c_int16), ("ly", ctypes.c_int16), ("rx", ctypes.c_int16), ("ry", ctypes.c_int16)]
+
+
+def xinput_presses(state, before, now_buttons, lx, ly, now):
+    """One XInput reading -> the presses it makes (state: PadState; before: the last reading's buttons)."""
+    out = []
+    for bit, code in XINPUT.items():
+        if (before ^ now_buttons) & bit:
+            out += state.feed(EV_KEY, code, 1 if now_buttons & bit else 0, now)
+    out += state.feed(EV_ABS, ABS_X, lx, now)
+    out += state.feed(EV_ABS, ABS_Y, -ly, now)           # up is positive there
+    return out
+
+
 RETRY_AFTER = 5.0     # seconds before reading the pads again after an unexpected error
 
 
@@ -154,10 +181,30 @@ class Gamepads(QObject):
     def run(self):
         while not self.stop.is_set():
             try:
-                self.read_pads()
+                self.read_xinput() if WINDOWS else self.read_pads()
             except Exception as error:              # never take the app down for a controller
                 note_error(error)
                 self.stop.wait(RETRY_AFTER)         # then start over: one odd event must not end the session
+
+    def read_xinput(self):
+        read = ctypes.WinDLL("xinput1_4").XInputGetState
+        pads, last_scan = {}, 0.0                   # slot -> (PadState, the buttons held)
+        while not self.stop.is_set():
+            now = time.monotonic()
+            slots = list(pads)
+            if now - last_scan > 2:                 # asking an empty slot is slow, so only now and then
+                last_scan, slots = now, range(4)
+            for slot in slots:
+                reading = XInputState()
+                if read(slot, ctypes.byref(reading)):
+                    pads.pop(slot, None)            # not there, or unplugged
+                    continue
+                state, before = pads.get(slot) or (PadState(), 0)
+                presses = xinput_presses(state, before, reading.buttons, reading.lx, reading.ly, now)
+                pads[slot] = (state, reading.buttons)
+                for name in presses + state.tick(now):
+                    self.pressed.emit(name)
+            self.stop.wait(0.016 if pads else 1.0)
 
     def read_pads(self):
         pads = {}                                   # fd -> (path, PadState)

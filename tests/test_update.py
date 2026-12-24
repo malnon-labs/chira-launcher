@@ -5,14 +5,16 @@ import json
 import tempfile
 import threading
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from _env import HOME  # noqa: F401  (throwaway HOME first)
+from _env import HOME, linux_only  # noqa: F401  (throwaway HOME first)
 import chira_update as update
+from chira_platform import WINDOWS
 
-NAME = "Chira_Launcher-9.1.0-x86_64.AppImage"
+END = "-setup.exe" if WINDOWS else "-x86_64.AppImage"
+NAME = "Chira_Launcher-9.1.0" + END
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -37,7 +39,7 @@ class Update(unittest.TestCase):
 
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix="chira-app-"))
-        self.app = self.folder / "Chira_Launcher-9.0.0-x86_64.AppImage"
+        self.app = self.folder / ("Chira_Launcher-9.0.0" + END)
         self.app.write_bytes(b"old program")
 
     def release(self, data=b"new program", digest=None, sums=True, tag="v9.1.0"):
@@ -82,6 +84,18 @@ class Update(unittest.TestCase):
         self.assertEqual((self.folder / (self.app.name + ".old")).read_bytes(), b"old program")
         self.assertEqual(self.files(), [self.app.name, self.app.name + ".old"])
 
+    def test_the_installer_is_fetched_whole_and_checked(self):
+        folder = self.folder / "update"
+        folder.mkdir()
+        (folder / "Chira_Launcher-9.0.0-setup.exe").write_bytes(b"left over")
+        setup = update.fetch_setup(self.release(b"new installer"), folder)
+        self.assertEqual((setup.name, setup.read_bytes()), ("Chira_Launcher-9.1.0-setup.exe", b"new installer"))
+        self.assertEqual([p.name for p in folder.iterdir()], [setup.name])
+        self.assertEqual(update.setup_command(setup)[0], str(setup))
+        with self.assertRaises(RuntimeError):
+            update.fetch_setup(self.release(digest="0" * 64), folder)
+        self.assertFalse([p for p in folder.iterdir() if p.stat().st_size])      # nothing runnable is left
+
     def test_a_drive_without_hard_links(self):
         with mock.patch.object(update.os, "link", side_effect=OSError("not supported")):
             update.install(self.release(), self.app)
@@ -110,6 +124,7 @@ class Update(unittest.TestCase):
         update.install(self.release(), self.app)
         self.assertEqual(other.read_bytes(), b"another download")
 
+    @linux_only
     def test_only_the_program_that_runs_can_be_replaced(self):
         env = {"APPIMAGE": str(self.app), "APPDIR": str(self.folder / "mount")}
         with mock.patch.dict(update.os.environ, env):
@@ -166,6 +181,74 @@ class UpdateWindow(unittest.TestCase):
             self.assertIn("Could not check", self.window(found).state.text())
 
 
+class NotesKept(unittest.TestCase):
+    """The notes of the last check open offline, and "What's new" shows once after an update, with no request."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def release(self, version, notes="n"):
+        return {"version": version, "notes": notes, "date": "2026-01-02", "page": "https://example.invalid/r",
+                "name": None, "url": None, "size": None, "sha256_url": None}
+
+    def test_the_last_answer_is_kept_and_read_back(self):
+        path = self.tmp / "releases.json"
+        self.assertEqual(update.kept_notes(path), ([], ""))
+        update.keep_notes([self.release("0.3.0", "Big")], path)
+        found, when = update.kept_notes(path)
+        self.assertEqual(found[0]["notes"], "Big")
+        self.assertRegex(when, r"\d{4}-\d\d-\d\d")
+        path.write_text("not json")
+        self.assertEqual(update.kept_notes(path), ([], ""))
+
+    def test_whats_new_shows_once_for_the_version_it_was_saved_for(self):
+        path = self.tmp / "whats-new.json"
+        update.remember_new(self.release("0.4.0", "Shiny"), path)
+        self.assertIsNone(update.whats_new(path, current="0.3.0"))        # not restarted into it yet
+        self.assertTrue(path.exists())
+        self.assertEqual(update.whats_new(path, current="0.4.0")["notes"], "Shiny")
+        self.assertFalse(path.exists())                                    # once
+        self.assertIsNone(update.whats_new(path, current="0.4.0"))
+        update.remember_new(self.release("0.4.0"), path)
+        self.assertIsNone(update.whats_new(path, current="0.5.0"))         # an older note is dropped
+        self.assertFalse(path.exists())
+
+    def test_offline_the_window_shows_the_kept_notes(self):
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        import chira_ui_update as ui
+        with mock.patch.object(ui, "NOTES_FILE", self.tmp / "releases.json"), mock.patch.object(ui, "bridge"):
+            dialog = ui.UpdateDialog(None)
+            dialog.checked([self.release(update.APP_VERSION, "Fixed the frobnicator")])
+            dialog = ui.UpdateDialog(None)
+            dialog.checked(OSError("offline"))
+        self.assertIn("Could not check", dialog.state.text())
+        self.assertIn("Fixed the frobnicator", dialog.notes.toPlainText())
+
+    def test_an_install_leaves_the_notes_for_after_the_restart(self):
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        import chira_ui_update as ui
+
+        class Now:
+            def run(self, work, done):
+                done(work())
+
+            def post(self, call):
+                call()
+        app = self.tmp / "Chira.AppImage"
+        with mock.patch.object(ui, "WHATS_NEW_FILE", self.tmp / "whats-new.json"), \
+                mock.patch.object(ui, "bridge", lambda: Now()), mock.patch.object(ui.update, "install"), \
+                mock.patch.object(ui.update, "releases", lambda: []):
+            dialog = ui.UpdateDialog(None)
+            dialog.download(self.release("9.9.9", "Later"), app)
+        self.assertEqual(update.whats_new(self.tmp / "whats-new.json", current="9.9.9")["notes"], "Later")
+        dialog = ui.WhatsNewDialog(None, self.release("9.9.9", "Later"))
+        self.assertIn("Later", dialog.notes.toPlainText())
+        self.assertIn("9.9.9", dialog.windowTitle())
+
+
 class BugReport(unittest.TestCase):
 
     def test_the_link_opens_a_new_issue_with_the_text(self):
@@ -194,10 +277,17 @@ class BugReport(unittest.TestCase):
 
     def test_the_report_holds_the_setup_and_no_folders_of_the_user(self):
         text = update.report_text("Diagnosis: /home/someone/Games/Secret/Game.exe failed")
-        for part in ("Chira", "Distribution:", "Desktop:", "Python", "Secret/Game.exe"):
+        for part in ("Chira", *(["Windows"] if WINDOWS else ["Distribution:", "Desktop:"]), "Python", "Secret/Game.exe"):
             self.assertIn(part, text)
         self.assertNotIn("/home/someone", text)
         self.assertNotIn(str(HOME), update.report_text(f"prefix in {HOME}"))
+
+    def test_windows_paths_are_shortened_too(self):
+        with mock.patch.object(update.Path, "home", return_value=PureWindowsPath(r"C:\Users\Ann B")):
+            text = update.report_text(r"Fails: c:\users\ann b\My Games\Moon\Game.exe and D:\Private Stuff\x\Moon\a.dll (c0000005)")
+        self.assertNotRegex(text.lower(), "ann b|private stuff|my games")
+        self.assertIn(r"…\Moon\a.dll (c0000005)", text)
+        self.assertIn(r"Moon\Game.exe and ", text)
 
 
 if __name__ == "__main__":

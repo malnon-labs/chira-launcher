@@ -1,6 +1,9 @@
 """The real Launcher window, offscreen, in a throwaway HOME with fake games and a fake Proton."""
 import importlib.util
 import json
+import os
+import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -8,7 +11,7 @@ from unittest import mock
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from _env import HOME, ROOT
+from _env import HOME, ROOT, linux_only
 
 # --- fake world: two games, one Proton, an old profile -------------------------------------------
 GAMES = HOME / "Games" / "nov1"
@@ -22,7 +25,7 @@ PROTON = HOME / ".local" / "share" / "Steam" / "compatibilitytools.d" / "GE-Prot
 (PROTON / "proton").write_text("#!/bin/sh\n")
 (PROTON / "proton").chmod(0o755)
 (PROTON / "version").write_text("1 GE-Proton11-11\n")
-CONFIG = HOME / ".config" / "chira"
+from chira_settings import CONFIG_DIR as CONFIG  # noqa: E402
 CONFIG.mkdir(parents=True, exist_ok=True)
 PROFILES = CONFIG / "profiles-v2.json"
 
@@ -94,6 +97,7 @@ class LauncherFlows(unittest.TestCase):
         self.assertIn(str(GAME_A), self.w.library.games)
         self.assertIn(str(GAME_B), self.w.library.games)
 
+    @linux_only
     def test_missing_runtime_not_saved_silently(self):
         self.assertEqual(self.w.game, GAME_A)
         self.assertEqual(self.w.runtime_missing[1], "GE-Proton11-7-x86_64")
@@ -259,6 +263,7 @@ class LauncherFlows(unittest.TestCase):
             chira_ui_library.QFile = real
         self.assertEqual(trashed, [str(GAME_B.parent.resolve())])
 
+    @linux_only
     def test_only_web_addresses_reach_the_browser(self):
         """Links come from web sites: one like "--utility-cmd-prefix=…" would be read as a browser switch."""
         import chira_common
@@ -308,6 +313,7 @@ class LauncherFlows(unittest.TestCase):
                 self.assertEqual(self.w.theme_cfg["bg_blur"], v2.THEME_DEFAULTS["bg_blur"])
                 self.w.grab()                               # a wrong type used to raise in paintEvent
 
+    @linux_only
     def test_ai_folder_is_private_without_a_runtime_dir(self):
         """/tmp/chira-<uid> could be made first by another user of the machine, with their own opencode.json."""
         import os
@@ -612,6 +618,7 @@ class LauncherFlows(unittest.TestCase):
         self.assertEqual(self.w.library.get(GAME_B)["rating"], 3)
         self.assertFalse(self.w.undo_action.isEnabled())
 
+    @linux_only
     def test_relink_keeps_prefix_and_settings(self):
         self.w.select_game(GAME_B)
         old_prefix = v2.dedicated_prefix(GAME_B)
@@ -627,6 +634,7 @@ class LauncherFlows(unittest.TestCase):
         self.assertEqual(self.w.effective_prefix(moved)[0], old_prefix)
         self.assertEqual(self.w.runtime_combo.currentData(), "GE-Proton11-11-x86_64")
 
+    @linux_only
     def test_relink_replaces_a_leftover_profile_at_the_new_place(self):
         old_prefix = v2.dedicated_prefix(GAME_B)
         old_prefix.mkdir(parents=True, exist_ok=True)
@@ -663,6 +671,7 @@ class LauncherFlows(unittest.TestCase):
         self.assertTrue(self.w.same_game("/x/FAVS/Beta/Beta.exe", str(GAME_B)))
         self.assertFalse(self.w.same_game("/x/FAVS/Other/Beta.exe", str(GAME_B)))
 
+    @linux_only
     def test_prefix_guard_refuses_older_runtime_when_answer_no(self):
         prefix = HOME / "pfx-test"
         prefix.mkdir(exist_ok=True)
@@ -767,6 +776,220 @@ class LauncherFlows(unittest.TestCase):
         dialog.do_undo()
         self.assertFalse((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
         dialog.close()
+
+    def test_get_saves_for_all_games_installs_some_and_lists_the_rest(self):
+        import tempfile, zipfile
+        import chira_savebulk as bulk
+        tmp = Path(tempfile.mkdtemp())
+        jobs = []
+        for name in ("Good", "Lost"):
+            game = tmp / name / "Game.exe"
+            (tmp / name / "www" / "save").mkdir(parents=True)
+            game.write_bytes(b"MZ")
+            jobs.append(({"name": name, "path": str(game), "engine": "RPG Maker MV"}, None))
+        hit = {"hits": [{"site": "x", "title": "t", "url": "https://x.invalid/s", "date": ""}], "errors": [],
+               "queries": []}
+
+        def search(entry, query, progress):
+            return hit if entry["name"] == "Good" else {"hits": [], "errors": [], "queries": []}
+
+        def download(url, work, progress):
+            z = Path(work) / "s.zip"
+            with zipfile.ZipFile(z, "w") as f:
+                f.writestr("file1.rpgsave", "x")
+            return z
+        opened = []
+        steps = {"search": search, "download": download,
+                 "locate": lambda e, a, p: [(Path(e["path"]).parent / "www" / "save", "x", True)]}
+        job = bulk.Job(jobs)
+        dialog = v2.SaveBulkDialog(self.w, job, opened.append, lambda skip: job)
+        self.assertTrue(dialog.start_button.isVisibleTo(dialog))          # nothing started yet
+        job.running = True
+        bulk.run(jobs, tmp / "backups", tmp / "work", job._report, pause=0, **steps)
+        job._done()
+        self.assertTrue((tmp / "Good" / "www" / "save" / "file1.rpgsave").exists())
+        self.assertIn("1 installed", dialog.status.text())
+        self.assertIn("1 need you", dialog.status.text())
+        self.assertTrue(dialog.list.item(1).text().startswith("⚠"))
+        self.assertEqual(dialog.start_button.text(), "Run again")
+        dialog.go_through()
+        self.assertEqual([e["name"] for e in opened], ["Lost"])
+        dialog.show()
+        dialog.close()                                         # closing the window leaves the job alone
+        self.assertEqual(job.listeners, [])
+        job.notify()                                           # and nothing is left to repaint
+        dialog = v2.SaveBulkDialog(self.w, job, opened.append, lambda skip: job)    # opened again: same state
+        dialog.show()
+        self.assertTrue(dialog.list.item(0).text().startswith("✓"))
+        dialog.undo_all()
+        self.assertFalse((tmp / "Good" / "www" / "save" / "file1.rpgsave").exists())
+        dialog.close()
+
+    def test_the_saves_run_goes_on_in_the_background_with_a_chip_to_get_back(self):
+        import time
+        import chira_savebulk as bulk
+        self.w.add_to_library(GAME_A)
+        self.w.save_job = None
+        self.assertTrue(self.w.saves_chip.isHidden())
+        def fake_run(jobs, backup_root, work_root, report, **kw):          # no search, no network, no crawl
+            for n, _ in enumerate(jobs):
+                report(n, bulk.Result(bulk.NEEDS_YOU, "no save found on the sites searched"))
+        import queue
+        posted = queue.Queue()          # what the worker hands to the GUI thread; no event loop here, since other
+        #                                 windows of earlier tests would run their pending first-run setup in it
+        with mock.patch.object(bulk, "save_job"), mock.patch.object(bulk, "run", fake_run), \
+                mock.patch.object(v2.bridge(), "post", posted.put):
+            job = self.w.begin_save_job()
+            self.assertFalse(self.w.saves_chip.isHidden())
+            while not job.finished:
+                posted.get(timeout=10)()
+        self.assertTrue(job.finished)
+        self.assertIn("Saves", self.w.saves_chip.text())
+        self.w.get_all_saves()                           # the chip: the window shows the finished run
+        dialog = self.w.save_dialog
+        self.assertEqual(dialog.job, job)
+        self.assertIn("need you", dialog.status.text())
+        dialog.close()
+        self.assertIn(self.w.update_saves_chip, job.listeners)
+        self.assertEqual(len(job.listeners), 2)          # the chip and keeping each result; the window is gone
+        self.w.save_job = None
+
+    def test_duplicate_games_are_shown_and_one_copy_can_go(self):
+        a, b = self.w.library.get(GAME_A), self.w.library.get(GAME_B)
+        a.update(name="Witch Garden v0.9", play_seconds=60, rating=4)
+        b.update(name="Witch Garden v1.0", play_seconds=30)
+        dialog = v2.DuplicatesDialog(self.w)
+        self.assertEqual(dialog.tree.topLevelItemCount(), 1)
+        group = dialog.tree.topLevelItem(0)
+        self.assertEqual(group.childCount(), 2)
+        self.assertIn("1.0", group.child(1).text(1))
+        dialog.tree.setCurrentItem(group.child(0))                  # A (v0.9) goes, B is kept
+        dialog.remove_selected(ask=False)                          # (the Remove question is answered yes)
+        self.assertNotIn(str(GAME_A), self.w.library.games)
+        self.assertEqual((b["play_seconds"], b["rating"]), (90, 4))
+        self.assertEqual(dialog.groups, [])
+        dialog.close()
+        self.w.undo_remove()                                         # both copies back as they were
+        a = self.w.library.get(GAME_A)
+        self.assertEqual((a["play_seconds"], a["rating"]), (60, 4))
+        self.assertEqual((b["play_seconds"], b.get("rating")), (30, None))
+
+    def test_merged_notes_survive_when_the_kept_copy_is_shown(self):
+        self.w.select_game(GAME_B)                                   # B is shown and will be kept
+        a, b = self.w.library.get(GAME_A), self.w.library.get(GAME_B)
+        a.update(name="Witch Garden v0.9", notes="from A")
+        b.update(name="Witch Garden v1.0", play_seconds=90)
+        dialog = v2.DuplicatesDialog(self.w)
+        dialog.tree.setCurrentItem(dialog.tree.topLevelItem(0).child(0))
+        dialog.remove_selected(ask=False)
+        dialog.close()
+        self.w.save_notes()                                          # what switching game or closing does
+        self.assertIn("from A", self.w.library.get(GAME_B)["notes"])
+        self.assertIn("from A", self.w.notes_edit.toPlainText())
+        self.w.undo_remove()
+
+    def test_not_the_same_game_is_remembered(self):
+        self.w.library.get(GAME_A)["name"] = self.w.library.get(GAME_B)["name"] = "Same Name"
+        dialog = v2.DuplicatesDialog(self.w)
+        dialog.tree.setCurrentItem(dialog.tree.topLevelItem(0))
+        dialog.dismiss_selected()
+        self.assertEqual(dialog.groups, [])
+        dialog.close()
+        self.assertEqual(v2.DuplicatesDialog(self.w).groups, [])
+
+    @linux_only
+    def test_old_proton_versions_can_be_deleted(self):
+        old = PROTON.parent / "GE-Proton9-1"
+        (old / "files").mkdir(parents=True, exist_ok=True)
+        (old / "proton").write_text("#!/bin/sh\n")
+        (old / "proton").chmod(0o755)
+        self.w.refresh_protons()
+        self.assertIn("GE-Proton9-1", self.w.protons)
+        dialog = v2.ProtonVersionsDialog(self.w, self.w.profiles)
+        names = [dialog.list.item(i).data(v2.Qt.UserRole) for i in range(dialog.list.count())]
+        self.assertEqual([Path(n).name for n in names], ["GE-Proton11-11-x86_64", "GE-Proton9-1"])
+        self.assertIn("used by 1 game", dialog.list.item(0).text())          # Beta runs on 11-11
+        dialog.sized({names[1]: 3 * 10**9})
+        self.assertIn("3.0 GB", dialog.list.item(1).text())
+        busy = v2.ProtonVersionsDialog(self.w, self.w.profiles, running={"GE-Proton9-1"})
+        busy.list.item(1).setCheckState(v2.Qt.Checked)
+        busy.delete_checked()                                    # a running game uses it: refused
+        self.assertTrue(old.exists())
+        self.assertIn("close it first", busy.state.text())
+        busy.close()
+        dialog.list.item(1).setCheckState(v2.Qt.Checked)
+        dialog.delete_checked()
+        self.assertFalse(old.exists())
+        self.assertTrue(PROTON.exists())
+        self.assertEqual(dialog.list.count(), 1)
+        self.assertTrue(dialog.changed)
+        dialog.close()
+
+    def test_whats_new_shows_once_after_an_update(self):
+        import chira_update
+        shown = []
+        path = v2.DATA_DIR / "whats-new.json"
+        chira_update.remember_new({"version": v2.APP_VERSION, "notes": "Shiny", "date": "", "page": ""}, path)
+        with mock.patch.object(v2.WhatsNewDialog, "exec", lambda d: shown.append(d.notes.toPlainText())):
+            self.w.show_whats_new()
+            self.w.show_whats_new()
+        self.assertEqual(shown, ["Shiny"])
+
+    def test_get_all_saves_lives_in_settings_not_the_library_menu(self):
+        from PySide6.QtWidgets import QToolButton
+        more = [b for b in self.w.findChildren(QToolButton) if b.toolTip() == "More library actions"][0]
+        self.assertNotIn("Get saves for all games…", [a.text() for a in more.menu().actions()])
+        rows = [r for r in self.w.findChildren(v2.ActionRow) if "Get saves for all games" in r.text()]
+        self.assertEqual(len(rows), 1)
+
+    def test_right_click_a_folder_gets_the_saves_of_that_folder_only(self):
+        import chira_savebulk as bulk
+        self.w.library.games[str(GAME_B)]["group"] = "aaa"
+        self.w.save_job = None
+        self.w.sort_combo.setCurrentIndex(self.w.sort_combo.findData("folder"))
+        self.w.refresh_library()
+        view = self.w.library_list
+        header = next(view.item(i) for i in range(view.count()) if view.item(i).text().startswith("aaa"))
+        self.assertEqual(self.w.header_group(header), "aaa")
+        menu = self.w.folder_menu("aaa")
+        act = next(a for a in menu.actions() if a.text() == "Get saves for this folder…")
+        with mock.patch.object(bulk, "save_job"):
+            act.trigger()
+        dialog = self.w.save_dialog
+        self.assertEqual([e["path"] for e, _ in dialog.job.jobs], [str(GAME_B)])
+        self.assertIn("aaa", dialog.windowTitle())
+        started = []
+        with mock.patch.object(bulk.Job, "start", lambda job, *a, **k: started.append(job)):
+            dialog.start()                                   # Start keeps to the folder
+        self.assertEqual([e["path"] for e, _ in started[0].jobs], [str(GAME_B)])
+        self.assertEqual(started[0].scope, "aaa")
+        dialog.close()
+        self.w.save_job = None
+
+    def test_the_chip_comes_back_after_a_restart_and_closing_stops_a_run(self):
+        import chira_savebulk as bulk
+        entry = self.w.library.get(GAME_A)
+        job = bulk.Job([(entry, None)], scope="nov1")
+        job.results, job.finished = [bulk.Result(bulk.NEEDS_YOU, "x")], True
+        bulk.save_job(job, self.w.SAVE_JOB_FILE)
+        self.w.save_job = None
+        self.w.load_last_save_job()                       # what startup does
+        self.assertEqual(self.w.save_job.scope, "nov1")
+        self.assertIn("need you", self.w.saves_chip.text())
+        self.assertFalse(self.w.saves_chip.isHidden())
+        running = bulk.Job([(entry, None)])
+        running.running = True
+        self.w.save_job = running
+        self.w.close()
+        self.assertTrue(running.cancelled)
+        self.w.save_job = None
+        self.w.SAVE_JOB_FILE.unlink(missing_ok=True)
+
+    @linux_only
+    def test_a_library_game_is_looked_up_in_its_own_prefix(self):
+        a, b = self.w.game_appdata({"path": str(GAME_A)}), self.w.game_appdata({"path": str(GAME_B)})
+        self.assertIn("steamuser/AppData", str(a))
+        self.assertNotEqual(a, b)                      # shared prefix vs the game's own
 
     def test_a_save_dialog_closed_mid_download_leaves_no_files(self):
         import tempfile, zipfile
@@ -1172,6 +1395,7 @@ class LauncherFlows(unittest.TestCase):
         self.assertTrue(seen["is_tool"])
         self.assertEqual(seen["prefix"], w.current_prefix())
 
+    @linux_only
     def test_launch_through_mtool_starts_the_patched_exe_with_dll_overrides(self):
         import tempfile
         tmp = Path(tempfile.mkdtemp())
@@ -1318,9 +1542,43 @@ class LauncherFlows(unittest.TestCase):
         self.w.select_game(str(GAME_B))
         self.assertEqual(self.w.diag_button.property("role"), "secondary")
 
+    def test_diagnose_knows_whether_a_game_runs(self):
+        self.w.select_game(str(GAME_A))
+        dialog = mock.Mock(result=None)
+        with mock.patch.object(sys.modules[type(self.w).diagnose.__module__], "DiagnoseDialog",
+                               return_value=dialog) as made, mock.patch.object(self.w, "play_now", {}):
+            self.w.diagnose()
+            running = made.call_args.kwargs["game_running"]
+            self.assertFalse(running())
+            self.w.play_now[str(GAME_B)] = time.time()           # any game, also one seen after the window opened
+            self.assertTrue(running())
+
+    def test_the_ai_is_told_what_the_default_vr_mode_means(self):
+        self.w.select_game(str(GAME_A))
+        with mock.patch.object(sys.modules[type(self.w).diagnose.__module__], "DiagnoseDialog",
+                               return_value=mock.Mock(result=None)) as made:
+            for mode, said in (("session", True), ("off", False)):
+                self.w.vr_combo.setCurrentIndex(self.w.vr_combo.findData(mode))
+                self.w.diagnose()
+                context = made.call_args.args[6]
+                self.assertIn(f"VR mode: {mode}", context)
+                self.assertEqual("does not mean the game uses VR" in context, said)
+
+    @unittest.skipUnless(v2.WINDOWS, "Windows only")
+    def test_a_program_that_fails_at_once_is_reported(self):
+        log = HOME / "ended.log"
+        self.w.watch = {"exe": GAME_B, "key": "nobody", "t": time.time(), "seen": False}
+        self.w.windows_program_ended(GAME_B, log, 0)              # handed over to another program: no failure
+        self.w.watch_launch()
+        self.assertIsNotNone(self.w.watch)
+        self.w.windows_program_ended(GAME_B, log, 0xC0000135 - 2**32)
+        self.w.watch_launch()
+        self.assertIn("closed 0 s after launch", self.w.status.text())
+        self.assertIn("# exit code 0xC0000135", log.read_text(encoding="utf-8"))
+
     def test_finished_children_are_reaped(self):
         import subprocess
-        proc = v2.track(subprocess.Popen(["true"]))
+        proc = v2.track(subprocess.Popen([sys.executable, "-c", ""]))
         proc.wait()
         v2.reap_children()
         self.assertNotIn(proc, v2.CHILDREN)
@@ -1339,7 +1597,7 @@ class LauncherFlows(unittest.TestCase):
         self.w.tabs.setCurrentWidget(self.w.game_page)
         tabs = self.w.page_tabs
         tabs.setCurrentIndex(1)                         # Launch settings: the Runtime dropdown is visible
-        combo = self.w.runtime_combo
+        combo = self.w.vr_combo if v2.WINDOWS else self.w.runtime_combo      # no Runtime dropdown on Windows
         self.assertTrue(combo.isVisible())
         self.assertGreater(combo.count(), 1)
         before = combo.currentIndex()
@@ -1568,6 +1826,7 @@ class LaunchButton(unittest.TestCase):
         self.mod.subprocess.Popen = self.real
         self.w.close()
 
+    @linux_only
     def test_launch_game_env(self):
         (GAME_B.parent / "winhttp.dll").write_bytes(b"")
         (GAME_B.parent / "doorstop_config.ini").write_text("")
@@ -1585,6 +1844,7 @@ class LaunchButton(unittest.TestCase):
         self.assertEqual(prof["auto_prefix"], str(v2.dedicated_prefix(GAME_B)))   # fixed once used
         self.assertEqual(env["STEAM_COMPAT_DATA_PATH"], prof["auto_prefix"])
 
+    @linux_only
     def test_tool_exe_gets_windows_path(self):
         tool = HOME / "tools" / "Luna Translator" / "Luna.exe"
         tool.parent.mkdir(parents=True, exist_ok=True)
@@ -1599,6 +1859,7 @@ class LaunchButton(unittest.TestCase):
         self.assertEqual(kw["cwd"], str(tool.parent))
         self.assertEqual(kw["env"]["STEAM_COMPAT_DATA_PATH"], str(v2.dedicated_prefix(GAME_B)))
 
+    @linux_only
     def test_tool_in_shared_prefix_and_menu(self):
         mtool = HOME / "tools" / "MTool" / "MTool.exe"
         mtool.parent.mkdir(parents=True, exist_ok=True)
@@ -1615,6 +1876,61 @@ class LaunchButton(unittest.TestCase):
         self.assertEqual(kw["env"]["STEAM_COMPAT_DATA_PATH"], str(v2.P.shared_prefix))
         self.assertEqual(kw["cwd"], str(mtool.parent))
 
+
+
+class JapaneseLocale(unittest.TestCase):
+    """Windows: a ticked Japanese locale that Locale Emulator can't give is asked about, not left out quietly."""
+
+    def launch(self, answer, skipped="Locale Emulator is not set up"):
+        write_profiles()
+        w = fresh()
+        self.addCleanup(w.close)
+        exe = HOME / "jp" / "g.exe"
+        exe.parent.mkdir(exist_ok=True)
+        exe.write_bytes(b"MZ")
+        plan = {"command": ["true"], "env": {}, "cwd": str(HOME), "runtime_label": "x", "error": None,
+                "notes": ["why"], "jp_skipped": skipped}
+        module = sys.modules["chira_launch"]
+        started = mock.Mock(pid=1)
+        w.game = exe
+        w.jp_cb.setChecked(True)
+        with mock.patch.object(module.core, "build_launch", return_value=plan), \
+                mock.patch.object(module, "ask_locale", return_value=answer) as asked, \
+                mock.patch.object(module, "track"), mock.patch.object(w, "prefix_guard", return_value=True), \
+                mock.patch.object(module.win, "start", return_value=started) as start, \
+                mock.patch.object(module.subprocess, "Popen", return_value=started) as popen, \
+                mock.patch.object(w, "check_running"), mock.patch.object(w, "jp_locale_ok", return_value=True):
+            w.launch(exe, "Launched")
+        return asked, start.called or popen.called, module.log_file(exe)
+
+    def test_no_leaves_the_game_alone(self):
+        asked, started, _log = self.launch(None)
+        self.assertIn("why", asked.call_args[0][1])
+        self.assertFalse(started)
+
+    def test_yes_starts_it_and_the_log_says_it_was_skipped(self):
+        asked, started, log = self.launch("start")
+        self.assertTrue(asked.called and started)
+        self.assertIn("jp=skipped (Locale Emulator is not set up)", log.read_text(encoding="utf-8"))
+
+    def test_after_the_download_the_game_starts(self):
+        w = fresh()
+        self.addCleanup(w.close)
+        saved = dict(v2.P.data)
+        self.addCleanup(lambda: setattr(v2.P, "data", saved))
+        started = []
+        with mock.patch.object(v2.P, "save"):
+            w.locale_emulator_ready(RuntimeError("no network"), lambda: started.append(1))
+            self.assertIn("no network", w.status.text())
+            self.assertEqual(started, [])
+            w.locale_emulator_ready(GAME_A, lambda: started.append(1))
+        self.assertEqual((started, v2.P.data["locale_emulator"]), ([1], str(GAME_A)))
+
+    def test_nothing_is_asked_when_it_works_or_can_never_work(self):
+        for reason in ("", "64-bit game"):
+            asked, started, _log = self.launch(None, reason)
+            self.assertFalse(asked.called)
+            self.assertTrue(started)
 
 
 class ToolButtonSettings(unittest.TestCase):
@@ -1671,6 +1987,9 @@ class SetupWizardFlows(unittest.TestCase):
         v2.P.data["setup_done"] = False
         self.real_find = v2.ocsetup.find
         v2.ocsetup.find = lambda: None              # as if opencode is not installed (PATH is the real one)
+        models = mock.patch("chira_localai.models", lambda: [])          # never this PC's own Ollama
+        models.start()
+        self.addCleanup(models.stop)
         self.w = fresh()
         self.scanned = []
         self.ai_setups = []
@@ -1694,17 +2013,15 @@ class SetupWizardFlows(unittest.TestCase):
 
     def test_finish_saves_every_answer_and_scans(self):
         def steps(d):
-            self.assertEqual(d.step.text(), "Step 1 of 7")
+            self.assertEqual(d.step.text(), f"Step 1 of {d.pages.count()}")
             self.assertFalse(d.back.isEnabled())
             d.next.click()
             d.back.click()
             self.assertEqual(d.pages.currentIndex(), 0)
-            d.next.click()
-            d.next.click()
-            d.next.click()
-            d.next.click()
-            d.auto_mode.setChecked(True)
-            d.next.click()
+            while not d.pages.currentWidget().isAncestorOf(d.nsfw):
+                if d.pages.currentWidget().isAncestorOf(d.auto_mode):
+                    d.auto_mode.setChecked(True)
+                d.next.click()
             d.nsfw.setChecked(True)
             d.private.setChecked(False)
             d.next.click()
@@ -1715,7 +2032,8 @@ class SetupWizardFlows(unittest.TestCase):
         self.assertTrue(v2.P.data["setup_done"])
         self.assertTrue(json.loads((CONFIG / "settings-v2.json").read_text())["setup_done"])
         profiles = json.loads(PROFILES.read_text())
-        self.assertEqual(profiles["defaults"]["prefix"], "auto")
+        if not v2.WINDOWS:                      # no prefixes there: nothing was asked
+            self.assertEqual(profiles["defaults"]["prefix"], "auto")
         self.assertEqual(profiles["ui"]["theme"]["color_window"].lower(),
                          v2.theme.preset_theme("cherry")["color_window"].lower())     # the preselected Cherry look
         self.assertTrue(profiles["ui"]["theme"]["colors_enabled"])
@@ -1726,7 +2044,7 @@ class SetupWizardFlows(unittest.TestCase):
 
     def test_ai_ticked_sets_it_up_before_the_scan(self):
         def steps(d):
-            for _ in range(6):
+            for _ in range(d.pages.count() - 1):
                 d.next.click()
             self.assertFalse(d.ai.isHidden())
             d.ai.setChecked(True)
@@ -1740,7 +2058,7 @@ class SetupWizardFlows(unittest.TestCase):
         dialog = v2.SetupWizard(self.w, {})
         self.assertTrue(dialog.ai.isHidden())
         self.assertFalse(dialog.values()["ai"])
-        texts = [lab.text() for lab in dialog.pages.widget(6).findChildren(v2.QLabel)]
+        texts = [lab.text() for lab in dialog.pages.widget(dialog.pages.count() - 1).findChildren(v2.QLabel)]
         self.assertTrue(any("Ask AI is ready" in t for t in texts), texts)
         dialog.deleteLater()
 
@@ -1754,6 +2072,7 @@ class SetupWizardFlows(unittest.TestCase):
         self.assertFalse(json.loads(PROFILES.read_text())["ui"]["nsfw_sources"])
         self.assertEqual(self.scanned, [])
 
+    @linux_only
     def test_no_proton_page_names_the_installed_steam(self):
         dialog = v2.SetupWizard(self.w, {})
         texts = [lab.text() for lab in dialog.pages.widget(3).findChildren(v2.QLabel)]
@@ -1819,6 +2138,105 @@ class SetupWizardFlows(unittest.TestCase):
         self.drive(resumed)
         self.assertNotIn("setup_resume", json.loads(PROFILES.read_text())["ui"])
 
+    def finish_on_the_ai_page(self, choose=lambda d: None):
+        def steps(d):
+            while d.pages.currentIndex() < d.pages.count() - 1:
+                d.next.click()
+            d.show_models(["ollama/a:1b", "ollama/b:2b"])
+            choose(d)
+            d.next.click()
+        self.drive(steps)
+        return {k: v for k, v in json.loads(PROFILES.read_text())["ui"].items() if k.startswith("ai_")}
+
+    def test_a_local_model_picked_in_setup_is_what_ask_ai_opens_with(self):
+        self.w.profiles["ui"]["ai_model"] = "opencode/x"
+
+        def local(d):
+            d.ai.setChecked(True)
+            d.use_local.setChecked(True)
+            d.local_models.setCurrentIndex(1)
+        picked = {"ai_model": "opencode/x", "ai_local_model": "ollama/b:2b", "ai_use_local": True}
+        self.assertEqual(self.finish_on_the_ai_page(local), picked)
+        self.assertEqual(self.ai_setups, [])                 # opencode is not needed then
+        self.assertEqual(self.finish_on_the_ai_page(), picked)                   # setup again, nothing touched
+        back = self.finish_on_the_ai_page(lambda d: d.use_opencode.setChecked(True))
+        self.assertEqual(back, {**picked, "ai_use_local": False})
+
+    def choose_gemma(self, outcome, here=False):
+        gemma = v2.gemma
+        self.opened = []
+
+        def run(dialog):
+            self.opened.append((v2.P.data["setup_done"], self.scanned[:]))
+            return outcome
+        with mock.patch.object(v2.GemmaDialog, "run", run), mock.patch.object(gemma, "installed", lambda: here):
+            return self.finish_on_the_ai_page(lambda d: (d.show_gemma((here, "", {"name": "RX", "vram": 8 * 2**30})),
+                                                         d.use_gemma.click()))
+
+    def test_gemma_is_the_choice_only_after_its_download(self):
+        before = {"ai_local_model": "ollama/b:2b", "ai_use_local": True}
+        self.w.profiles["ui"].update(before)
+        self.assertEqual(self.choose_gemma(False), before)                # cancelled or failed
+        self.assertEqual(self.opened, [(True, [])])                       # after Finish, before the scan's window
+        self.assertEqual(self.ai_setups, [])
+        chosen = {"ai_local_model": v2.gemma.MODEL, "ai_use_local": True}
+        self.assertEqual(self.choose_gemma(True), chosen)
+        self.assertEqual(self.choose_gemma(None, here=True), chosen)
+        self.assertEqual(self.opened, [])                                 # already there: nothing to download
+
+    def test_gemma_can_be_deleted_in_settings_but_not_while_it_works(self):
+        self.w.profiles["ui"].update(ai_local_model=v2.gemma.MODEL, ai_use_local=True, ai_model="opencode/x")
+        with mock.patch.object(v2.gemma, "remove") as remove, mock.patch.object(v2, "ask", return_value=True) as asked:
+            self.w.remove_gemma()                                         # nothing downloaded
+            asked.assert_not_called()
+            with mock.patch.object(v2.gemma, "left_over", lambda: True):      # also a half download
+                with v2.localai.GEMMA_BUSY:
+                    self.w.remove_gemma()
+                remove.assert_not_called()
+                self.assertIn("still working", self.w.status.text())
+                asked.return_value = False
+                self.w.remove_gemma()
+                remove.assert_not_called()
+                asked.return_value = True
+                self.w.remove_gemma()
+                remove.assert_called_once_with()
+                self.assertFalse(v2.localai.GEMMA_BUSY.locked())
+                ui = json.loads(PROFILES.read_text())["ui"]
+                self.assertEqual((ui.get("ai_local_model"), ui["ai_use_local"], ui["ai_model"]), (None, False, "opencode/x"))
+                remove.side_effect = OSError("in use")
+                self.w.remove_gemma()
+                self.assertIn("in use", self.w.status.text())
+                self.assertFalse(v2.localai.GEMMA_BUSY.locked())
+
+    def test_setup_without_an_ai_choice_saves_none(self):
+        self.assertEqual(self.finish_on_the_ai_page(), {})
+
+    def test_an_update_during_a_game_waits_until_chira_is_closed_on_windows(self):
+        self.w.play_now = {"/games/a.exe": 1}
+        dialog = mock.Mock(restart_path=Path("/x/setup.exe"))
+        dialog.exec.return_value = v2.QDialog.Accepted
+        with mock.patch.object(v2, "UpdateDialog", return_value=dialog), mock.patch.object(v2, "WINDOWS", True), \
+                mock.patch.object(self.w, "close") as close:
+            self.w.check_updates()
+        self.w.play_now = {}
+        close.assert_not_called()
+        self.assertEqual(self.w.restart_into[0], str(Path("/x/setup.exe")))
+        self.assertNotIn("/RELAUNCH=1", self.w.restart_into)            # the user closed Chira: it stays closed
+        self.w.restart_into = None
+
+    def test_the_last_runs_exit_code_stays_out_of_the_new_log(self):
+        log = HOME / "again.log"
+        log.write_text("new run\n")
+        old, new = object(), object()
+        self.w.log_runs[log] = new
+        self.w.watch = {"exe": GAME_B, "key": "k", "t": 0, "seen": False}
+        self.w.windows_program_ended(GAME_B, log, 5, old)
+        self.assertEqual((log.read_text(), self.w.watch["seen"]), ("new run\n", False))
+        self.w.windows_program_ended(GAME_B, log, 5, new)
+        self.assertIn("# exit code 0x00000005", log.read_text())
+        self.assertTrue(self.w.watch["seen"])
+        self.w.watch = None
+
     def test_no_language_switch_is_saved_while_a_game_is_running(self):
         def steps(d):
             self.pick_language(d, "de")
@@ -1836,7 +2254,7 @@ class SetupWizardFlows(unittest.TestCase):
         self.w.profiles.setdefault("ui", {})["language"] = "de"      # picked in Settings, never restarted
 
         def steps(d):
-            for _ in range(7):
+            for _ in range(d.pages.count()):
                 d.next.click()
         with mock.patch("chira_i18n.shown", "en"), mock.patch("chira_i18n.available", lambda: ["en", "de"]):
             self.drive(steps)
@@ -1854,8 +2272,8 @@ class SetupWizardFlows(unittest.TestCase):
 
     def test_short_path_of_a_games_folder_is_not_a_dot(self):
         v2.P.data["games_dirs"] = [str(HOME / "Games")]
-        self.assertEqual(v2.short_path(HOME / "Games"), "~/Games")
-        self.assertEqual(v2.short_path(GAME_A), "nov1/Alpha/Alpha.exe")
+        self.assertEqual(v2.short_path(HOME / "Games"), os.path.join("~", "Games"))
+        self.assertEqual(v2.short_path(GAME_A), os.path.join("nov1", "Alpha", "Alpha.exe"))
 
 
 if __name__ == "__main__":

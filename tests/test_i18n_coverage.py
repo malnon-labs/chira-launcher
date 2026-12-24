@@ -76,9 +76,9 @@ def texts(root):
 
 # names: of this program, of others, of languages, sites, the game, folders; Qt translates its own buttons
 NOT_TRANSLATED = re.compile(r"^(Chira Launcher|Zorblax|Proton|Proton log|System Wine|UMU-Proton|GE-Proton[-\d\w]*|Cancel|Save|OK|Close"
-                            r"|Google|Bing|DuckDuckGo|Yandex|Unknown engine|Epic|GOG|Steam|Lutris|VNDB|itch\.io|SaveGame\.Pro|SaveGameDownload|Saves for Games|Ludusavi manifest|Web \(Bing\)|PROTON_LOG=1 %command% -windowed)$"
+                            r"|Google|Bing|DuckDuckGo|Yandex|Unknown engine|Epic|GOG|Steam|Lutris|VNDB|itch\.io|SaveGame\.Pro|SaveGameDownload|Saves for Games|Ludusavi manifest|Web \(Bing\)|(PROTON_LOG=1 )?%command% -windowed|Windows)$"
                             r"|^\d\d \w{3} – \d\d \w{3} \d{4}$"      # a date range, in the language's own month names
-                            r"|^[/~]|^([\U0001F1E6-\U0001F1FF]{2}\s+)?(Deutsch|English|Español|Français|Italiano|Polski|Português)")
+                            r"|^[/~]|^[A-Z]:\\|^([\U0001F1E6-\U0001F1FF]{2}\s+)?(Deutsch|English|Español|Français|Italiano|Polski|Português)")
 failed = []
 for make in windows:
     name = getattr(make, "__name__", "Launcher")

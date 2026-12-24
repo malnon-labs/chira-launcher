@@ -491,7 +491,7 @@ class ThemeDialog(QDialog):
             data["image_name"] = image.name
             data["image_data"] = base64.b64encode(image.read_bytes()).decode()   # theme works on any PC
         try:
-            Path(path).write_text(json.dumps(data, indent=1))
+            Path(path).write_text(json.dumps(data, indent=1), encoding="utf-8")
             self.launcher.set_status(tr("Theme exported to {short_path}").format(short_path=short_path(path)), "ok")
         except OSError as e:
             QMessageBox.warning(self, tr("Export failed"), str(e))
@@ -501,7 +501,7 @@ class ThemeDialog(QDialog):
         if not path:
             return
         try:
-            data = json.loads(Path(path).read_text())
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
             if data.get("kind") not in (THEME_FILE_KIND, *OLD_THEME_FILE_KINDS) or not isinstance(data.get("theme"), dict):
                 raise ValueError(tr("not a launcher theme file"))
             cfg = clean_theme(data["theme"])

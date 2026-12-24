@@ -1,12 +1,14 @@
 """Dialogs and small widgets of the launcher."""
 from chira_i18n import QT_TR_NOOP, tr  # noqa: E402
 from chira_common import *  # noqa: F401,F403
-from PySide6.QtCore import QRect, QStandardPaths
-from PySide6.QtWidgets import QAbstractButton, QSizePolicy
+from PySide6.QtCore import QLocale, QRect, QStandardPaths
+from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QTreeWidget, QTreeWidgetItem
 from PySide6.QtGui import QKeySequence, QShortcut
 import html
 from PySide6.QtGui import QFontMetrics
 from chira_icons import icon, menu_icon, set_icon
+import chira_gemma as gemma
+import chira_le as le
 import chira_localai as localai
 import chira_i18n as i18n
 import threading
@@ -595,6 +597,11 @@ class DefaultsDialog(QDialog):
         vr = QLabel(tr("VR is always off for a new game."))
         set_role(vr, "muted")
         box.addWidget(vr)
+        if WINDOWS:
+            self.checks["jp_locale"].setText(tr("Japanese locale (Locale Emulator)"))
+            for w in (grid.itemAtPosition(0, 0).widget(), self.runtime, grid.itemAtPosition(1, 0).widget(),
+                      self.prefix, vr, *(cb for key, cb in self.checks.items() if key != "jp_locale")):
+                w.hide()
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         set_role(buttons.button(QDialogButtonBox.Save), "primary")
@@ -1416,6 +1423,136 @@ class AISetupDialog(QDialog):
         super().done(result)
 
 
+def gemma_size():
+    return QLocale(i18n.shown).toString(gemma.DOWNLOAD_BYTES / 1e9, "f", 1)
+
+
+def gemma_needs():
+    """What Gemma asks of the PC and of its reader, in red."""
+    label = set_role(QLabel(tr("Needs a dedicated graphics card with 4 GB of memory and downloads about {size} GB. Not for "
+                               "low-power PCs. It can be very wrong: check its advice before you follow it."
+                               ).format(size=gemma_size())), "status", kind="bad")
+    label.setWordWrap(True)
+    return label
+
+
+def look_at_gemma():
+    """(downloaded, "" | "none" | "weak", the graphics card) for Gemma; may block."""
+    if not gemma.OFFERED:
+        return False, "none", None
+    card = gemma.gpu()
+    return gemma.installed(), gemma.problem(card), card
+
+
+class GemmaDialog(QDialog):
+    """Downloads Gemma, the model Ask AI can run on this PC. start=True: the user has already said yes to it."""
+
+    def __init__(self, parent, start=False):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Download {name}").format(name=gemma.NAME))
+        self.setMinimumWidth(480)
+        self.downloaded, self.stop, self.is_open = False, None, True
+        self.shown_at = 0.0
+        box = QVBoxLayout(self)
+        intro = QLabel(tr("Ask AI can use {name}, a model that runs on this computer. It has to be downloaded once."
+                          ).format(name=gemma.NAME))
+        intro.setWordWrap(True)
+        box.addWidget(intro)
+        self.needs = gemma_needs()
+        box.addWidget(self.needs)
+        self.bar = QProgressBar()
+        self.bar.hide()
+        box.addWidget(self.bar)
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        box.addWidget(self.state)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.later = QPushButton(tr("Not now"))
+        self.later.clicked.connect(self.cancel)
+        self.go = set_icon(set_role(QPushButton(tr("Download")), "download"), "download")
+        self.go.setDefault(True)
+        self.go.clicked.connect(self.start)
+        for b in (self.later, self.go):
+            b.setMinimumSize(150, 34)
+            row.addWidget(b)
+        box.addLayout(row)
+        if start:
+            QTimer.singleShot(0, self.start)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        grow_to_fit(self)
+
+    def run(self):
+        self.exec()
+        return self.downloaded
+
+    def start(self):
+        if self.stop is not None or not self.is_open:
+            return
+        stop = self.stop = threading.Event()
+        self.go.setEnabled(False)
+        self.go.setText(tr("Working…"))
+        self.later.setText(tr("Cancel"))
+        self.bar.setRange(0, 0)
+        self.bar.show()
+        set_role(self.state, "status", kind="info")
+        self.state.setText("")
+
+        def progress(done, total):
+            now = time.monotonic()
+            if now - self.shown_at > 0.1:                # it may be called for every piece
+                self.shown_at = now
+                bridge().post(lambda: self.show_progress(done, total))
+
+        def work():
+            with localai.GEMMA_BUSY:                     # an earlier one may still be stopping
+                return gemma.download(progress, stop)
+        bridge().run(work, self.finished)
+
+    def show_progress(self, done, total):
+        if not alive(self) or self.stop is None or self.stop.is_set():
+            return
+        self.state.setText(tr("Downloading… {value:.0f} / {value2:.0f} MB").format(value=done / 1e6, value2=total / 1e6))
+        self.bar.setRange(0, 1000 if total else 0)
+        if total:
+            self.bar.setValue(int(done * 1000 / total))
+
+    def cancel(self):
+        if self.stop is None:
+            self.reject()
+            return
+        self.stop.set()                                  # finished() then says how it ended
+        self.later.setEnabled(False)
+
+    def finished(self, result):
+        if not alive(self):
+            return
+        self.stop = None
+        self.later.setEnabled(True)
+        if result is True:
+            self.downloaded = True
+            self.accept()
+            return
+        self.bar.hide()
+        failed = isinstance(result, Exception)
+        set_role(self.state, "status", kind="bad" if failed else "warn")
+        self.state.setText((tr("Download did not finish: {result}").format(result=result) if failed else
+                            tr("Download cancelled.")) + "\n"
+                           + tr("Ask AI keeps your earlier choice and offers this download again."))
+        self.go.setEnabled(True)
+        self.go.setText(tr("Try again"))
+        self.later.setText(tr("Not now"))
+        grow_to_fit(self)
+
+    def done(self, result):
+        if self.stop is not None:
+            self.stop.set()
+        self.is_open = False
+        super().done(result)
+
+
 class ProtonSetupDialog(QDialog):
     """Download GE-Proton or UMU-Proton from GitHub into Steam's compatibilitytools.d (no admin rights).
     Nothing starts until the button is pressed."""
@@ -1528,6 +1665,253 @@ class ProtonSetupDialog(QDialog):
         super().done(result)
 
 
+class DuplicatesDialog(QDialog):
+    """Library ⋯ → Find duplicate games: games that look like one game (another version, another shop's edition),
+    with version, folder and play time. Per group: remove one copy (its rating, notes, status, tags and play time
+    move to the copy kept; the usual Remove question, with Delete the game files, comes first) or say they are not
+    the same game (remembered). Nothing is removed or merged without the user."""
+
+    def __init__(self, launcher):
+        super().__init__(launcher)
+        self.launcher = launcher
+        self.setWindowTitle(tr("Find duplicate games"))
+        self.resize(760, 460)
+        box = QVBoxLayout(self)
+        intro = QLabel(tr("These games look like the same game more than once. Pick the copy you don't want and "
+                          "remove it: its rating, notes, status, tags and play time move to the copy you keep. "
+                          "Saves stay where they are."))
+        intro.setWordWrap(True)
+        box.addWidget(intro)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels([tr("Game"), tr("Version"), tr("Play time"), tr("Folder")])
+        self.tree.setRootIsDecorated(True)
+        self.tree.currentItemChanged.connect(lambda *_: self.update_buttons())
+        box.addWidget(self.tree, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        self.open_button = buttons.addButton(tr("Open folder"), QDialogButtonBox.ActionRole)
+        self.open_button.clicked.connect(self.open_selected)
+        self.remove_button = set_role(buttons.addButton(tr("Remove this copy…"), QDialogButtonBox.ActionRole),
+                                      "danger")
+        self.remove_button.clicked.connect(lambda: self.remove_selected())
+        self.dismiss_button = buttons.addButton(tr("Not the same game"), QDialogButtonBox.ActionRole)
+        self.dismiss_button.clicked.connect(self.dismiss_selected)
+        buttons.rejected.connect(self.reject)
+        box.addWidget(buttons)
+        self.fill()
+
+    def dismissed(self):
+        return self.launcher.profiles.setdefault("ui", {}).setdefault("not_duplicates", [])
+
+    def fill(self):
+        self.tree.clear()
+        self.groups = dupes.groups(self.launcher.library.games.values(), self.dismissed())
+        for n, group in enumerate(self.groups):
+            head = QTreeWidgetItem([tr("{name}   ({count} copies)").format(name=group[0]["name"], count=len(group))])
+            head.setData(0, Qt.UserRole, (n, None))
+            self.tree.addTopLevelItem(head)
+            for entry in group:
+                path = Path(entry["path"])
+                row = QTreeWidgetItem([entry["name"], dupes.version(entry),
+                                       duration_text(entry.get("play_seconds") or 0),
+                                       short_path(path.parent)])
+                row.setData(0, Qt.UserRole, (n, entry["path"]))
+                row.setToolTip(3, str(path))
+                head.addChild(row)
+            head.setExpanded(True)
+        for column in range(3):
+            self.tree.resizeColumnToContents(column)
+        if not self.groups:
+            empty = QTreeWidgetItem([tr("No duplicates found.")])
+            empty.setFlags(Qt.NoItemFlags)
+            self.tree.addTopLevelItem(empty)
+        self.update_buttons()
+
+    def selected(self):
+        """(group index, path or None) of the current row, or (None, None)."""
+        item = self.tree.currentItem()
+        data = item.data(0, Qt.UserRole) if item is not None else None
+        return data if data else (None, None)
+
+    def update_buttons(self):
+        n, path = self.selected()
+        self.open_button.setEnabled(path is not None)
+        self.remove_button.setEnabled(path is not None)
+        self.dismiss_button.setEnabled(n is not None)
+
+    def open_selected(self):
+        _, path = self.selected()
+        if path:
+            open_path(Path(path).parent)
+
+    def remove_selected(self, ask=True):
+        n, path = self.selected()
+        if path is None:
+            return
+        library = self.launcher.library
+        gone = library.get(path)
+        others = [library.get(e["path"]) for e in self.groups[n] if e["path"] != path]
+        others = [e for e in others if e is not None]
+        if gone is None or not others:
+            return
+        keep = self.pick_keep(gone, others)
+        if keep is None:
+            return
+        self.launcher.save_notes()          # the notes being typed belong to the copy shown, before anything moves
+        before = (json.loads(json.dumps(keep)), json.loads(json.dumps(gone)))
+        self.launcher.remove_entries([gone], ask=ask, before=lambda: dupes.merge_into(keep, gone))
+        if library.get(path) is not None:                 # Keep pressed, or the history couldn't be written
+            keep.clear()
+            keep.update(before[0])
+            gone.clear()
+            gone.update(before[1])
+            return
+        after = {k: keep.get(k) for k in lib.KEPT_FIELDS}
+        library.undo = [dict(gone, merged_into={"path": keep["path"], "before": before[0], "gone": before[1],
+                                                "after": json.loads(json.dumps(after))})]
+        library.save()
+        self.launcher.reload_review()        # the kept copy may be the game shown: its notes editor takes the merge
+        self.launcher.set_status(tr("{gone} removed; its play time, rating and notes are now on {keep}").format(
+            gone=gone["name"], keep=keep["name"]), "ok")
+        self.fill()
+
+    def pick_keep(self, gone, others):
+        """The copy that takes over what gone had: the only other one, or the user's pick among several."""
+        if len(others) == 1:
+            return others[0]
+        names = [f"{e['name']}  —  {short_path(Path(e['path']).parent)}" for e in others]
+        name, ok = QInputDialog.getItem(self, tr("Find duplicate games"),
+                                        tr("Which copy keeps the rating, notes and play time of {name}?"
+                                           ).format(name=gone["name"]), names, 0, False)
+        return others[names.index(name)] if ok and name in names else None
+
+    def dismiss_selected(self):
+        n, _ = self.selected()
+        if n is None:
+            return
+        self.dismissed().append(dupes.group_key(self.groups[n]))
+        write_json(PROFILES_FILE, self.launcher.profiles)
+        self.fill()
+
+
+class ProtonVersionsDialog(QDialog):
+    """Settings → Games → Proton versions: the builds in compatibilitytools.d with their size and the games
+    that use them; tick and delete the old ones (1-2 GB each). Steam's own Protons are not listed. .changed is
+    True when something was deleted."""
+
+    def __init__(self, parent, profiles, running=()):
+        """running: names of the Proton builds games run on right now (never deleted under them)."""
+        super().__init__(parent)
+        self.running = set(running)
+        self.setWindowTitle(tr("Proton versions"))
+        self.resize(560, 420)
+        self.profiles, self.sizes, self.changed, self.is_open = profiles, {}, False, True
+        box = QVBoxLayout(self)
+        intro = QLabel(tr("Proton builds you added (downloaded here or with another Proton manager). Tick the "
+                          "ones you no longer need and delete them. Steam's own Proton versions are managed in "
+                          "Steam."))
+        intro.setWordWrap(True)
+        box.addWidget(intro)
+        self.list = QListWidget()
+        self.list.itemChanged.connect(lambda *_: self.update_button())
+        box.addWidget(self.list, 1)
+        self.state = set_role(QLabel(), "muted")
+        self.state.setWordWrap(True)
+        box.addWidget(self.state)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        self.delete_button = set_icon(set_role(buttons.addButton(tr("Delete ticked"), QDialogButtonBox.ActionRole),
+                                               "danger"), "trash")
+        self.delete_button.clicked.connect(self.delete_checked)
+        buttons.rejected.connect(self.reject)
+        box.addWidget(buttons)
+        self.fill()
+        paths = [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
+        bridge().run(lambda: {p: 0 if Path(p).is_symlink() else protondl.folder_size(p) for p in paths}, self.sized)
+
+    def fill(self):
+        self.list.blockSignals(True)
+        self.list.clear()
+        for path in protondl.installed():
+            item = QListWidgetItem()
+            item.setData(Qt.UserRole, str(path))
+            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Unchecked)
+            self.list.addItem(item)
+            self.paint(item)
+        self.list.blockSignals(False)
+        if not self.list.count():
+            self.state.setText(tr("No Proton builds were added: Download Proton… gets one."))
+        self.update_button()
+
+    def paint(self, item):
+        path = item.data(Qt.UserRole)
+        name = Path(path).name
+        games = len(protondl.used_by(name, self.profiles))
+        parts = [name]
+        if path in self.sizes:
+            parts.append(f"{self.sizes[path] / 1e9:.1f} GB")
+        if games:
+            parts.append(tr("used by {count} game(s)").format(count=games))
+        if protondl.is_default(name, self.profiles):
+            parts.append(tr("new-game default"))
+        if not games and not protondl.is_default(name, self.profiles):
+            parts.append(tr("not used"))
+        self.list.blockSignals(True)
+        item.setText("   ·   ".join(parts))
+        self.list.blockSignals(False)
+
+    def sized(self, sizes):
+        if not alive(self) or isinstance(sizes, Exception):
+            return
+        self.sizes.update(sizes)
+        for i in range(self.list.count()):
+            self.paint(self.list.item(i))
+
+    def ticked(self):
+        return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.Checked]
+
+    def update_button(self):
+        self.delete_button.setEnabled(bool(self.ticked()))
+
+    def delete_checked(self):
+        paths = self.ticked()
+        if not paths:
+            return
+        busy = [Path(p).name for p in paths if Path(p).name in self.running]
+        if busy:
+            set_role(self.state, "status", kind="bad")
+            self.state.setText(tr("A running game uses {names}: close it first.").format(names=", ".join(busy)))
+            return
+        games = sum(len(protondl.used_by(Path(p).name, self.profiles)) for p in paths)
+        size = sum(self.sizes.get(p, 0) for p in paths)
+        text = tr("Delete {count} Proton version(s)?").format(count=len(paths))
+        if size:
+            text += " " + tr("That frees {size:.1f} GB.").format(size=size / 1e9)
+        if games:
+            text += "\n\n" + tr("{count} game(s) use them: pick another Proton for those on the Game tab."
+                                 ).format(count=games)
+        if not ask(self, tr("Proton versions"), text, tr("Delete"), danger=True):
+            return
+        failed = []
+        for p in paths:
+            try:
+                protondl.remove(p)
+            except (OSError, ValueError) as error:
+                failed.append(f"{Path(p).name}: {error}")
+            else:
+                self.changed = True
+        self.fill()
+        for i in range(self.list.count()):
+            self.paint(self.list.item(i))
+        if failed:
+            set_role(self.state, "status", kind="bad")
+            self.state.setText(tr("Could not delete:") + "\n" + "\n".join(failed))
+
+    def done(self, result):
+        self.is_open = False
+        super().done(result)
+
+
 class DiagnoseDialog(SearchDialog):
     """Likely causes from the last launch's logs + error lines to search the web for."""
 
@@ -1536,9 +1920,15 @@ class DiagnoseDialog(SearchDialog):
               ("Bing", "https://www.bing.com/search?q={}"),
               ("Yandex", "https://yandex.com/search/?text={}"))
 
-    def __init__(self, parent, exe, prefix, name, engine, game_log, context="", ui=None):
+    def __init__(self, parent, exe, prefix, name, engine, game_log, context="", ui=None, options=None,
+                 game_running=lambda: False):
+        """options: (get, set) of the game's launch options text, for Apply under a finding (None: no Apply).
+        game_running: whether any game runs right now; no local model is used then."""
         super().__init__(parent)
         self.context = context
+        self.options = options
+        self.game_running = game_running
+        self.fix_list, self.fix_before = [], None
         self.ui = ui if ui is not None else {}
         self.game_log = Path(game_log)
         self.proc = None
@@ -1551,7 +1941,8 @@ class DiagnoseDialog(SearchDialog):
 
         box = QVBoxLayout(self)
         self.summary = QTextBrowser()
-        self.summary.setOpenExternalLinks(False)
+        self.summary.setOpenLinks(False)              # its only links are Apply (fix:N)
+        self.summary.anchorClicked.connect(self.summary_link)
         self.summary.setHtml(tr("<i>Reading logs…</i>"))
         self.answer = QTextBrowser()
         # answers hold text from models and websites: a click opens web pages only, never a file or another app
@@ -1562,8 +1953,29 @@ class DiagnoseDialog(SearchDialog):
                                           "and writes its suggestion here."))
         self.views = QTabWidget()
         self.views.addTab(self.summary, tr("From the logs"))
-        self.views.addTab(self.answer, tr("AI answer"))
+        self.answer_page = QWidget()
+        answer_box = QVBoxLayout(self.answer_page)
+        answer_box.setContentsMargins(0, 0, 0, 0)
+        answer_box.addWidget(self.answer, 1)
+        self.local_warning = set_role(QLabel(tr("This model can be very wrong. Double-check each step before you do it, "
+                                                "so you don't break anything.")), "status", kind="warn")
+        self.local_warning.setWordWrap(True)
+        self.local_warning.setContentsMargins(6, 0, 6, 4)
+        self.local_warning.hide()                     # belongs to an answer from a local model
+        answer_box.addWidget(self.local_warning)
+        self.views.addTab(self.answer_page, tr("AI answer"))
         box.addWidget(self.views, 5)
+        self.fix_row = QWidget()
+        fix_line = QHBoxLayout(self.fix_row)
+        fix_line.setContentsMargins(0, 0, 0, 0)
+        self.fix_label = set_role(QLabel(), "status", kind="ok")
+        self.fix_label.setWordWrap(True)
+        undo = set_icon(set_role(QPushButton(tr("Undo")), "secondary"), "undo-2")
+        undo.clicked.connect(self.undo_fix)
+        fix_line.addWidget(self.fix_label, 1)
+        fix_line.addWidget(undo)
+        self.fix_row.hide()
+        box.addWidget(self.fix_row)
         row = QHBoxLayout()
         self.busy = QProgressBar()
         self.busy.setRange(0, 0)               # moving bar = still working
@@ -1598,10 +2010,14 @@ class DiagnoseDialog(SearchDialog):
         menu = QMenu(search)
         for label, template in self.SEARCH:
             menu.addAction(label, lambda t=template: self.search(t))
-        menu.addAction(tr("ProtonDB (game name)"), lambda: open_private(
-            "https://www.protondb.com/search?q=" + quote(self.name)))
-        menu.addAction(tr("Game name + linux proton (Google)"), lambda: open_private(
-            "https://www.google.com/search?q=" + quote("\"{name}\" proton linux".format(name=self.name))))
+        if WINDOWS:
+            menu.addAction(tr("PCGamingWiki (game name)"), lambda: open_private(
+                "https://www.pcgamingwiki.com/w/index.php?search=" + quote(self.name)))
+        else:
+            menu.addAction(tr("ProtonDB (game name)"), lambda: open_private(
+                "https://www.protondb.com/search?q=" + quote(self.name)))
+            menu.addAction(tr("Game name + linux proton (Google)"), lambda: open_private(
+                "https://www.google.com/search?q=" + quote("\"{name}\" proton linux".format(name=self.name))))
         more = QToolButton()
         more.setText("▾")
         more.setToolTip(tr("Other sites"))
@@ -1623,9 +2039,13 @@ class DiagnoseDialog(SearchDialog):
                                              "session.")),
                 ("prefix", tr("Prefix info"), tr("Prefix 32/64-bit, winetricks verbs, DLLs next to the exe, exe "
                                              "bitness."))):
+            if WINDOWS:
+                text = tr("Game files") if key == "prefix" else text
+                tip = {"system": tr("Graphics card and driver, processor, memory, Windows version."),
+                       "prefix": tr("DLLs next to the exe, exe bitness.")}.get(key, "")
             box_ = QCheckBox(text)
             box_.setToolTip(tip)
-            box_.setChecked(bool(self.ui.get("diag_facts", {}).get(key)))
+            box_.setChecked(bool(self.ui.get("diag_facts", {}).get(key, key != "system")))
             box_.toggled.connect(lambda on, k=key: self.toggle_facts(k, on))
             self.fact_boxes[key] = box_
             row.addWidget(box_)
@@ -1650,7 +2070,10 @@ class DiagnoseDialog(SearchDialog):
         self.ask.clicked.connect(lambda: self.ask_ai())
         self.model = QComboBox()
         self.model.setEditable(True)
-        self.model.setToolTip(tr("opencode/… are online models (the free ones need no account). ollama/… are the models on your PC, from Ollama."))
+        self.model.setToolTip(tr("opencode/… are online models (the free ones need no account). On your PC: chira/… is "
+                                 "Gemma, which Chira downloads, and ollama/… are your own models from Ollama.") if gemma.OFFERED else
+                              tr("opencode/… are online models (the free ones need no account). ollama/… are your own "
+                                 "models from Ollama, on your PC."))
         self.model.addItem(self.ui.get("ai_model", AI_DEFAULT_MODEL))
         local = self.ui.get("ai_local_model")          # kept apart: AI names and search words read ai_model
         if local:
@@ -1658,6 +2081,7 @@ class DiagnoseDialog(SearchDialog):
             if self.ui.get("ai_use_local"):
                 self.model.setCurrentText(local)
         bridge().run(localai.models, self.fill_models)
+        bridge().run(look_at_gemma, self.offer_gemma)
         self.model.setMinimumWidth(280)     # "opencode/deepseek-v4.1-flash-free" fits
         self.opencode = ocsetup.find()
         self.update_to = None
@@ -1671,6 +2095,7 @@ class DiagnoseDialog(SearchDialog):
         self.relaunch.setToolTip(tr("Launches once with PROTON_LOG=1 (detailed, can be large); "
                                     "your saved options are not changed."))
         self.relaunch.clicked.connect(lambda: self.done(self.RELAUNCH))
+        self.relaunch.setVisible(not WINDOWS)
         row.addWidget(self.relaunch)
         row.addStretch(1)
         close = QPushButton(tr("Close"))
@@ -1679,6 +2104,43 @@ class DiagnoseDialog(SearchDialog):
         box.addLayout(row)
 
         bridge().run(lambda: diag.analyze(exe, prefix, engine, game_log), self.show_result)
+
+    def fix_links(self, advice, word):
+        """Apply links for the launch options an advice quotes (none without a game to apply them to)."""
+        if self.options is None:
+            return ""
+        links = []
+        for fix in diag.fixes(advice):
+            links.append(f"<a href='fix:{len(self.fix_list)}'>{html_escape(word)}: <code>{html_escape(fix)}</code></a>")
+            self.fix_list.append(fix)
+        return "&nbsp;&nbsp;".join(links) + "<br>" if links else ""
+
+    def summary_link(self, url):
+        if url.scheme() == "fix" and url.path().isdigit() and int(url.path()) < len(self.fix_list):
+            self.apply_fix(self.fix_list[int(url.path())])
+
+    def apply_fix(self, fix):
+        """Put fix into the game's launch options (Relaunch with Proton log tries it); Undo puts the old back."""
+        get, put = self.options
+        before = get()
+        try:
+            after = core.merge_options(before, fix)
+        except ValueError:
+            self.fix_label.setText(tr("The launch options can't be read (a quote is not closed): fix them on the "
+                                      "Game tab first."))
+            self.fix_row.show()
+            return
+        if self.fix_before is None:
+            self.fix_before = before
+        put(after)
+        self.fix_label.setText(tr("Launch options are now: {options}").format(options=after))
+        self.fix_row.show()
+
+    def undo_fix(self):
+        if self.fix_before is not None:
+            self.options[1](self.fix_before)
+            self.fix_before = None
+        self.fix_row.hide()
 
     def show_result(self, result):
         if not alive(self):
@@ -1694,6 +2156,8 @@ class DiagnoseDialog(SearchDialog):
         common, nothing = tr("a common cause"), tr("No known problem matched")
         below, first_fatal = tr("Search the error lines below."), tr("First fatal event")
         words = {"known": tr("known"), "possible": tr("possible")}
+        apply = tr("Apply")
+        self.fix_list = []
         if result["findings"]:
             parts.append(
                 f"<h3>{likely} <span style='font-size:small;font-weight:normal;color:#888'>"
@@ -1705,7 +2169,8 @@ class DiagnoseDialog(SearchDialog):
                     f"<p><span style='color:{colors.get(f['certainty'], '#888')}'><b>"
                     f"[{words.get(f['certainty'], f['certainty'])}]</b></span> <b>{html_escape(title)}</b><br>"
                     f"→ {html_escape(tr(f['advice']))}<br>"
-                    f"<span style='color:#888'>{html_escape(f['source'])}: "
+                    + self.fix_links(f["advice"], apply)
+                    + f"<span style='color:#888'>{html_escape(f['source'])}: "
                     f"{html_escape(f['line'][:160])}</span></p>")
         else:
             parts.append(f"<h3 style='color:{theme.color('accent')}'>{nothing}</h3><p>{below}</p>")
@@ -1786,7 +2251,7 @@ class DiagnoseDialog(SearchDialog):
 
     def checked_facts(self):
         names = {"env": QT_TR_NOOP("Launch environment"), "system": QT_TR_NOOP("System"),
-                 "prefix": QT_TR_NOOP("Prefix")}
+                 "prefix": QT_TR_NOOP("Game files") if WINDOWS else QT_TR_NOOP("Prefix")}
         return [(names[k], self.facts[k]) for k, b in self.fact_boxes.items()
                 if b.isChecked() and k in self.facts]
 
@@ -1794,8 +2259,13 @@ class DiagnoseDialog(SearchDialog):
         # Same sealed setup as Ask AI; --standalone: not the background service (it may be the user's own).
         standalone = [f for f in ocsetup.run_flags(self.opencode) if f == "--standalone"]
         out = subprocess.run([self.opencode, "models", *standalone], capture_output=True, text=True, timeout=60,
-                             cwd=str(prepare_ai_dir()), env=ai_env()).stdout
+                             encoding="utf-8", errors="replace", cwd=str(prepare_ai_dir()), env=ai_env(),
+                             **win.no_window()).stdout
         return [m for m in ANSI_RX.sub("", out).split() if "/" in m and ("free" in m or m.endswith("big-pickle"))]
+
+    def offer_gemma(self, seen):
+        if not isinstance(seen, Exception) and (seen[0] or not seen[1]):
+            self.fill_models([gemma.MODEL])
 
     def fill_models(self, models):
         if not alive(self) or isinstance(models, Exception):
@@ -1864,7 +2334,7 @@ class DiagnoseDialog(SearchDialog):
         self.ui["ai_model"] = model
         self.ui["ai_use_local"] = False
         folder = prepare_ai_dir()
-        prompt = AI_PROMPT.format(context=self.context, report=self.report_text())
+        prompt = AI_PROMPT.format(context=self.context, report=self.report_text()) + i18n.reply_language()
         self.ai_started([*self.limit_notes,
                          tr("*Asking {model}… (usually 20 s – 3 min)*").format(model=model), ""])
         try:
@@ -1872,7 +2342,8 @@ class DiagnoseDialog(SearchDialog):
                 [self.opencode, "run", *ocsetup.run_flags(self.opencode), "--title", f"diagnose {self.name}",
                  "-m", model, prompt],
                 cwd=str(folder), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                text=True, errors="replace", start_new_session=True, env=ai_env())
+                text=True, encoding="utf-8", errors="replace", start_new_session=True, env=ai_env(),
+                **win.no_window())
         except OSError as error:
             self.ai_finished(error)
             return
@@ -1906,7 +2377,8 @@ class DiagnoseDialog(SearchDialog):
 
     def ai_started(self, progress):
         self.stopped = False
-        self.views.setCurrentWidget(self.answer)
+        self.local_warning.hide()
+        self.views.setCurrentWidget(self.answer_page)
         self.ask.setText(tr("Stop AI"))
         set_icon(self.ask, "square")
         set_role(self.ask, "danger")
@@ -1935,41 +2407,54 @@ class DiagnoseDialog(SearchDialog):
     def save_answer(self, text):
         try:
             self.game_log.with_suffix(".ai.md").write_text(
-                f"# {self.name} — {datetime.now():%Y-%m-%d %H:%M} — {self.model.currentText()}\n\n{text}\n")
+                f"# {self.name} — {datetime.now():%Y-%m-%d %H:%M} — {self.model.currentText()}\n\n{text}\n", encoding="utf-8")
         except OSError:
             pass
 
     def ask_local(self, model):
-        """A model in the user's Ollama: Chira searches the web, the model reads the results and answers."""
+        """A model on this PC: Chira searches the web, the model reads the results and answers."""
         self.show_disclaimer()
+        download = model == gemma.MODEL and not gemma.installed()
+        if not self.game_running() and download and not GemmaDialog(self).run():
+            return
+        if self.game_running():                       # maybe one started during the download
+            self.views.setCurrentWidget(self.answer_page)
+            self.say_game_running()
+            return
         self.ui["ai_local_model"], self.ui["ai_use_local"] = model, True
         words = self.query.text().strip() or f"{self.engine} game does not start"      # never the game's name
         report, context = self.report_text(), self.context
         job = self.local_job = threading.Event()
         self.ai_started([tr("*Searching the web for: {words}*").format(words=words)])
 
-        def show(text):
+        def show(text, from_model=False):
             if alive(self) and self.local_job is job and not job.is_set():
                 self.answer.setMarkdown(localai.safe(text))
+                self.local_warning.setVisible(from_model)
 
         def work():
-            results = localai.search(f"{words} proton wine linux")
+            results = localai.search(words if WINDOWS else f"{words} proton wine linux")
             if job.is_set():
                 return results, ""
-            bridge().post(lambda: show(tr("*Asking {model}… (the first words take longest)*").format(model=model)))
+            asking = (tr("*Asking {name}… Its first answer can take a few minutes: the graphics driver has to prepare the "
+                         "model once. Later ones start much sooner.*").format(name=gemma.NAME) if model == gemma.MODEL else
+                      tr("*Asking {model}… (the first words take longest)*").format(model=model))
+            bridge().post(lambda: show(asking))
             last = [0.0]
 
             def grew(text):
                 if time.time() - last[0] > 0.2:
                     last[0] = time.time()
-                    bridge().post(lambda: show(text))
-            return results, localai.ask(model, localai.prompt(report, context, results), grew, job)
+                    bridge().post(lambda: show(text, True))
+            return results, localai.ask(model, localai.prompt(report, context, results)
+                                        + i18n.reply_language(), grew, job)
 
         def finished(outcome):
             if not alive(self) or self.local_job is not job:
                 return
             self.local_job = None
             self.ai_idle()
+            self.local_warning.setVisible(not job.is_set() and not isinstance(outcome, Exception))
             if job.is_set():
                 self.answer.setMarkdown(tr("**Stopped.**"))
             elif isinstance(outcome, Exception):
@@ -1982,8 +2467,12 @@ class DiagnoseDialog(SearchDialog):
                 else:
                     text += "\n\n---\n*" + tr("The web search found nothing, so this was answered without it.") + "*"
                 self.answer.setMarkdown(text)
-                self.save_answer(text)
+                self.save_answer(f"> {self.local_warning.text()}\n\n{text}")
         bridge().run(work, finished)
+
+    def say_game_running(self):
+        self.answer.setMarkdown(tr("**A game is running.** A model on your PC would slow it down. Close the game first, "
+                                   "or pick an online model (opencode/…)."))
 
     def ai_step(self, text):
         if alive(self):
@@ -2000,6 +2489,10 @@ class DiagnoseDialog(SearchDialog):
             return
         secs = int(time.time() - getattr(self, "started", time.time()))
         if self.local_job:
+            if self.game_running():          # started since: the game needs the graphics card
+                self.stop_ai()
+                self.say_game_running()
+                return
             self.busy_label.setText(f"{secs // 60}:{secs % 60:02d}")
             return
         last = re.sub(r"^.*?Web Search( via \w+)?\s*", "", self.last_step)[:70]
@@ -2009,13 +2502,18 @@ class DiagnoseDialog(SearchDialog):
 
     def stop_ai(self):
         if self.local_job:
-            # the window is free at once; the worker stops at Ollama's next word and its answer is dropped
+            # the window is free at once; the worker hangs up on Ollama and its answer is dropped
             self.local_job.set()
             self.local_job = None
             self.ai_idle()
+            self.local_warning.hide()
             self.answer.setMarkdown(tr("**Stopped.**"))
         if self.proc and self.proc.poll() is None:
             self.stopped = True
+            if WINDOWS:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True,
+                               **win.no_window())
+                return
             try:
                 os.killpg(self.proc.pid, signal.SIGTERM)
             except OSError:
@@ -2245,6 +2743,162 @@ class SaveFinder(SearchDialog):
         super().done(result)
 
 
+class SaveBulkDialog(QDialog):
+    """A window onto a bulk.Job (Settings → Library & web → Get saves for all games, or a library folder's
+    right-click menu for that folder's games). Closing it does not stop the job: it goes
+    on in the background and the window can be opened again from the chip in the status bar. Games Chira can
+    finish by itself are installed (what they replace is backed up: Undo all puts it back); the rest stay
+    marked ⚠, and the normal save finder opens for them (open_finder(entry))."""
+
+    MARKS = {bulk.INSTALLED: "✓", bulk.SKIPPED: "–", bulk.NEEDS_YOU: "⚠", bulk.NOT_TRIED: "·"}
+
+    def __init__(self, parent, job, open_finder, begin):
+        """begin(skip_existing) starts a (new) run and returns its Job."""
+        super().__init__(parent)
+        self.setWindowTitle(tr("Get saves for all games") if job.scope is None
+                            else tr("Get saves for the folder {folder}").format(folder=job.scope))
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.resize(640, 520)
+        self.job, self.open_finder, self.begin = job, open_finder, begin
+        self.is_open = True
+        box = QVBoxLayout(self)
+        self.intro = QLabel(tr("Chira looks for a save of each of the {count} games, as Find save game does for one, "
+                               "and installs the ones it can place without asking you. Files it replaces are "
+                               "backed up first (Undo all puts them back). Games it can't finish by itself are "
+                               "marked ⚠: open them afterwards one by one. You can close this window: it goes "
+                               "on in the background."
+                               ).format(count=len(job.jobs)))
+        self.intro.setWordWrap(True)
+        box.addWidget(self.intro)
+        self.keep = QCheckBox(tr("Leave games that already have saves alone"))
+        self.keep.setChecked(True)
+        box.addWidget(self.keep)
+        self.status = set_role(QLabel(), "muted")
+        self.status.setWordWrap(True)
+        box.addWidget(self.status)
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(lambda *_: self.open_selected())
+        box.addWidget(self.list, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        self.start_button = set_role(buttons.addButton(tr("Start"), QDialogButtonBox.ActionRole), "primary")
+        self.start_button.clicked.connect(self.start)
+        self.stop_button = buttons.addButton(tr("Stop"), QDialogButtonBox.ActionRole)
+        self.stop_button.clicked.connect(lambda: self.job.stop())
+        self.open_button = buttons.addButton(tr("Find save game…"), QDialogButtonBox.ActionRole)
+        self.open_button.setToolTip(tr("Open the save finder for the selected game (double-click does the same)"))
+        self.open_button.clicked.connect(self.open_selected)
+        self.next_button = set_role(buttons.addButton(tr("Go through the ⚠ games"), QDialogButtonBox.ActionRole),
+                                    "primary")
+        self.next_button.clicked.connect(self.go_through)
+        self.undo_button = buttons.addButton(tr("Undo all"), QDialogButtonBox.ActionRole)
+        self.undo_button.clicked.connect(self.undo_all)
+        buttons.rejected.connect(self.close)
+        box.addWidget(buttons)
+        self.attach(job)
+
+    def attach(self, job):
+        """Show this job (a new run replaces the old one)."""
+        self.job = job
+        job.listeners.append(self.refresh)
+        self.list.clear()
+        for entry, _ in job.jobs:
+            self.list.addItem(QListWidgetItem(entry["name"]))
+        self.refresh()
+
+    def start(self):
+        installed = sum(1 for r in self.job.results if r is not None and r.status == bulk.INSTALLED)
+        if installed and not ask(self, tr("Run again"), tr(
+                "A new run replaces this one, and Undo all then reaches only what the new run installs. The {count} "
+                "save(s) installed now stay installed; their backups stay in {folder}."
+                ).format(count=installed, folder=short_path(DATA_DIR / "save-backups")), tr("Run again")):
+            return
+        self.job.listeners.remove(self.refresh)
+        self.attach(self.begin(self.keep.isChecked()))
+
+    def refresh(self, n=None):
+        """The job changed (n = the game, None = in general): repaint."""
+        if not alive(self):
+            return
+        job = self.job
+        for i in ([n] if n is not None else range(len(job.jobs))):
+            self.paint(i)
+        counts = job.counts()
+        idle = not job.running and not job.finished and not any(job.results)
+        self.intro.setVisible(idle)
+        self.keep.setVisible(idle)
+        self.start_button.setVisible(idle or job.finished)
+        self.start_button.setText(tr("Start") if idle else tr("Run again"))
+        self.stop_button.setVisible(job.running)
+        self.stop_button.setEnabled(not job.cancelled)
+        self.undo_button.setVisible(bool(counts[bulk.INSTALLED]) and not job.running)
+        self.open_button.setVisible(bool(counts[bulk.NEEDS_YOU]))
+        self.next_button.setVisible(bool(counts[bulk.NEEDS_YOU]) and not job.running)
+        if job.running:
+            name = job.jobs[job.current][0]["name"] if job.current is not None else ""
+            self.status.setText(tr("{done} of {total} games done, {count} installed.").format(
+                done=counts["done"], total=len(job.jobs), count=counts[bulk.INSTALLED])
+                + (f"\n{name}: {job.current_text}" if name and job.current_text else ""))
+        elif job.error is not None:
+            self.status.setText(tr("The run stopped: {error}").format(error=job.error))
+        elif job.finished or any(job.results):
+            self.status.setText(tr("{done} installed, {skipped} left alone (already have saves), {need} need you."
+                                   ).format(done=counts[bulk.INSTALLED], skipped=counts[bulk.SKIPPED],
+                                            need=counts[bulk.NEEDS_YOU]))
+
+    def paint(self, n):
+        item, result, job = self.list.item(n), self.job.results[n], self.job
+        name = job.jobs[n][0]["name"]
+        if result is None:
+            item.setText(("▶  " if job.current == n else "") + name)
+        elif result.status == bulk.INSTALLED:
+            item.setText(f"✓  {name}   —   " + tr("{count} file(s) installed").format(count=result.count))
+        else:
+            item.setText(f"{self.MARKS[result.status]}  {name}" + (f"   —   {result.reason}" if result.reason else ""))
+
+    def open_selected(self):
+        n = self.list.currentRow()
+        result = self.job.results[n] if n >= 0 else None
+        if result is not None and result.status != bulk.INSTALLED:
+            self.open_finder(self.job.jobs[n][0])
+
+    def go_through(self):
+        for n, r in enumerate(list(self.job.results)):
+            if r is not None and r.status == bulk.NEEDS_YOU:
+                self.list.setCurrentRow(n)
+                self.open_finder(self.job.jobs[n][0])
+                if not alive(self):
+                    return
+
+    def undo_all(self):
+        installed = sum(1 for r in self.job.results if r is not None and r.status == bulk.INSTALLED)
+        if not ask(self, tr("Undo all"), tr("Put back the saves of the {count} game(s) installed in this run? "
+                                            "A save a game wrote after the install is kept in its backup folder "
+                                            "first ({folder})."
+                                            ).format(count=installed, folder=short_path(DATA_DIR / "save-backups")),
+                   tr("Undo all"), danger=True):
+            return
+        failed = 0
+        for n, result in enumerate(self.job.results):
+            if result is None or result.status != bulk.INSTALLED or result.backup is None:
+                continue
+            try:
+                sv.undo(result.backup)
+            except (OSError, ValueError, KeyError, TypeError):
+                failed += 1
+                continue
+            self.job.results[n] = bulk.Result(bulk.NOT_TRIED, tr("undone"))
+        self.job.notify()
+        if failed:
+            self.status.setText(tr("{count} could not be put back: use the backups in {folder}.").format(
+                count=failed, folder=short_path(DATA_DIR / "save-backups")))
+
+    def done(self, result):
+        self.is_open = False
+        if self.refresh in self.job.listeners:
+            self.job.listeners.remove(self.refresh)
+        super().done(result)
+
+
 def yes_no_buttons(box, yes, no=tr("Cancel"), danger=False):
     """The two answers of a question box, impossible to mix up: each says what it does ("Remove", "Keep"),
     yes is filled (red when it deletes or risks something) with a ✓, no is plain with a ✕. A risky question
@@ -2271,6 +2925,67 @@ def ask(parent, title, text, yes, no=tr("Cancel"), danger=False):
 
 
 ask.answer = None
+
+
+def ask_locale(parent, why):
+    """The ticked Japanese locale can't be used: "get" (download Locale Emulator), "start" (without it) or None."""
+    box = QMessageBox(QMessageBox.Question, tr("Japanese locale (Locale Emulator)"), why + "\n\n" + tr(
+        "Runs a game as if Windows were Japanese: the Japanese locale checkbox uses it. Free, from "
+        "github.com/xupefei/Locale-Emulator."), parent=parent)
+    get = set_icon(set_role(box.addButton(tr("Download Locale Emulator"), QMessageBox.AcceptRole), "download"), "download")
+    start = set_role(box.addButton(tr("Start without it"), QMessageBox.DestructiveRole), "secondary")
+    cancel = set_icon(set_role(box.addButton(tr("Cancel"), QMessageBox.RejectRole), "secondary"), "x")
+    box.setDefaultButton(get)
+    box.setEscapeButton(cancel)
+    box.exec()
+    clicked = box.clickedButton()
+    box.deleteLater()
+    return "get" if clicked is get else "start" if clicked is start else None
+
+
+class LocaleEmulatorBox(QWidget):
+    """A button that downloads Locale Emulator and sets it up; done(path) is called afterwards."""
+
+    def __init__(self, done=None):
+        super().__init__()
+        self.done, self.is_open = done, True
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        self.button = set_icon(set_role(QPushButton(tr("Download Locale Emulator")), "download"), "download")
+        self.button.clicked.connect(self.start)
+        box.addWidget(self.button, 0, Qt.AlignLeft)
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        box.addWidget(self.state)
+        self.show_state()
+
+    def show_state(self):
+        ready = P.locale_emulator is not None
+        self.button.setVisible(not ready)
+        set_role(self.state, "status", kind="ok")
+        self.state.setText(tr("✓ Locale Emulator is ready.") if ready else "")
+        self.state.setVisible(ready)
+
+    def start(self):
+        self.button.setEnabled(False)
+        self.button.setText(tr("Working…"))
+        bridge().run(le.install, self.finished)
+
+    def finished(self, result):
+        if not isinstance(result, Exception):          # also when the window was closed meanwhile
+            P.set(locale_emulator=str(result))
+            P.save()
+        if not alive(self):
+            return
+        self.show_state()
+        if isinstance(result, Exception):
+            set_role(self.state, "status", kind="bad")
+            self.state.setText(tr("Download did not finish: {result}").format(result=result))
+            self.state.show()
+            self.button.setEnabled(True)
+            self.button.setText(tr("Try again"))
+        elif self.done:
+            self.done(result)
 
 
 class AboutPagePicker(SearchDialog):
@@ -2737,12 +3452,7 @@ class SaveInstallDialog(QDialog):
 
     def unsure(self, choices, files):
         """Why the suggested folder can't be trusted without the user (None when it can)."""
-        mismatch = sv.engine_mismatch(files, self.entry.get("engine"))
-        if mismatch:
-            return mismatch
-        if choices[0][1] == tr("the game folder"):
-            return tr("Chira doesn't know where this game keeps its saves")
-        return None
+        return sv.unsure(choices, files, self.entry.get("engine"))
 
     def confirm(self, choice):
         """The first-time question (until "Don't ask me again"). True = install."""
@@ -2771,7 +3481,7 @@ class SaveInstallDialog(QDialog):
     def place(self, folder):
         """A folder as people know it: "Prefix › AppData/LocalLow/IronGate/Valheim" inside the game's prefix (the
         long prefix path is in the tooltip), else the short path."""
-        if self.appdata:
+        if self.appdata and not WINDOWS:
             home = Path(self.appdata).parent
             try:
                 return tr("Prefix › ") + str(Path(folder).relative_to(home))
@@ -2781,36 +3491,10 @@ class SaveInstallDialog(QDialog):
 
     def prefix_missing(self, folder):
         """True when folder lies in this game's Wine prefix and the prefix isn't made yet (first launch)."""
-        if not self.appdata:
-            return False
-        appdata = Path(self.appdata)
-        users = appdata.parent.parent
-        try:
-            Path(folder).relative_to(users.parent.parent)          # .../pfx: inside the prefix
-        except ValueError:
-            return False
-        return not users.is_dir()
+        return sv.prefix_missing(folder, self.appdata)
 
     def target_list(self, files, located):
-        """Folders for the dropdown, best first: the folder these save files' engine uses when it exists, then
-        the located save folders (engine files, Ludusavi manifest, crawl), then the old fixed guesses."""
-        choices = []
-
-        def add(folder, why):
-            folder = Path(folder).resolve() if Path(folder).exists() else Path(folder)
-            if folder not in [c[0] for c in choices]:
-                choices.append((folder, why))
-        by_pattern = sv.suggest_target(files, self.exe, self.appdata)
-        known = any(label not in (sv.ANY, "other") for _, label in files)
-        if known and by_pattern.is_dir() and by_pattern.resolve() != self.exe.parent.resolve():
-            add(by_pattern, tr("where this engine keeps saves"))
-        for folder, why, _ in located:
-            add(folder, why)
-        for folder, why in sv.target_choices(self.exe, self.appdata):
-            add(folder, why)
-        if not choices:
-            add(by_pattern, tr("suggested for these files"))
-        return choices
+        return sv.target_list(self.exe, self.appdata, files, located)
 
     def pick_other(self):
         path = QFileDialog.getExistingDirectory(self, tr("Put the saves in"), str(self.exe.parent))
@@ -2926,7 +3610,9 @@ class ToolDialog(QDialog):
         grid = QGridLayout()
         grid.setColumnStretch(1, 1)
         self.path = PathRow(tool.get("path", ""), kind="file", placeholder=tr("Program or .exe"),
-                            caption=tr("Tool program"), filter_=(tr("Programs") + " (*.exe *.sh *.py *.AppImage);;" + tr("All files") + " (*)"))
+                            caption=tr("Tool program"), filter_=(tr("Programs") + (" (*.exe *.bat *.cmd *.lnk);;" if WINDOWS else
+                                                             " (*.exe *.sh *.py *.AppImage);;")
+                                     + tr("All files") + " (*)"))
         self.path.edit.textChanged.connect(self.update_state)
         self.name = QLineEdit(tool.get("name", ""))
         self.name.setPlaceholderText(tr("Button name (empty = the program's name)"))
@@ -2958,10 +3644,17 @@ class ToolDialog(QDialog):
                                         (tr("Fixed prefix"), self.prefix_dir), (tr("Game after tool"), self.delay),
                                         (tr("Start this exe"), self.game_exe), (tr("DLL overrides"), self.dlls),
                                         (tr("Patched when"), self.patched))):
+            if WINDOWS and w in (self.where, self.prefix_dir, self.dlls):
+                w.setParent(self)
+                w.hide()
+                continue
             grid.addWidget(QLabel(label), r, 0)
             grid.addWidget(w, r, 1)
         box.addLayout(grid)
-        hint = set_role(QLabel(tr("A Windows .exe runs with the selected game's Proton, in the prefix chosen "
+        hint = set_role(QLabel(tr("\"Launch with <tool>\" (game page ⋮ menu, right-click in the library) starts the tool "
+                                  "and then the game. MTool: its Start Game patches the game folder once; the "
+                                  "launcher then starts MTool_Game.exe. {tooldir} = the tool's folder.") if WINDOWS else
+                               tr("A Windows .exe runs with the selected game's Proton, in the prefix chosen "
                                   "above. Linux programs (.sh, .py, AppImage) run directly; the prefix choice "
                                   "doesn't apply to them.\n\"Launch with <tool>\" (game page ⋮ menu, "
                                   "right-click in the library) starts the tool and then the game in the same "
@@ -3057,6 +3750,18 @@ class FoldersDialog(QDialog):
                     "(downloaded here when missing).")),
                 (tr("OpenVR runtime"), self.openvr, tr("Adds the VR mode \"OpenVR game via …\" (VR_OVERRIDE).")),
                 (tr("OpenXR runtime"), self.openxr, tr("Adds the VR modes \"OpenXR game via …\" (XR_RUNTIME_JSON)."))]
+        self.locale = PathRow(d["locale_emulator"], "file", tr("optional · LEProc.exe"), tr("Locale Emulator"),
+                              "LEProc (LEProc.exe)")
+        if WINDOWS:
+            hidden = (self.shared, self.prefixes, self.openvr, self.openxr)
+            for w in hidden:
+                w.setParent(self)
+                w.hide()
+            rows = [row for row in rows if row[1] not in hidden]
+            rows.append((tr("Locale Emulator"), self.locale, tr("Runs a game as if Windows were Japanese: the Japanese "
+                         "locale checkbox uses it. Free, from github.com/xupefei/Locale-Emulator.")))
+            if not P.locale_emulator:
+                rows.append(("", LocaleEmulatorBox(lambda path: self.locale.edit.setText(str(path))), ""))
         r = 0
         for label, widget, hint in rows:
             lab = QLabel(label)
@@ -3070,6 +3775,7 @@ class FoldersDialog(QDialog):
         note = set_role(QLabel(tr("Changing a prefix folder does not move existing prefixes: games keep the "
                                   "prefix they were set to.")), "muted")
         note.setWordWrap(True)
+        note.setVisible(not WINDOWS)
         grid.addWidget(note, r, 0, 1, 2)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -3081,7 +3787,12 @@ class FoldersDialog(QDialog):
                 "shared_prefix": self.shared.text() or DEFAULTS_SETTINGS["shared_prefix"],
                 "prefix_dir": self.prefixes.text() or DEFAULTS_SETTINGS["prefix_dir"],
                 "unity_tools_dir": self.unity.text() or DEFAULTS_SETTINGS["unity_tools_dir"],
-                "openvr_runtime": self.openvr.text(), "openxr_runtime_json": self.openxr.text()}
+                "openvr_runtime": self.openvr.text(), "openxr_runtime_json": self.openxr.text(),
+                "locale_emulator": self.locale.text()}
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        grow_to_fit(self)
 
 
 class SetupWizard(QDialog):
@@ -3090,6 +3801,7 @@ class SetupWizard(QDialog):
 
     def __init__(self, parent, protons):
         super().__init__(parent)
+        self.is_open = True
         self.setWindowTitle(tr("Welcome — setup"))
         self.resize(600, 420)
         box = QVBoxLayout(self)
@@ -3193,6 +3905,20 @@ class SetupWizard(QDialog):
         v.addWidget(self.prefix_dir)
         v.addStretch(1)
 
+        if WINDOWS:              # neither exists there
+            for w in (self.pages.widget(self.pages.count() - 1), self.pages.widget(self.pages.count() - 2)):
+                self.pages.removeWidget(w)
+                w.setParent(self)
+                w.hide()
+
+            # Japanese games
+            v = page(tr("Japanese games"), tr("Many older Japanese games need a Japanese Windows: without it their text "
+                     "is garbled or they don't start. Locale Emulator (free, a small download) gives it to them. Then "
+                     "tick Japanese locale in the launch settings of each game that needs it."))
+            self.locale_emulator = LocaleEmulatorBox()
+            v.addWidget(self.locale_emulator)
+            v.addStretch(1)
+
         # 6. adult sites + browser
         v = page(tr("Covers, names and web searches"), tr("The library finds covers, names and tags for your games "
                     "on the web, using safe-for-work sites. Adult sites know many Japanese doujin and 18+ games, "
@@ -3206,8 +3932,19 @@ class SetupWizard(QDialog):
 
         # 7. Ask AI (optional)
         v = page(tr("Ask AI (optional)"), tr("When a game won't start, the Diagnose window can ask an AI helper to "
-                    "look up the error on the web and explain what to try. It uses opencode, a free, open-source "
-                    "program: no account, installed only for this launcher."))
+                    "look up the error on the web and explain what to try."))
+        saved = getattr(parent, "profiles", {}).get("ui", {})
+
+        def note(text, kind="hint"):
+            label = set_role(QLabel(text), kind)
+            label.setWordWrap(True)
+            return label
+        self.use_opencode = QRadioButton(tr("Online, with opencode"))
+        v.addWidget(self.use_opencode)
+        online = QVBoxLayout()
+        online.setContentsMargins(26, 0, 0, 8)           # under the text of the choice above it
+        online.addWidget(note(tr("A free, open-source program: no account, installed only for this launcher.")))
+        v.addLayout(online)
         self.opencode = ocsetup.find()
         self.ai = QCheckBox(tr("Set up Ask AI when I finish (downloads about 120 MB)"))
         if self.opencode:
@@ -3217,10 +3954,48 @@ class SetupWizard(QDialog):
                                  ).format(short_path=short_path(self.opencode))),
                           "status", kind="ok")
             ok.setWordWrap(True)
-            v.addWidget(ok)
+            online.addWidget(ok)
         else:
-            v.addWidget(self.ai)
-            v.addWidget(set_role(QLabel(tr("You can also turn it on later: Diagnose → Ask AI.")), "muted"))
+            online.addWidget(self.ai)
+            online.addWidget(note(tr("You can also turn it on later: Diagnose → Ask AI."), "muted"))
+        chosen = saved.get("ai_local_model") if saved.get("ai_use_local") else None
+        self.use_gemma = QRadioButton(tr("With {name} on this computer").format(name=gemma.NAME))
+        self.use_gemma.setEnabled(False)                 # until the graphics card was looked at
+        self.use_gemma.setChecked(chosen == gemma.MODEL)
+        v.addWidget(self.use_gemma)
+        self.about_gemma = QWidget()
+        local = QVBoxLayout(self.about_gemma)
+        local.setContentsMargins(26, 0, 0, 8)
+        local.addWidget(gemma_needs())
+        local.addWidget(note(tr("The answer is written on this computer; only the search words go to the web. Small "
+                                "models give weaker answers than the online one. Not available while a game from your "
+                                "library is running.")))
+        self.gemma_state = note(tr("Checking your graphics card…"), "muted")
+        local.addWidget(self.gemma_state)
+        v.addWidget(self.about_gemma)
+        for w in (self.use_gemma, self.about_gemma):
+            w.setVisible(gemma.OFFERED)
+
+        self.use_local = QRadioButton(tr("With a model on this computer, from Ollama"))
+        v.addWidget(self.use_local)
+        own = QVBoxLayout()
+        own.setContentsMargins(26, 0, 0, 0)
+        self.local_models = QComboBox()
+        self.local_models.activated.connect(lambda _: self.use_local.setChecked(True))
+        own.addWidget(self.local_models, 0, Qt.AlignLeft)
+        self.local_note = note("", "muted")
+        self.local_note.hide()
+        own.addWidget(self.local_note)
+        v.addLayout(own)
+        self.active_local = chosen if chosen != gemma.MODEL else None
+        if saved.get("ai_local_model") not in (None, "", gemma.MODEL):
+            self.local_models.addItem(saved["ai_local_model"])
+        self.use_local.setChecked(bool(self.active_local))
+        for w in (self.use_local, self.local_models):
+            w.setVisible(bool(self.active_local))        # the others once Ollama has answered
+        self.use_opencode.setChecked(not chosen)
+        self.use_opencode.toggled.connect(self.ai.setEnabled)        # opencode is not needed for the other two
+        self.ai.setEnabled(not chosen)
         v.addStretch(1)
         v.addWidget(set_role(QLabel(tr("All of this can be changed later on the Settings tab.")), "muted"))
 
@@ -3239,6 +4014,40 @@ class SetupWizard(QDialog):
         checked = self.look_group.checkedButton()
         if checked is not None and self.looks.get(checked):
             self.preview_look(self.looks[checked])
+
+    def show_gemma(self, seen):
+        """Whether this PC can run Gemma, looked up each time the Ask AI page comes up."""
+        if not alive(self):
+            return
+        here, problem, card = (False, "none", None) if isinstance(seen, Exception) else seen
+        self.use_gemma.setEnabled(not problem)
+        size = f", {round(card['vram'] / 2**30, 1):g} GB" if card and card["vram"] else ""      # not always known
+        about = card["name"] + size if card else ""
+        self.gemma_state.setText(
+            tr("Your graphics card is too weak: {card}").format(card=about) if problem == "weak" else
+            tr("No dedicated graphics card was found.") + (f" ({about})" if about else "") if problem else
+            tr("Your graphics card: {card}").format(card=about) + (" · " + tr("✓ already downloaded") if here else ""))
+        grow_to_fit(self)
+
+    def show_models(self, models):
+        """What Ollama has, looked up each time the Ask AI page comes up."""
+        if not alive(self):
+            return
+        models = models if isinstance(models, list) else []
+        for i in reversed(range(self.local_models.count())):         # deleted meanwhile; no answer: Ollama is off
+            if models and self.local_models.itemText(i) not in [*models, self.active_local]:
+                self.local_models.removeItem(i)
+        for m in models:
+            if self.local_models.findText(m) < 0:
+                self.local_models.addItem(m)
+        gone = bool(models) and self.active_local is not None and self.active_local not in models
+        if gone:
+            self.local_note.setText(tr("Ollama no longer has {model}. Please pick another one."
+                                      ).format(model=self.active_local.removeprefix(localai.PREFIX)))
+        self.local_note.setVisible(gone)
+        for w in (self.use_local, self.local_models):
+            w.setVisible(bool(models or self.active_local))
+        grow_to_fit(self)
 
     def show_protons(self, protons):
         if protons:
@@ -3277,6 +4086,10 @@ class SetupWizard(QDialog):
             self.launcher.apply_theme({**self.original_theme,
                                        **(theme.preset_theme(preset_id) if preset_id else {})})
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        grow_to_fit(self)
+
     def look_id(self):
         """The chosen preset id, or None to keep the current look."""
         return self.looks.get(self.look_group.checkedButton())
@@ -3294,6 +4107,9 @@ class SetupWizard(QDialog):
             return
         self.pages.setCurrentIndex(max(i, 0))
         last = self.pages.currentIndex() == self.pages.count() - 1
+        if last:
+            bridge().run(localai.models, self.show_models)
+            bridge().run(look_at_gemma, self.show_gemma)
         self.next.setText(tr("Finish") if last else tr("Next"))
         if self.pages.currentIndex() == 0:
             if other:
@@ -3308,6 +4124,10 @@ class SetupWizard(QDialog):
         self.step.setText(tr("Step {value} of {count}"
                           ).format(value=self.pages.currentIndex() + 1, count=self.pages.count()))
 
+    def done(self, result):
+        self.is_open = False
+        super().done(result)
+
     def reject(self):
         # Closing the wizard keeps the safe defaults (no adult sites, private window) and asks again next time;
         # a previewed look goes back too
@@ -3321,4 +4141,7 @@ class SetupWizard(QDialog):
                 "shared_prefix": str(Path(prefix_dir) / "shared"),
                 "new_game_prefix": "auto" if self.auto_mode.isChecked() else "shared",
                 "nsfw": self.nsfw.isChecked(), "private": self.private.isChecked(),
-                "scan": self.scan.isChecked(), "ai": self.ai.isChecked(), "look": self.look_id()}
+                "scan": self.scan.isChecked(), "ai": self.ai.isChecked() and self.use_opencode.isChecked(),
+                "local_model": gemma.MODEL if self.use_gemma.isChecked() else
+                               self.local_models.currentText() if self.use_local.isChecked() else "",
+                "look": self.look_id()}

@@ -24,6 +24,14 @@ FLAGS = {"en": "🇬🇧", "es": "🇪🇸", "pt_BR": "🇧🇷", "fr": "🇫�
          "tr": "🇹🇷", "ja": "🇯🇵", "ko": "🇰🇷", "zh_CN": "🇨🇳", "zh_TW": "🇹🇼"}
 
 
+def reply_language():
+    """The line that asks an AI to answer in the interface's language (nothing for English)."""
+    if shown == "en":
+        return ""
+    return (f"\nWrite the whole answer in {LANGUAGES[shown][1]}, headings included. Keep launch options, file names, "
+            "commands and links exactly as they are.\n")
+
+
 def label(code):
     """A language as the pickers show it: its flag and its own name."""
     return f"{FLAGS[code]}  {LANGUAGES[code][0]}"

@@ -225,7 +225,8 @@ class GamePageMixin:
         self.stop_button = set_icon(QPushButton(tr("Stop")), "square")
         self.stop_button.setEnabled(False)
         set_role(self.stop_button, "danger")
-        self.stop_button.setToolTip(tr("Stop everything running in this game's prefix"))
+        self.stop_button.setToolTip(tr("Close the game") if WINDOWS else
+                                    tr("Stop everything running in this game's prefix"))
         self.stop_button.clicked.connect(self.stop_game)
         self.diag_button = set_icon(QPushButton(tr("Diagnose")), "stethoscope")
         set_role(self.diag_button, "secondary")
@@ -633,10 +634,13 @@ class GamePageMixin:
         grid.add_section(tr("Saves"), [
             tile(tr("Find save game…"), lambda: self.find_saves(), tr("Full / 100 % saves from save-sharing sites: "
                     "Get this save downloads one and puts it where the game keeps its saves"), "save"),
+            tile(tr("AppData"), self.open_prefix_appdata, tr("Where many games keep saves and settings"),
+                 "folder-cog") if WINDOWS else
             tile(tr("Prefix AppData"), self.open_prefix_appdata, tr("This game's prefix AppData folder (saves, "
                                                                 "configs)"),
                  "folder-cog")])
-        install = tile(tr("Install into prefix ▾"), lambda: None,
+        install = tile(tr("Install runtimes ▾") if WINDOWS else tr("Install into prefix ▾"), lambda: None,
+                       tr("Visual C++, DirectX 9, .NET, RPG Maker RTP") if WINDOWS else
                        tr("Visual C++, Japanese fonts, RPG Maker RTP into this game's prefix"), "package-plus")
         menu = QMenu(install)
         menu.aboutToShow.connect(lambda: self.build_install_menu(menu))

@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
 if "CHIRA_TEST_HOME" not in os.environ:
@@ -9,6 +10,11 @@ if "CHIRA_TEST_HOME" not in os.environ:
 HOME = Path(os.environ["CHIRA_TEST_HOME"])
 os.environ["HOME"] = str(HOME)
 os.environ.pop("XDG_CONFIG_HOME", None)
+if sys.platform == "win32":
+    os.environ.update(USERPROFILE=str(HOME), APPDATA=str(HOME / "AppData" / "Roaming"),
+                      LOCALAPPDATA=str(HOME / "AppData" / "Local"))
+    # offscreen Qt looks for fonts only here
+    os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts"))
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +32,11 @@ def fake_dll(path, version="1.2.3.4", extra=b""):
     return path
 
 
+import chira_gemma  # noqa: E402
+real_gemma = {"gpu": chira_gemma.gpu, "installed": chira_gemma.installed}        # for test_gemma
+chira_gemma.OFFERED = True                                                # its tests run on every system
+chira_gemma.gpu, chira_gemma.installed = lambda: None, lambda: False      # never this PC's own card or download
+
 import chira_covers  # noqa: E402  (after HOME: it computes paths)
 _real_get = chira_covers._get
 
@@ -39,3 +50,7 @@ def _no_network(url, *args, **kwargs):
 
 
 chira_covers._get = _no_network
+
+# Proton, Wine prefixes, AppImages, flatpaks and Unix permissions: things the Windows version does not have.
+# test_windows.py holds what it does instead.
+linux_only = unittest.skipIf(sys.platform == "win32", "Linux only")

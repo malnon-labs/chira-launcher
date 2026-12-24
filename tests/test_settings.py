@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from _env import HOME  # noqa: F401  (sets HOME first)
+from _env import HOME, linux_only  # noqa: F401  (sets HOME first)
 import chira_settings as settings
 from chira_settings import P
 import chira_library as lib
@@ -43,6 +43,7 @@ class SettingsFile(unittest.TestCase):
         with self.assertRaises(KeyError):
             s.set(nope=1)
 
+    @linux_only
     def test_optional_runtimes_only_when_present(self):
         rt = Path(self.tmp.name) / "xrizer"
         rt.mkdir()

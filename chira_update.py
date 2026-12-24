@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -18,6 +19,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from chira_diagnose import strip_paths
 from chira_i18n import tr
+from chira_platform import WINDOWS
 from chira_settings import APP_VERSION
 
 REPO = "malnon-labs/chira-launcher"
@@ -41,11 +43,14 @@ def newer(version, current=APP_VERSION):
     return _numbers(version) > _numbers(current)
 
 
+ASSET = "-setup.exe" if WINDOWS else ".AppImage"
+
+
 def _release(release):
     """{"version", "date", "notes", "page", "name", "url", "size", "sha256_url"}; the last four are None when
     it has no AppImage."""
     assets = {a.get("name") or "": a for a in release.get("assets", [])}
-    name = next((n for n in assets if n.endswith(".AppImage")), None)
+    name = next((n for n in assets if n.endswith(ASSET)), None)
     sums = assets.get(f"{name}.sha256")
     return {"version": release.get("tag_name", "").lstrip("v"), "notes": release.get("body") or "",
             "date": (release.get("published_at") or "")[:10],
@@ -62,6 +67,55 @@ def releases(api=API):
     return sorted(found, key=lambda r: _numbers(r["version"]), reverse=True)
 
 
+def _write(path, data):
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _read(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def keep_notes(found, path):
+    """Keep the last answer (every release's notes), so the window still shows them offline."""
+    _write(path, {"saved": time.strftime("%Y-%m-%d"), "releases": found})
+
+
+def kept_notes(path):
+    """(releases, the day they were saved) from keep_notes; ([], "") when there are none."""
+    data = _read(path) or {}
+    found = [r for r in data.get("releases") or [] if isinstance(r, dict) and "version" in r]
+    return (found, str(data.get("saved") or "")) if found else ([], "")
+
+
+def remember_new(release, path):
+    """Right after an update is installed: its notes, for "What's new" at the next start (no request then)."""
+    _write(path, {k: release.get(k, "") for k in ("version", "date", "notes", "page")})
+
+
+def whats_new(path, current=APP_VERSION):
+    """The notes kept by remember_new, once, when this is the version they were kept for; None otherwise. A
+    note for an older version than the running one is dropped (an update that came another way)."""
+    data = _read(path)
+    version = data.get("version") if data else None
+    if isinstance(version, str) and version and newer(version, current):
+        return None                       # installed, not restarted into yet
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+    if not (isinstance(version, str) and version) or newer(current, version):
+        return None
+    return {k: str(data.get(k) or "") for k in ("version", "date", "notes", "page")}
+
+
 def running_appimage():
     """The AppImage being run, or None (from source). The AppImage runtime sets APPIMAGE and APPDIR; both are
     also inherited by whatever another AppImage (a terminal, an editor) starts, so the running program must be
@@ -72,10 +126,43 @@ def running_appimage():
     return Path(path) if Path(sys.executable).is_relative_to(folder) else None
 
 
+def installed_exe():
+    """The installed Windows program being run, or None (from source, or a copy without its uninstaller)."""
+    exe = Path(sys.executable)
+    return exe if WINDOWS and getattr(sys, "frozen", False) and (exe.parent / "unins000.exe").is_file() else None
+
+
+def running_app():
+    """What an update replaces: the AppImage or the installed Windows program; None from source."""
+    return installed_exe() if WINDOWS else running_appimage()
+
+
+def fetch_setup(release, folder, progress=lambda done, total: None, cancelled=lambda: False):
+    """Windows: download the release's installer into folder and check it. Returns its path. The program can't
+    replace itself while it runs, so the installer does that after Chira has closed."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("*-setup.exe*"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    target = folder / f"Chira_Launcher-{re.sub(r'[^0-9.]', '', release['version'])}-setup.exe"
+    target.touch()                        # install() swaps a checked download into an existing file's place
+    install(release, target, progress, cancelled)
+    target.with_name(target.name + ".old").unlink(missing_ok=True)
+    return target
+
+
+def setup_command(setup, relaunch=True):
+    """Install over this copy without questions once it has closed, then start it again."""
+    return [str(setup), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"] + ["/RELAUNCH=1"] * relaunch
+
+
 def install(release, current, progress=lambda done, total: None, cancelled=lambda: False):
     """Download the release's AppImage, check it, and put it in current's place (current -> current.old)."""
     if not release.get("url") or not release.get("sha256_url"):
-        raise RuntimeError("This release has no AppImage with a checksum, so it can't be installed from here.")
+        raise RuntimeError("This release has no download with a checksum, so it can't be installed from here.")
     with _open(release["sha256_url"]) as response:
         words = response.read().decode("utf-8", "replace").split()
     expected = words[0].lower() if words else ""
@@ -121,8 +208,9 @@ def install(release, current, progress=lambda done, total: None, cancelled=lambd
 def _without_user(text):
     """No home folder and no user name, also in paths already shortened or on a drive (/run/media/<user>/…)."""
     home = Path.home()
-    text = text.replace(str(home), "~")
-    return re.sub(rf"(?<=[/\\]){re.escape(home.name)}(?![\w.-])", "user", text) if home.name else text
+    text = re.sub(re.escape(str(home)), "~", text, flags=re.I if WINDOWS or "\\" in str(home) else 0)
+    return (re.sub(rf"(?<=[/\\]){re.escape(home.name)}(?![\w.-])", "user", text, flags=re.I if WINDOWS else 0)
+            if home.name else text)
 
 
 def report_text(diagnosis=""):
@@ -135,9 +223,9 @@ def report_text(diagnosis=""):
     from PySide6.QtCore import qVersion
     lines = ["**What happened**", "(what you did, what you expected, what happened instead)", "",
              "**Your setup**",
-             f"- Chira {APP_VERSION}, {'AppImage' if running_appimage() else 'from source'}",
-             f"- Distribution: {distro} · kernel {platform.release()}",
-             f"- Desktop: {desktop}",
+             f"- Chira {APP_VERSION}, {('installed' if WINDOWS else 'AppImage') if running_app() else 'from source'}",
+             *([f"- Windows {platform.release()} ({platform.version()})"] if WINDOWS else
+               [f"- Distribution: {distro} · kernel {platform.release()}", f"- Desktop: {desktop}"]),
              f"- Python {platform.python_version()} · Qt {qVersion()}"]
     text = "\n".join(lines) + "\n"
     if not diagnosis:

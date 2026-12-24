@@ -9,7 +9,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from _env import HOME  # noqa: F401  (throwaway HOME first)
+from _env import HOME, linux_only  # noqa: F401  (throwaway HOME first)
 import chira_protondl as pd
 
 
@@ -75,6 +75,7 @@ class ProtonDownload(unittest.TestCase):
     def leftovers(self):
         return sorted(p.name for p in self.target.iterdir())
 
+    @linux_only
     def test_installs_and_checks(self):
         steps = []
         name, new = pd.install("ge", lambda *a: steps.append(a[0]))
@@ -124,6 +125,49 @@ class ProtonDownload(unittest.TestCase):
         self.assertEqual(pd.parse_sha512(h, "x.tar.gz"), h)
         self.assertIsNone(pd.parse_sha512(f"{h}  other.tar.gz", "x.tar.gz"))
         self.assertIsNone(pd.parse_sha512("not a digest", "x"))
+
+
+class OldProtons(unittest.TestCase):
+    """Settings → Games → Proton versions: the downloaded builds, their size, who uses them, and deleting one."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()) / "compatibilitytools.d"
+        for name in ("GE-Proton9-1", "GE-Proton10-2"):
+            (self.root / name / "files").mkdir(parents=True)
+            (self.root / name / "proton").write_text("#!/bin/sh\n")
+            (self.root / name / "files" / "big").write_bytes(b"x" * 1000)
+        (self.root / "not-a-proton").mkdir()
+
+    def test_only_folders_with_a_proton_script_are_listed_with_their_size(self):
+        found = pd.installed([self.root, self.root.parent / "missing"])
+        self.assertEqual([p.name for p in found], ["GE-Proton10-2", "GE-Proton9-1"])
+        self.assertGreaterEqual(pd.folder_size(found[0]), 1000)
+
+    def test_which_games_use_a_build(self):
+        profiles = {"games": {"/g/a.exe": {"runtime": "GE-Proton9-1"}, "/g/b.exe": {"runtime": "wine"},
+                              "/g/c.exe": "broken"},
+                    "defaults": {"runtime": "GE-Proton9-1"}}
+        self.assertEqual(pd.used_by("GE-Proton9-1", profiles), ["/g/a.exe"])
+        self.assertTrue(pd.is_default("GE-Proton9-1", profiles))
+        self.assertEqual(pd.used_by("GE-Proton10-2", profiles), [])
+
+    def test_delete_removes_only_a_build_folder_inside_the_roots(self):
+        roots = [self.root]
+        pd.remove(self.root / "GE-Proton9-1", roots)
+        self.assertFalse((self.root / "GE-Proton9-1").exists())
+        for bad in (self.root / "not-a-proton", self.root, self.root.parent, self.root / ".." / "x"):
+            with self.assertRaises(ValueError):
+                pd.remove(bad, roots)
+        self.assertTrue((self.root / "not-a-proton").is_dir())
+
+    def test_a_linked_build_loses_only_its_link(self):
+        elsewhere = Path(tempfile.mkdtemp()) / "Proton-x"
+        elsewhere.mkdir()
+        (elsewhere / "proton").write_text("#!/bin/sh\n")
+        (self.root / "Proton-x").symlink_to(elsewhere)
+        pd.remove(self.root / "Proton-x", [self.root])
+        self.assertFalse((self.root / "Proton-x").exists())
+        self.assertTrue((elsewhere / "proton").exists())
 
 
 if __name__ == "__main__":

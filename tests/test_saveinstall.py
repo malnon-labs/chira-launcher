@@ -109,6 +109,28 @@ class NothingIsLostSilently(unittest.TestCase):
         self.assertEqual(si.undo(backup), 1)
         self.assertEqual((self.tmp / "game.sav").read_text(), "old")
 
+    def test_undo_keeps_progress_made_after_the_install(self):
+        created = self.tmp / "slot2.sav"
+        backup = si.install(self.items + [(self.tmp / "new.sav", created, False)], self.tmp / "backups")
+        (self.tmp / "game.sav").write_text("played on")            # the game saved since
+        created.write_text("played on too")
+        si.undo(backup)
+        self.assertEqual((self.tmp / "game.sav").read_text(), "old")
+        self.assertFalse(created.exists())
+        kept = sorted(p.read_text() for p in (backup / "before-undo").iterdir())
+        self.assertEqual(kept, ["played on", "played on too"])
+
+    def test_undo_of_untouched_files_keeps_no_extra_copies(self):
+        backup = si.install(self.items, self.tmp / "backups")
+        si.undo(backup)
+        self.assertFalse((backup / "before-undo").exists())
+
+    def test_a_broken_manifest_is_a_value_error(self):
+        backup = si.install(self.items, self.tmp / "backups")
+        (backup / "manifest.json").write_text('{"created": 5}')
+        with self.assertRaises(ValueError):
+            si.undo(backup)
+
     def test_a_failed_copy_that_cannot_be_put_back_is_not_called_unchanged(self):
         from unittest import mock
         real = shutil.copy2

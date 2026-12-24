@@ -1,5 +1,6 @@
 """Ask AI with a model in the user's Ollama (a local server stands in for Ollama and for the search)."""
 import json
+import os
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -73,7 +74,8 @@ class Local(unittest.TestCase):
         self.assertEqual(local.search("x"), [])
 
     def stream(self, *parts):
-        Handler.reply = "".join(json.dumps({"message": {"content": p}}) + "\n" for p in parts).encode()
+        Handler.reply = ("".join(json.dumps({"message": {"content": p}}) + "\n" for p in parts)
+                         + '{"message": {"content": ""}, "done": true}\n').encode()
 
     def test_the_answer_streams_and_the_model_is_unloaded(self):
         self.stream("Install ", "the RTP.")
@@ -90,10 +92,90 @@ class Local(unittest.TestCase):
         self.assertEqual(local.ask("ollama/x", "why", lambda t: None, threading.Event()), "ok")
         self.assertNotIn("think", Handler.got[1][1])
 
+    def test_an_answer_cut_off_by_the_length_limit_is_not_shown_as_complete(self):
+        self.stream("Delete ")
+        Handler.reply = Handler.reply.replace(b'"done": true', b'"done": true, "done_reason": "length"')
+        with self.assertRaisesRegex(RuntimeError, "cut off"):
+            local.ask("ollama/x", "why", lambda t: None, threading.Event())
+
     def test_cancel_stops_reading(self):
         self.stream("one", "two", "three")
         stop = threading.Event()
         self.assertEqual(local.ask("ollama/x", "why", lambda t: stop.set(), stop), "one")
+
+    def test_cancel_hangs_up_while_the_model_is_still_loading(self):
+        """Ollama drops the request and unloads the model when the caller is gone, so that must not wait for a word."""
+        asked, gone, stop = threading.Event(), threading.Event(), threading.Event()
+
+        def loading(handler):
+            asked.set()
+            handler.connection.settimeout(5)
+            try:
+                if handler.connection.recv(1) == b"":
+                    gone.set()
+            except OSError:
+                pass
+        got = []
+        with mock.patch.object(Handler, "answer", loading):
+            worker = threading.Thread(daemon=True, target=lambda: got.append(
+                local.ask("ollama/x", "why", lambda t: None, stop)))
+            worker.start()
+            self.assertTrue(asked.wait(5))
+            stop.set()
+            worker.join(3)
+            self.assertEqual(got, [""])
+            self.assertTrue(gone.wait(3))
+
+    def test_cancel_hangs_up_when_ollama_goes_silent_after_its_first_bytes(self):
+        word = b'{"message": {"content": "one"}}\n'
+        for start, text in ((b"HTTP/1.1 2", ""),
+                            (b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n" + word, "one"),
+                            (b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n" + word + b'{"mess', "one")):
+            asked, gone, stop, got = threading.Event(), threading.Event(), threading.Event(), []
+
+            def silent(handler):
+                handler.connection.sendall(start)
+                asked.set()
+                handler.connection.settimeout(5)
+                try:
+                    if handler.connection.recv(1) == b"":
+                        gone.set()
+                except OSError:
+                    pass
+            with self.subTest(start), mock.patch.object(Handler, "answer", silent):
+                worker = threading.Thread(daemon=True, target=lambda: got.append(
+                    local.ask("ollama/x", "why", lambda t: None, stop)))
+                worker.start()
+                self.assertTrue(asked.wait(5))
+                worker.join(0.5)                                 # it has read what there is and waits for more
+                self.assertEqual(got, [])
+                stop.set()
+                worker.join(3)
+                self.assertEqual(got, [text])
+                self.assertTrue(gone.wait(3))
+
+    def test_an_answer_cut_off_is_an_error(self):
+        word = b'{"message": {"content": "Do not "}}\n'
+        for reply in (word, word + b'{"message": {"con'):
+            Handler.reply = reply
+            with self.assertRaisesRegex(RuntimeError, "not complete"):
+                local.ask("ollama/x", "why", lambda t: None, threading.Event())
+
+        def chunked(handler):
+            handler.connection.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n"
+                                       % (len(word), word))
+            handler.close_connection = True
+        with mock.patch.object(Handler, "answer", chunked), self.assertRaisesRegex(RuntimeError, "not complete"):
+            local.ask("ollama/x", "why", lambda t: None, threading.Event())
+
+    def test_a_proxy_is_used_for_the_web_but_not_for_ollama(self):
+        Handler.reply = json.dumps({"models": [{"name": "gemma:2b"}]}).encode()
+        proxy = "http://127.0.0.1:1"
+        with mock.patch.dict(os.environ, {"http_proxy": proxy, "https_proxy": proxy, "no_proxy": "", "NO_PROXY": ""}), \
+                mock.patch.object(local.urllib.request, "_opener", None):
+            self.assertEqual(local.models(), ["ollama/gemma:2b"])
+            self.assertEqual(local.search("x"), [])                      # went to the proxy, where nobody is
+        self.assertEqual(Handler.got, [])
 
     def test_an_error_from_ollama_is_raised_with_its_words(self):
         Handler.reply = json.dumps({"error": "model requires more system memory"}).encode() + b"\n"
@@ -104,6 +186,30 @@ class Local(unittest.TestCase):
         text = local.prompt("err: RGSS301.dll not found", "", [{"title": "RTP guide", "url": "https://e.org", "text": "Install the RTP."}])
         self.assertIn("RGSS301.dll not found", text)
         self.assertIn("Install the RTP.", text)
+
+    def test_the_prompt_forbids_the_harmful_advice_models_gave(self):
+        for windows in (False, True):
+            with mock.patch.object(local, "WINDOWS", windows):
+                text = local.prompt("report", "", [])
+            for words in ("switching off the antivirus", "deleting system or game files",
+                          "downloading or renaming single DLL files"):
+                self.assertIn(words, text)
+            self.assertNotIn("fixed by getting that file", text)            # read as: get the DLL from somewhere
+
+    def test_gemma_is_a_local_model_and_answers_through_its_own_engine(self):
+        from chira_gemma import MODEL
+        self.assertTrue(local.is_local(MODEL))
+        self.assertFalse(local.is_local("opencode/chira"))
+        stop, busy = threading.Event(), []
+
+        def ask(text, on_text, given):
+            busy.append(local.GEMMA_BUSY.locked())
+            on_text(text)
+            return given is stop and "yes"
+        seen = []
+        with mock.patch.object(local.gemma, "ask", ask):
+            self.assertEqual(local.ask(MODEL, "why", seen.append, stop), "yes")
+        self.assertEqual((seen, busy, local.GEMMA_BUSY.locked(), Handler.got), (["why"], [True], False, []))
 
     def test_sources_are_the_search_results_and_only_web_links(self):
         text = local.sources([{"title": "A [b]", "url": "https://e.org/1", "text": ""},

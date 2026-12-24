@@ -19,6 +19,8 @@ import shutil
 import time
 from pathlib import Path
 
+from chira_launchcore import windows_path
+
 # (engine label start, architecture) -> (hook DLL in MTool's loaders folder, is 64-bit). Only combinations
 # seen in a real MTool game library; anything else is left to MTool's own window.
 HOOKS = [
@@ -49,10 +51,6 @@ def hook_for(engine, arch):
         if (engine or "").startswith(label) and arch == machine:
             return dll
     return None
-
-
-def windows_path(path):
-    return "Z:" + str(path).replace("/", "\\")
 
 
 def lib_key(win_path):

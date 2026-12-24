@@ -5,8 +5,24 @@
 <h1 align="center">Chira Launcher</h1>
 
 <p align="center">
+  <b>🇬🇧 English</b> ·
+  <a href="docs/readme/README.es.md">🇪🇸 Español</a> ·
+  <a href="docs/readme/README.pt_BR.md">🇧🇷 Português (Brasil)</a> ·
+  <a href="docs/readme/README.fr.md">🇫🇷 Français</a> ·
+  <a href="docs/readme/README.de.md">🇩🇪 Deutsch</a> ·
+  <a href="docs/readme/README.it.md">🇮🇹 Italiano</a> ·
+  <a href="docs/readme/README.pl.md">🇵🇱 Polski</a> ·
+  <a href="docs/readme/README.ru.md">🇷🇺 Русский</a> ·
+  <a href="docs/readme/README.tr.md">🇹🇷 Türkçe</a> ·
+  <a href="docs/readme/README.ja.md">🇯🇵 日本語</a> ·
+  <a href="docs/readme/README.ko.md">🇰🇷 한국어</a> ·
+  <a href="docs/readme/README.zh_CN.md">🇨🇳 简体中文</a> ·
+  <a href="docs/readme/README.zh_TW.md">🇹🇼 繁體中文</a>
+</p>
+
+<p align="center">
   A light launcher for indie and doujin games that live as plain folders on your disk.<br>
-  It turns your game folders into a visual library, runs each game with Proton or Wine, and helps when one won't start.
+  It turns your game folders into a visual library, runs each game (on Linux with Proton or Wine), and helps when one won't start.
 </p>
 
 <p align="center">
@@ -29,14 +45,14 @@ proper titles, filters and sorting. Your folders stay where they are; Chira does
   your rating, status, play time and notes.
 - **Covers, titles and saves.** Pick the right cover and title from Steam, GOG, itch.io, VNDB and more, and
   find full (100 %) saves for a game on save-sharing sites.
-- **Runs them with Proton or Wine,** each game with its own settings. If you have no Proton, Chira can
+- **Runs them** on Windows directly and on Linux with Proton or Wine, each game with its own settings. If you have no Proton, Chira can
   download GE-Proton or UMU-Proton for you.
 - **Helps when a game won't run.** Diagnose reads the logs, shows the first real error and the known fix,
   and can search the web for it. An optional Ask AI can help too.
 - **Bring your own tools.** Add Translator++, MTool, Textractor or any program as a button
-  (Settings → Tool buttons → Add), and run it in the game's prefix.
+  (Settings → Tool buttons → Add); on Linux it runs in the game's prefix.
 - **In your language.** English, Español, Português (Brasil), Français, Deutsch, Italiano, Polski, Русский,
-  Türkçe, 日本語, 한국어, 简体中文 and 繁體中文 (version 0.3 on). The translations are AI-written and not yet
+  Türkçe, 日本語, 한국어, 简体中文 and 繁體中文. The translations are AI-written and not yet
   checked by native speakers; [corrections are welcome](translations/README.md).
 
 <p align="center"><img src="screenshots/languages.png" alt="The library in Spanish, Japanese and Russian" width="620"></p>
@@ -46,11 +62,26 @@ proper titles, filters and sorting. Your folders stay where they are; Chira does
 - **Light.** The download is about 75 MB. With a small library it used about 100 MB of memory and
   under 1 % of one CPU core while idle (version 0.1, measured on Fedora). No account, no telemetry.
 
-Linux first. A Windows version is planned.
+For Linux and Windows 10 and 11 (64-bit).
 
-> **Status:** early release (0.3). It works day to day, but expect rough edges. Bug reports are welcome.
+> **Status:** early release (0.4). It works day to day, but expect rough edges. Bug reports are welcome.
 
 ## Download
+
+### Windows
+
+Get `Chira_Launcher-<version>-x86_64-setup.exe` from the [Releases page](https://github.com/malnon-labs/chira-launcher/releases/latest)
+(version 0.4 or newer) and run it. It installs for your user only, without administrator rights. The installer is not signed,
+so Windows may say "Windows protected your PC": **More info → Run anyway**. To check the download first, compare
+`Get-FileHash Chira_Launcher-*-setup.exe` in PowerShell with the `.sha256` file from the same release.
+
+There is no Proton and no prefix there: games start directly. Diagnose uses the game's exit code, Windows' event log and a
+check for missing DLLs. For Japanese games that need a Japanese Windows, Chira can start them through
+[Locale Emulator](https://github.com/xupefei/Locale-Emulator) and downloads it for
+you if you want (in the first setup, or Settings → Folders & tools).
+Uninstalling leaves your library and settings (`%APPDATA%\chira`, `%LOCALAPPDATA%\chira`).
+
+### Linux
 
 Get `Chira_Launcher-<version>-x86_64.AppImage` from the [Releases page](https://github.com/malnon-labs/chira-launcher/releases/latest), then:
 
@@ -73,14 +104,14 @@ exceptions:
 - Systems that don't use glibc, such as Alpine, can't run the AppImage.
 - If the AppImage complains about FUSE, run it with `./Chira_Launcher-*-x86_64.AppImage --appimage-extract-and-run`.
 
-A short setup runs the first time: pick a look, your game folders, and a Proton. If you have no Proton yet,
-Chira can download **GE-Proton** or **UMU-Proton** for you (about 500 MB, into
+A short setup runs the first time: your language (your system's is preselected), a look, your game folders, a
+Proton (on Linux), and whether you want 18+ sites and Ask AI. If you have no Proton yet, Chira can download **GE-Proton** or **UMU-Proton** for you (about 500 MB, into
 `~/.local/share/Steam/compatibilitytools.d`, no admin rights).
 
 **Your first game**
 1. Add your game folder: the setup asks for it, or use **Add folder…** on the Library tab. Chira scans it and
    fetches covers and titles.
-2. Pick a Proton for the game on its Launch settings tab. New games start with the newest GE-Proton you have.
+2. On Linux, pick a Proton for the game on its Launch settings tab. New games start with the newest GE-Proton you have.
 3. Click the game in the Library to open its page, and press **Launch**. If it doesn't start, press **Diagnose**.
 
 <details>
@@ -91,7 +122,7 @@ Needs Python 3.12+ and PySide6.
 ```sh
 git clone https://github.com/malnon-labs/chira-launcher.git
 cd chira-launcher
-pip install --user -r requirements.txt     # or: sudo dnf install python3-pyside6
+pip install --user -r requirements.txt     # or: sudo dnf install python3-pyside6 (Windows: py -m pip …)
 python3 launcher.py
 ```
 </details>
@@ -105,7 +136,7 @@ Add a folder and Chira does the rest:
 - Fetches a cover, a proper title and tags from Steam, GOG, Epic, itch.io, Lutris, VNDB and Bing. Japanese titles
   can be translated to your language.
 - Got the wrong match? Open the cover picker: pick another result, paste an image, or choose a file.
-- Rate games with stars, keep notes, and export your library (or only your reviews) as Markdown, JSON, CSV or HTML.
+- Rate games with stars, keep notes, and export your library (or only your reviews) as CSV, HTML, Markdown, text, JSON or XML.
 
 <p align="center"><img src="screenshots/covers.png" alt="Picking a cover and a title" width="520"></p>
 
@@ -113,14 +144,15 @@ Add a folder and Chira does the rest:
 
 Most launchers just say "it crashed". Chira's **Diagnose** tells you why:
 
-- Reads the game's and Proton's logs, drops the thousands of harmless lines, and shows the **first fatal
+- Reads the game's logs (and Proton's, or Windows' event log), drops the thousands of harmless lines, and shows the **first fatal
   error** with what led up to it.
 - Matches it against a table of known problems and shows the fix: a missing runtime, the wrong locale, a
   graphics or VR setting, and more.
 - Searches the web for the error lines in one click (Google, Bing, Yandex, ProtonDB), or relaunches the game
   with a full Proton log.
 - **Ask AI** is optional and off by default. It reads the report and searches the web for a fix, with a free
-  online model or with a model you run yourself in Ollama. See [Privacy](docs/PRIVACY.md) for exactly what it sends.
+  online model or with a model on your own PC: Gemma, which Chira can download (Linux only for now; 3.1 GB, needs a graphics card with 4 GB),
+  or one you run in Ollama. Small models like these can be very wrong. See [Privacy](docs/PRIVACY.md) for exactly what it sends.
 
 <p align="center"><img src="screenshots/diagnose.png" alt="Diagnose with Ask AI" width="600"></p>
 
@@ -154,7 +186,7 @@ The full list of features is in [docs/FEATURES.md](docs/FEATURES.md).
   (D-pad or stick to move, A press, B back, X right-click menu, Y ⋯ menu or search, LB/RB tabs, Start
   Launch, Select Game ⇄ Library), only while Chira's window is active. Settings → Games → Controller.
 - **Online and anti-cheat games** may not run under Proton at all. A launcher can't fix that.
-- **Planned:** a Windows version, a build for older systems, installing a new game from its setup `.exe` (it
+- **Planned:** a build for older systems, installing a new game from its setup `.exe` (it
   can already run any installer inside a game's prefix).
 - **Updates and bug reports.** Settings → Help → **Check for updates** downloads the newest release, checks
   it and keeps the old one. **Report a bug** fills in your setup for you to read, then sends it
@@ -163,8 +195,8 @@ The full list of features is in [docs/FEATURES.md](docs/FEATURES.md).
 ## Reporting problems
 
 Found a bug? Settings → Help → **Report a bug** fills in the details for you, or [open an issue](https://github.com/malnon-labs/chira-launcher/issues/new/choose) and tell us
-your Linux distribution, the Chira version (About tab), and the game's log from
-`~/.cache/chira/logs/`. See [CONTRIBUTING.md](CONTRIBUTING.md) for more, and [SECURITY.md](SECURITY.md) for
+your system (Linux distribution or Windows version), the Chira version (About tab), and the game's log from
+`~/.cache/chira/logs/` (Windows: `%LOCALAPPDATA%\chira\cache\logs`). See [CONTRIBUTING.md](CONTRIBUTING.md) for more, and [SECURITY.md](SECURITY.md) for
 security problems.
 
 ## More

@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from _env import HOME  # noqa: F401  (throwaway HOME first)
+from _env import HOME, linux_only  # noqa: F401  (throwaway HOME first)
 from PySide6.QtWidgets import QApplication
 
 app = QApplication.instance() or QApplication([])
@@ -25,6 +25,7 @@ class PrivateWindow(unittest.TestCase):
             common.open_private("https://example.invalid/")
         return popen.call_args[0][0][:2] if popen.called else "normal" if plain.called else None
 
+    @linux_only
     def test_each_browser_gets_its_own_switch(self):
         self.assertEqual(self.started("firefox.desktop", {"firefox"}), ["/usr/bin/firefox", "--private-window"])
         self.assertEqual(self.started("chromium_chromium.desktop", {"chromium", "firefox"}),
@@ -35,10 +36,12 @@ class PrivateWindow(unittest.TestCase):
         self.assertEqual(self.started("unknown.desktop", set()), "normal")
 
 
+    @linux_only
     def test_a_program_with_no_known_switch_is_not_started(self):
         self.assertEqual(self.started("com.brave.browser.desktop", {"browser", "firefox"}),
                          ["/usr/bin/firefox", "--private-window"])
 
+    @linux_only
     def test_flatpak_ids_keep_their_letter_case(self):
         self.assertEqual(self.started("com.google.Chrome.desktop", {"flatpak", "firefox"}, {"com.google.Chrome"}),
                          ["/usr/bin/flatpak", "run"])

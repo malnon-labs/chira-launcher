@@ -2,6 +2,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from _env import HOME  # noqa: F401  (sets HOME first)
@@ -33,10 +34,18 @@ class MToolLibrary(unittest.TestCase):
         self.assertIsNone(mt.hook_for("Unity (Mono)", "x64"))
         self.assertIsNone(mt.hook_for("RPG Maker MV", None))
 
+    def test_on_windows_the_path_stays_as_it_is(self):
+        import chira_launchcore as core
+        with mock.patch.object(core, "WINDOWS", True), tempfile.TemporaryDirectory() as tmp:
+            _, entry = mt.build_entry(tmp, r"C:\Games\Moon\Game.exe", "mzHook.dll", True, "Moon")
+        self.assertEqual(entry["constArgs"]["gameExe"], r"C:\Games\Moon\Game.exe")
+
     def test_key_is_md5_of_the_lower_case_windows_path(self):
         win = r"Z:\Home\Me\Game.exe"
         self.assertEqual(mt.lib_key(win), hashlib.md5(win.lower().encode()).hexdigest())
-        self.assertEqual(mt.windows_path("/home/me/My Game/Game.exe"), "Z:\\home\\me\\My Game\\Game.exe")
+        import chira_launchcore as core
+        with mock.patch.object(core, "WINDOWS", False):
+            self.assertEqual(mt.windows_path("/home/me/My Game/Game.exe"), "Z:\\home\\me\\My Game\\Game.exe")
 
     def test_another_games_settings_are_not_copied_and_this_games_are_kept(self):
         tmp = tempfile.mkdtemp()

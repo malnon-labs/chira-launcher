@@ -278,10 +278,10 @@ class InstallPlan(unittest.TestCase):
             self.assertEqual(sorted(p.name for p, _ in files), ["meta.bin", "user1.bin"])
             target = Path(tmp) / "LocalLow/Team Cherry/Hollow Knight"
             plan = sv.plan(files, target, Path(tmp) / "unpacked")
-            self.assertEqual(sorted(str(d.relative_to(target)) for _, d, _ in plan), ["sub/meta.bin", "user1.bin"])
+            self.assertEqual(sorted(d.relative_to(target).as_posix() for _, d, _ in plan), ["sub/meta.bin", "user1.bin"])
             other = Path(tmp) / "elsewhere"           # a folder named otherwise: the archive's folder stays
             plan = sv.plan(files, other, Path(tmp) / "unpacked")
-            self.assertEqual(sorted(str(d.relative_to(other)) for _, d, _ in plan),
+            self.assertEqual(sorted(d.relative_to(other).as_posix() for _, d, _ in plan),
                              ["Hollow Knight/sub/meta.bin", "Hollow Knight/user1.bin"])
 
 

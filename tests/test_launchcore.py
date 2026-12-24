@@ -7,7 +7,7 @@ from unittest import mock
 import zipfile
 from pathlib import Path
 
-from _env import fake_dll  # noqa: F401  (sets HOME first)
+from _env import fake_dll, linux_only  # noqa: F401  (sets HOME first)
 import chira_launchcore as core
 
 
@@ -44,6 +44,7 @@ class LaunchOptions(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.parse_launch_options('FOO="x %command%')
 
+    @linux_only
     def test_template_quoting(self):
         values = {"game": "/g/My Game/Bob's.exe", "dir": "/g/My Game"}
         self.assertEqual(core.expand_template('"{game}" --x={dir}', values),
@@ -51,6 +52,7 @@ class LaunchOptions(unittest.TestCase):
         self.assertEqual(core.expand_template("'{game}'", values), ["/g/My Game/Bob's.exe"])
         self.assertEqual(core.expand_template("{game}", values), ["/g/My Game/Bob's.exe"])
 
+    @linux_only
     def test_windows_path(self):
         self.assertEqual(core.windows_path("/home/u/a b/g.exe"), "Z:\\home\\u\\a b\\g.exe")
 
@@ -105,6 +107,7 @@ class Versions(unittest.TestCase):
         self.assertEqual(core.latest_ge(names), "GE-Proton11-11-x86_64")
         self.assertIsNone(core.latest_ge(["UMU-Proton-10.0-4"]))
 
+    @linux_only
     def test_wineserver_owner(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = proton_tree(tmp)

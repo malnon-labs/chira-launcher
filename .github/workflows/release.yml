@@ -1,4 +1,4 @@
-name: Tests and AppImage
+name: Tests, AppImage and Windows installer
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   pull_request:
 
 permissions:
-  contents: write   # attach the AppImage to the release of a v* tag
+  contents: write   # attach the downloads to the release of a v* tag
 
 jobs:
   test:
@@ -24,8 +24,34 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
 
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+
+  windows:
+    needs: [test, test-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: powershell -ExecutionPolicy Bypass -File packaging/windows/build.ps1
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*-setup.exe
+            dist/*-setup.exe.sha256
+
   appimage:
-    needs: test
+    needs: [test, test-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04      # oldest glibc we support: the AppImage runs on this and newer
     steps:

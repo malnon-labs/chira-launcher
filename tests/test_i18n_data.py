@@ -75,7 +75,11 @@ class TheTemplateIsComplete(unittest.TestCase):
 
     def test_every_diagnose_finding_can_be_translated(self):
         import chira_diagnose as diag
-        texts = [advice for _, advice in diag.DLL_ADVICE] + [t for row in diag.PATTERNS for t in row[1:3] if t]
+        import chira_windiag as windiag
+        texts = [advice for _, advice in diag.DLL_ADVICE + windiag.DLL_ADVICE] + list(windiag.RULE_ADVICE.values())
+        texts += [t for row in windiag.EXIT_CODES.values() for t in row[:2]]
+        texts += [windiag.EXTRACT, windiag.MIXED, windiag.CRASHED_IN]
+        texts += [t for row in diag.PATTERNS for t in row[1:3] if t]
         texts.append(diag._dll_advice("nothing.dll"))
         self.assertEqual([t for t in texts if t not in self.template], [])
 
@@ -102,7 +106,7 @@ class ACompiledTranslationLoads(unittest.TestCase):
     def test_every_text_of_the_template_is_found_at_run_time(self):
         import xml.etree.ElementTree as ET
         with tempfile.TemporaryDirectory() as home:
-            config = Path(home) / ".config" / "chira"
+            config = Path(home) / ("AppData/Roaming" if sys.platform == "win32" else ".config") / "chira"
             (config / "translations").mkdir(parents=True)
             (config / "profiles-v2.json").write_text(json.dumps({"ui": {"language": "es"}}))
             tree = ET.parse(ROOT / "translations" / "chira_template.ts")
@@ -129,7 +133,7 @@ class OnlyTheScreenChanges(unittest.TestCase):
         result = subprocess.run([sys.executable, "-c", SCRIPT, str(ROOT), mode, folder], capture_output=True,
                                 text=True, timeout=100, env=env)
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
-        return json.loads(result.stdout.replace(folder, "<tmp>"))
+        return json.loads(result.stdout.replace(json.dumps(folder)[1:-1], "<tmp>"))
 
     def test_data_is_the_same_with_a_translation(self):
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:

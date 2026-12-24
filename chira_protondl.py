@@ -38,6 +38,63 @@ def target_dir():
     return STEAM_DIR / "compatibilitytools.d"
 
 
+def roots():
+    """Every compatibilitytools.d Chira reads builds from (native and Flatpak Steam)."""
+    from chira_common import STEAM_CANDIDATES
+    return [steam / "compatibilitytools.d" for steam in STEAM_CANDIDATES]
+
+
+def installed(folders=None):
+    """Builds the user added (downloaded here or by another Proton manager): folders with a `proton` script
+    directly inside a compatibilitytools.d. Steam's own Protons are left out: Steam manages those. Newest
+    name first; a folder reached twice (~/.steam/steam is a link to ~/.local/share/Steam) once."""
+    seen = {}
+    for root in roots() if folders is None else folders:
+        try:
+            children = list(Path(root).iterdir())
+        except OSError:
+            continue
+        for d in children:
+            if (d / "proton").is_file():
+                seen.setdefault(d.resolve(), d)
+    natural = lambda p: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.name)]  # noqa: E731
+    return sorted(seen.values(), key=natural, reverse=True)
+
+
+def folder_size(path):
+    """Bytes in a folder, links not followed (slow on a big build: call it off the GUI thread)."""
+    total = 0
+    for p in Path(path).rglob("*"):
+        try:
+            if p.is_file() and not p.is_symlink():
+                total += p.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def used_by(name, profiles):
+    """Paths of the games whose saved settings run on the build called name."""
+    return [exe for exe, s in (profiles.get("games") or {}).items() if isinstance(s, dict) and s.get("runtime") == name]
+
+
+def is_default(name, profiles):
+    return (profiles.get("defaults") or {}).get("runtime") == name
+
+
+def remove(path, folders=None):
+    """Delete one build: only a folder (or a link to one, then only the link) directly inside one of the
+    compatibilitytools.d folders, with a `proton` script in it. ValueError for anything else."""
+    path = Path(path)
+    parents = [Path(r).absolute() for r in (roots() if folders is None else folders)]
+    if ".." in path.parts or path.absolute().parent not in parents or not (path / "proton").is_file():
+        raise ValueError(f"not a Proton build folder: {path}")
+    if path.is_symlink():
+        path.unlink()
+    else:
+        shutil.rmtree(path)
+
+
 def parse_sha512(text, filename):
     """The digest for `filename` from a `sha512sum` file (a bare digest is accepted too)."""
     for line in text.splitlines():
