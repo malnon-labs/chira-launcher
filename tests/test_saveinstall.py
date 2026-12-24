@@ -12,7 +12,7 @@ import chira_saveinstall as si
 class SaveInstall(unittest.TestCase):
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(tempfile.mkdtemp()).resolve()          # GitHub's Windows gives a short RUNNER~1 path
         self.game = self.tmp / "game"
         (self.game / "www" / "save").mkdir(parents=True)
         self.exe = self.game / "Game.exe"
