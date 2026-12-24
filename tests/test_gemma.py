@@ -555,7 +555,8 @@ class Ask(Folder):
                 "threading.Thread(target=g.ask, args=('x', print, threading.Event())).start()"
                 % (str(ROOT), str(self.folder / "fake.py")))
         launcher = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL,
-                                    env={**os.environ, "FAKE_MODE": "writing", "FAKE_NOTE": str(self.note)})
+                                    env={**os.environ, "FAKE_MODE": "writing", "FAKE_NOTE": str(self.note),
+                                         "PYTHONIOENCODING": "utf-8"})       # the answer has Japanese in it
         self.addCleanup(launcher.kill)
         until = time.monotonic() + 15
         while not self.note.exists() or not self.note.read_text():

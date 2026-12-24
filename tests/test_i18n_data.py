@@ -133,11 +133,14 @@ class OnlyTheScreenChanges(unittest.TestCase):
         result = subprocess.run([sys.executable, "-c", SCRIPT, str(ROOT), mode, folder], capture_output=True,
                                 text=True, timeout=100, env=env)
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
-        return json.loads(result.stdout.replace(json.dumps(folder)[1:-1], "<tmp>"))
+        same = result.stdout.replace(json.dumps(folder)[1:-1], "<tmp>")
+        return json.loads(re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d", "<now>", same))       # the minute may change between the two
 
     def test_data_is_the_same_with_a_translation(self):
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
-            plain, marked = self.run_with("plain", a), self.run_with("marked", b)
+            plain, marked = (
+                self.run_with(mode, str(Path(folder).resolve()))              # Windows may give a short RUNNER~1 path
+                for mode, folder in (("plain", a), ("marked", b)))
         for key in plain:
             self.assertEqual(marked[key], plain[key], key)
 

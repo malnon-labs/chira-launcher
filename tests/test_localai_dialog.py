@@ -424,8 +424,11 @@ class Setup(unittest.TestCase):
         with mock.patch.object(d, "tr", lambda text: text + " and some more words" * 3 if len(text) > 100 else text):
             w = self.wizard(["ollama/a:1b"], gpu=GOOD)
         w.show()
+        # no processEvents: launchers left by earlier tests would open their first setup and wait for an answer
         for _ in range(3):
-            app.processEvents()
+            for widget in (w, w.pages, w.pages.currentWidget()):
+                if widget.layout():
+                    widget.layout().activate()
         for label in w.pages.currentWidget().findChildren(QLabel):
             if label.isVisible() and label.wordWrap():
                 self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text())
