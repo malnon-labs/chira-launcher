@@ -448,7 +448,7 @@ def engine_places(exe, appdata):
 # ----------------------------------------------------------
 
 SAVE_DIR = re.compile(r"^(save|saves|savedata|save_data|savegames?|saved ?games|savefiles?|userdata|"
-                      r"sav|storage)$", re.I)
+                      r"sav|storage)[ _-]?\d*$", re.I)
 SAVE_FILE = re.compile(r"(\.(sav|save|rpgsave|rmmzsave|rvdata2?|rxdata|lsd|es3|sol)$|^save.*\.(dat|json|bin)$"
                        r"|^(file|data)\d+\.\w+$)", re.I)
 SKIP_DIRS = {"windows", "microsoft", "temp", "tmp", "cache", "caches", "packages", "crashdumps", "programs",

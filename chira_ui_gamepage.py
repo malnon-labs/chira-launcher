@@ -8,6 +8,7 @@ from PySide6.QtCore import QEasingCurve, QRect, QVariantAnimation
 from PySide6.QtGui import QKeySequence, QLinearGradient, QPainterPath, QShortcut
 from PySide6.QtWidgets import QSizePolicy
 from chira_ui_theme import blur_pixmap
+import chira_dupes as dupes
 from chira_icons import menu_icon, set_icon
 
 
@@ -321,6 +322,16 @@ class GamePageMixin:
         top.setSpacing(10)
         top.addWidget(self.hero_status)
         top.addWidget(self.stars)
+        self.hero_copies = QToolButton()              # the same game more than once: which copy this is, and the others
+        self.hero_copies.setPopupMode(QToolButton.InstantPopup)
+        self.hero_copies.setCursor(Qt.PointingHandCursor)
+        self.hero_copies.setToolTip(tr("This game is in your library more than once: switch to another copy or remove one"))
+        copies = QMenu(self.hero_copies)
+        copies.setToolTipsVisible(True)
+        copies.aboutToShow.connect(lambda: self.fill_copies_menu(copies, self.review_entry()))
+        self.hero_copies.setMenu(copies)
+        self.hero_copies.hide()
+        top.addWidget(self.hero_copies)
         top.addStretch(1)
         left.insertLayout(0, top)
         left.addWidget(self.hero_kicker)
@@ -634,6 +645,8 @@ class GamePageMixin:
         grid.add_section(tr("Saves"), [
             tile(tr("Find save game…"), lambda: self.find_saves(), tr("Full / 100 % saves from save-sharing sites: "
                     "Get this save downloads one and puts it where the game keeps its saves"), "save"),
+            tile(tr("Guides and fixes…"), lambda: self.open_forums(None, "guides"), tr("Steam guides, PCGamingWiki and, with adult "
+                 "sites on, the game's thread on F95zone or ULMF"), "message-circle-question-mark"),
             tile(tr("AppData"), self.open_prefix_appdata, tr("Where many games keep saves and settings"),
                  "folder-cog") if WINDOWS else
             tile(tr("Prefix AppData"), self.open_prefix_appdata, tr("This game's prefix AppData folder (saves, "
@@ -699,6 +712,8 @@ class GamePageMixin:
 
     def update_status_chip(self):
         entry = self.review_entry()
+        copies = len(self.copies_of(entry)) if self.game and entry else 0
+        self.hero_copies.setVisible(bool(copies))
         if not self.game:
             self.hero_status.hide()
             self.stars.hide()
@@ -708,11 +723,17 @@ class GamePageMixin:
         fg = self.palette().windowText().color().name()
         self.hero_status.setIcon(self.status_dot(status))
         self.hero_status.setText(f"{lib.STATUS_NAMES[status]}  ▾")
-        self.hero_status.setStyleSheet(
+        if copies:
+            version = dupes.version(entry)
+            self.hero_copies.setText((tr("Version {version}").format(version=version) + "  ·  " if version else "")
+                                     + tr("{count} copies").format(count=copies + 1) + "  ▾")
+        chip = (
             f"QToolButton {{ color: {fg}; background: rgba({w.red()},{w.green()},{w.blue()},0.88); border: none;"
             " border-radius: 6px; padding: 2px 8px; }"
             f" QToolButton:hover {{ background: rgba({w.red()},{w.green()},{w.blue()},0.97); }}"
             " QToolButton::menu-indicator { image: none; width: 0; }")
+        self.hero_status.setStyleSheet(chip)
+        self.hero_copies.setStyleSheet(chip)
         self.hero_status.show()
         self.stars.show()
 
@@ -729,12 +750,12 @@ class GamePageMixin:
         menu.addAction(menu_icon("clock"), tr("Edit play time…"), lambda: self.edit_play_time(entry))
         menu.addSeparator()
         menu.addAction(menu_icon("image"), tr("Find cover && name…"), lambda: self.find_cover(entry))
-        if entry.get("cover_suggestion") and not self.library.cover(entry["path"]):
-            menu.addAction(menu_icon("image"), tr("Suggested cover…"), lambda: self.check_suggested_cover(entry))
+        self.add_wrong_cover(menu, entry)
         if (entry.get("cover_page") or {}).get("link") and self.library.cover(entry["path"]):
             menu.addAction(menu_icon("globe"), tr("Open the cover's page ↗"),
                            lambda: open_private(entry["cover_page"]["link"]))
         menu.addAction(menu_icon("save"), tr("Find save game…"), lambda: self.find_saves(entry))
+        menu.addAction(menu_icon("message-circle-question-mark"), tr("Guides and fixes…"), lambda: self.open_forums(entry, "guides"))
         menu.addAction(menu_icon("folder-open"), tr("Open game folder"), self.open_game_folder)
         menu.addSeparator()
         hidden = bool(entry.get("hidden"))

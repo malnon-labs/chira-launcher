@@ -36,7 +36,7 @@ MAX_UNPACKED = 1024 * 1024 * 1024        # a small archive can unpack to enough 
 BROWSER_ONLY = ("mega.nz", "mediafire.com", "drive.google.com", "docs.google.com", "dropbox.com",
                 "mixdrop", "gofile.io", "pixeldrain.com", "workupload.com", "uploadhaven", "1fichier.com",
                 "zippyshare", "anonfiles", "krakenfiles.com", "buzzheavier.com", "catbox.moe/c/", "modsbase.com",
-                "sharemods.com")
+                "sharemods.com", "f95zone.to/dl/")
 
 # What a save looks like, per engine: (glob on the file name, suggested folder relative to the game folder,
 # in order of preference; the first existing one is used, else the first one).
@@ -142,6 +142,8 @@ def _download(url, dest_dir, progress=lambda text: None, fetch=None, opener=None
     url = safe_url(url)
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
+    if _browser_only(url):              # before anything is asked: a forum's signed links are not for programs
+        raise NeedsBrowser(tr("That file host needs the browser (captcha, login or wait)."))
     if not urllib.parse.urlsplit(url).path.lower().endswith(ARCHIVE_EXT):
         progress(tr("Reading the page…"))
         page = fetch(url).decode("utf-8", "ignore")
@@ -160,7 +162,7 @@ def _download(url, dest_dir, progress=lambda text: None, fetch=None, opener=None
     name = Path(urllib.parse.unquote(urllib.parse.urlsplit(url).path)).name or "save.zip"
     target = dest_dir / re.sub(r"[^\w.\- ()\[\]]", "_", name)
     request = urllib.request.Request(url, headers={"User-Agent": covers.UA})
-    open_url = opener or urllib.request.urlopen
+    open_url = opener or covers.opener_for(url)
     done = 0
     deadline = time.monotonic() + DOWNLOAD_DEADLINE
     with open_url(request, timeout=covers.TIMEOUT) as response:
@@ -320,8 +322,8 @@ def find_save_files(folder):
     folder = Path(folder)
     found = []
     for path in sorted(folder.rglob("*")):
-        if not path.is_file() or path.is_symlink() or path.name.lower() in SKIP_NAMES:
-            continue
+        if not path.is_file() or path.is_symlink() or path.name.lower() in SKIP_NAMES or path.name.startswith("._"):
+            continue                        # ("._name": what a Mac adds to an archive)
         for pattern, _, label in SAVE_PATTERNS:
             if fnmatch.fnmatch(path.name.lower(), pattern.lower()):
                 found.append((path, label))
@@ -333,7 +335,8 @@ def find_save_files(folder):
     # nothing looks like a known save (Unity games name theirs freely): take every file that isn't a note,
     # a picture or a program, and keep the folders they are in
     return [(p, ANY) for p in sorted(folder.rglob("*")) if p.is_file() and not p.is_symlink()
-            and p.name.lower() not in SKIP_NAMES and not p.name.lower().endswith(NOT_SAVE_EXT)]
+            and p.name.lower() not in SKIP_NAMES and not p.name.startswith("._")
+            and not p.name.lower().endswith(NOT_SAVE_EXT)]
 
 
 def target_choices(exe, appdata=None):

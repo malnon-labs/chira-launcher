@@ -30,6 +30,7 @@ spec = importlib.util.spec_from_file_location("launcher_marked", ROOT / "launche
 launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
 launcher.set_bridge(launcher.Bridge())
+launcher.Launcher.startup_tasks = lambda self: None          # its delayed first-start steps would run in the middle of a later test
 window = launcher.Launcher()
 window.auto_covers = lambda *a, **k: None
 window.add_to_library(exe)

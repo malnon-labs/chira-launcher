@@ -172,6 +172,12 @@ class SaveBulk(unittest.TestCase):
         job.flush()
         self.assertEqual(job.results[0].status, bulk.INSTALLED)
 
+    def test_stop_while_a_site_is_waited_for_leaves_the_game_untried(self):
+        result = bulk.get_one(self.game("A"), None, self.backups, self.work, is_open=lambda: False, locate=lambda e, a, p: [],
+                              search=lambda e, q, p: {"hits": [], "errors": ["x: timed out"], "queries": [],
+                                                     "again": [("x", "A")]})
+        self.assertEqual(result.status, bulk.NOT_TRIED)
+
     def test_nothing_is_installed_once_stop_was_pressed(self):
         a = self.game("A")
         answers = iter([True])                                 # open for the download, stopped before installing

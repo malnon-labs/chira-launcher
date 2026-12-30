@@ -16,6 +16,7 @@ class Base(unittest.TestCase):
             patch = mock.patch.object(target, name)
             patch.start()
             self.addCleanup(patch.stop)
+        launcher.Launcher.startup_tasks = lambda self: None          # its delayed first-start steps would run in the middle of a later test
         self.w = launcher.Launcher()
         self.addCleanup(self.w.deleteLater)
         self.w.profiles.setdefault("ui", {}).pop("language", None)

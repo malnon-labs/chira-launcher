@@ -23,7 +23,7 @@ COVER_DIR = DATA_DIR / "covers"
 # A game's history: what History shows, and what comes back when a removed game is added again.
 PLAY_FIELDS = ("first_played", "last_played", "play_count", "play_seconds", "play_days")
 KEPT_FIELDS = PLAY_FIELDS + ("rating", "notes", "status", "tags")     # a game with none isn't worth a record
-RESTORED_FIELDS = KEPT_FIELDS + ("cover_user_set",)
+RESTORED_FIELDS = KEPT_FIELDS + ("cover_user_set", "cover_guess", "cover_rejected")
 RECORD_FIELDS = RESTORED_FIELDS + ("path", "name", "custom_name", "group", "engine", "added")
 
 # Folders never searched for game exes.
@@ -53,6 +53,8 @@ def skip_exe(filename):
 GENERIC_NAMES = {"game", "gamepro", "player", "nw", "bin", "bin_pro", "bin pro", "data", "win64",
                  "windows", "pc", "en", "eng", "english", "x64", "x86", "64bit", "32bit",
                  "release", "build", "app"}
+# Folder names that say nothing either: "build2", "New folder", "Game 1", "3" (but 2048 is a game)
+NO_NAME = re.compile(r"(?:new folder|build|version|ver|release|game|patch|update)[\s_-]*\d*|\d{0,2}", re.I)
 # Exe names that say nothing about the game (engines' default names).
 GENERIC_EXES = {"rpg rt", "rpgvxace", "rpgvx", "rpg_rt", "start", "launcher", "play", "run", "main", "nw"}
 MONTHS = {m: i for i, m in enumerate(
@@ -74,14 +76,18 @@ def clean_name(text):
     s = re.sub(r"(?<![A-Za-z0-9])(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{8}(?![A-Za-z0-9])", " ", s)  # K6JJINS0
     s = re.sub(r"(?<![A-Za-z0-9])(?:RJ|RA|VJ|BJ)\d{6,8}(?!\d)", " ", s, flags=re.I)  # DLsite codes
     s = re.sub(r"\s+gm[5-8]$", " ", s, flags=re.I)        # GameMaker builds: "herocore gm5", "castle gm7"
+    s = re.sub(r"(?<=\d)\s+pc\s*$", " ", s, flags=re.I)              # "… v1.0 PC"
     s = re.sub(r"(?:(?<=[\s_\-])|^)v(?:er)?[ ._]?\d+(?:[._]\d+)*\w*", " ", s, flags=re.I)  # v1.0.3, _V26.09.16
     s = re.sub(r"(?<![A-Za-z])\d{6,8}(?![A-Za-z])", " ", s)          # bare Steam ids
     # Release tags only at the end ("Game_Name-EN-Uncen"), so real words stay ("Eng Kingdom", "Demo Disc").
     tag = (r"(?:EN|ENG|English|eng-uncen|uncen(?:sored)?|Pre-patched|Translated|Repack|64bit|32bit|"
            r"Cracked|Export|Demo|Ver|windows|win(?:64|32)?|x64|x86|linux|trial|dlsite(?:[\s_-]+trial)?|"
-           r"(?:Demo|Full|Trial)[\s_-]+Version|o?v\d+(?:\.\d+)+|体験版|製品版|完全版)")
+           r"GOTY(?:[\s_-]+Edition)?|(?:Demo|Full|Trial)[\s_-]+Version|o?v\d+(?:\.\d+)+|体験版|製品版|完全版)")
+    s = re.sub(r"(?<=\d)(?:win|linux)(?:64|32)?$", "", s, flags=re.I)  # RimWorld1-5-4104Win64
+    s = re.sub(r"(?<=[^\W\d_])\d+(?:-\d+){2,}$", " ", s)
     while True:
         new = re.sub(r"[\s_\-.]+" + tag + r"[\s_\-.]*$", " ", s, flags=re.I)
+        new = re.sub(r"[_\-.]+pc[\s_\-.]*$", " ", new, flags=re.I)      # "our-life-pc", not "Get Out of My PC"
         if new == s:
             break
         s = new
@@ -130,13 +136,66 @@ def entry_name(entry, group_dir=None):
     return display_name(entry["path"], group_dir)
 
 
+def says_nothing(name):
+    return name.lower() in GENERIC_NAMES or NO_NAME.fullmatch(name) is not None
+
+
+def squash(text):
+    return re.sub(r"[\W_]+", "", text).lower()
+
+
+def split_words(text):
+    """GoldenCatPrincess -> Golden Cat Princess"""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
+
+
+RELEASE_WORD = re.compile(r"v?\d+(?:[._]\d+)+\w*|(?:demo|trial|full|standard|version|steam)+|ea\d*", re.I)
+
+
+def corrected_name(name, exe):
+    """name (from the folder), written as the title in the game's files or the exe name writes it, when that
+    clearly is the same game: the same letters, the same letters and then release words ("… 2.0.0 steam"), or
+    initials ("GCP", Golden Cat Princess). A folder that says nothing takes the title as it is."""
+    titles = [apply_name_rules(title_name(t)) for t in game_titles(exe)]
+    if says_nothing(name) or name.lower() in GENERIC_EXES:
+        return next((t for t in titles if len(t) >= 2), name)
+    for title in titles + [clean_name(Path(exe).stem)]:
+        title = re.sub(r"\s+v?\d+(?:\.\d+)+\w*$", "", title, flags=re.I)
+        for known in (title, re.split(r"\s*[:：~]|\s[-–—]\s", title)[0].strip()):
+            key = squash(known)
+            if len(key) < 3 or says_nothing(known):
+                continue
+            end = next((i for i in range(1, len(name) + 1) if squash(name[:i]) == key), None)
+            if end is not None:
+                rest = re.split(r"[\s_-]+", name[end:].strip(" _-"))
+                if rest == [""] or all(RELEASE_WORD.fullmatch(word) for word in rest):
+                    own = name if rest == [""] else name[:end]
+                    if split_words(known).count(" ") == own.count(" "):          # "moonlit shrine", MoonlitShrine.exe
+                        known = split_words(known)
+                    more = known.count(" ") - own.count(" ")
+                    better = more > 0 or more == 0 and own == own.lower() and known != known.lower()
+                    same_words = known.count(" ") == own.count(" ") > 0 and "'" in known.replace("’", "'")
+                    return known if better or same_words else own
+            words = split_words(known).split()
+            if len(words) >= 3 and " " not in name and "".join(w[0] for w in words).lower() == name.lower():
+                return " ".join(words)
+    return name
+
+
 def display_name(exe, group_dir=None):
-    """Best human name: nearest meaningful folder name, else the exe name. When that name is only a squashed
-    form of the game's top folder ("herocore" in "Hero Core/"), the top folder's spelling wins."""
-    name = _display_name(exe, group_dir)
+    """Best human name: nearest meaningful folder name, else the exe name, corrected by the game's own title.
+    When that name is only a squashed form of the game's top folder ("herocore" in "Hero Core/"), the top
+    folder's spelling wins."""
+    folder = apply_name_rules(clean_name(Path(exe).parent.name))
+    if not group_dir and (len(folder) < 3 or says_nothing(folder)):
+        name = corrected_name("", exe)               # the folders above may be the disk or a pile of games
+    else:
+        name = ""
+    name = name or corrected_name(_display_name(exe, group_dir), exe)
+    if " " not in name and split_words(name).count(" ") >= 3:       # two or three run together may be a brand
+        name = split_words(name)
     if group_dir:
         top = apply_name_rules(clean_name(Path(group_dir).name))
-        squash = lambda text: re.sub(r"[\W_]+", "", text).lower()
         better = top != top.lower() or name == name.lower() and " " in top     # capitals, or the spaces
         if better and len(squash(name)) >= 3 and top.lower() not in GENERIC_NAMES and squash(name) in squash(top):
             return top
@@ -151,14 +210,14 @@ def _display_name(exe, group_dir=None):
         if stop is not None and folder == stop or folder == folder.parent:
             break
         name = apply_name_rules(clean_name(folder.name))
-        if len(name) >= 3 and name.lower() not in GENERIC_NAMES:
+        if len(name) >= 3 and not says_nothing(name):
             return name
         folder = folder.parent
     name = apply_name_rules(clean_name(exe.stem))
     if name.lower() in GENERIC_NAMES | GENERIC_EXES:
         # RPG Maker's RPG_RT.exe, Game.exe… right in the top folder: that folder names the game
         own = apply_name_rules(clean_name(exe.parent.name))
-        if len(own) >= 3 and own.lower() not in GENERIC_NAMES:
+        if len(own) >= 3 and not says_nothing(own):
             return own
     return name if len(name) >= 2 else exe.stem
 
@@ -304,7 +363,7 @@ def cover_queries(entry):
     out, seen = [], set()
     for q in names:
         key = q.lower().strip()
-        if len(key) >= 3 and key not in seen and key not in GENERIC_NAMES:
+        if len(key) >= 2 and key not in seen and key not in GENERIC_NAMES:
             seen.add(key)
             out.append(q)
     return out[:5]
@@ -454,7 +513,8 @@ def find_about(entry, use_cover_page=True):
     path = entry["path"]
     rj = (covers.ids_from_path(path)[0] or [None])[0]
     pages = [entry.get("about_page")]
-    if use_cover_page and (entry.get("cover_page") or {}).get("source") in covers.ABOUT_ORDER:
+    if use_cover_page and not entry.get("cover_guess") \
+            and (entry.get("cover_page") or {}).get("source") in covers.ABOUT_ORDER:
         pages.append(entry["cover_page"])
     info = None
     for page in pages:
@@ -482,7 +542,9 @@ def find_about(entry, use_cover_page=True):
 def store_about(entry, info, images):
     """GUI thread: keep what find_about found (the text in the entry, the pictures in about_dir)."""
     import shutil
-    entry["about_tried"] = time.time()
+    import chira_covers
+    if info or not chira_covers.steam_wait():       # Steam refused for now: look again the next time
+        entry["about_tried"] = time.time()
     if not info:
         return False
     folder = about_dir(entry["path"])

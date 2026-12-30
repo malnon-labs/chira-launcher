@@ -53,13 +53,26 @@ def check_web(url):
         raise ValueError(f"not a web address: {url[:80]}")
 
 
-def _get(url, data=None, headers=None, limit=MAX_RESPONSE):
+OPENERS = {}           # host -> open(request, timeout) of a site the user is logged in to (chira_forums.connect)
+
+
+def opener_for(url):
+    """What opens url: the user's login for that site (or a part of it, like attachments.…), else nothing special."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return next((o for site, o in OPENERS.items() if host == site or host.endswith("." + site)), urllib.request.urlopen)
+
+
+class TooSlow(ValueError, TimeoutError):
+    """The whole answer took longer than DEADLINE."""
+
+
+def _get(url, data=None, headers=None, limit=MAX_RESPONSE, open_url=None):
     """GET/POST over http(s) only (urlopen would also read file:// and ftp:// links from search results),
     reading at most `limit` bytes."""
     check_web(url)
     request = urllib.request.Request(url, data=data, headers={"User-Agent": UA, **(headers or {})})
     deadline = time.monotonic() + DEADLINE
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+    with (open_url or opener_for(url))(request, timeout=TIMEOUT) as response:
         if hasattr(response, "geturl"):
             check_web(response.geturl())          # a redirect may lead to ftp://
         length = response.headers.get("Content-Length")
@@ -69,7 +82,7 @@ def _get(url, data=None, headers=None, limit=MAX_RESPONSE):
         body = bytearray()
         while True:
             if time.monotonic() > deadline:
-                raise ValueError("the answer takes too long")
+                raise TooSlow("the answer takes too long")
             chunk = read(min(256 * 1024, limit + 1 - len(body)))
             if not chunk:
                 return bytes(body)
@@ -157,7 +170,7 @@ def download(url):
     if is_ad(url):
         raise ValueError("an ad or site banner, not a cover")
     data = _get(url)
-    if len(data) < 1500:          # error pages / 1x1 placeholders
+    if len(data) < 1500 or data[:200].lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<"):    # error pages / 1x1 placeholders
         raise ValueError("not an image")
     size = image_size(data)
     if size and all(size):
@@ -305,28 +318,79 @@ def dlsite_search(query, limit=4):
 # Steam
 # ----------------------------------------------------------
 
-def steam_app(appid):
-    data = _json(f"https://store.steampowered.com/api/appdetails?appids={appid}&filters=basic")
-    info = data.get(str(appid), {})
-    if not info.get("success"):
-        return None
-    d = info["data"]
-    ja = None
+# Steam answers about 200 requests in 5 minutes, then refuses (403 / 429) for a while. So every answer is kept
+# while Chira runs, and after a refusal Steam is left alone for STEAM_PAUSE; the library asks again for the games
+# it missed (LibraryMixin.steam_again).
+STEAM_PAUSE = 330
+STEAM_KEPT = {}                 # {url: answer}
+STEAM_REFUSED = [None]          # time.monotonic() of the last refusal
+
+
+class SteamBusy(Exception):
+    """Steam refuses for now."""
+
+
+def steam_wait():
+    """Seconds until Steam may be asked again (0: now)."""
+    return 0 if STEAM_REFUSED[0] is None else max(0, STEAM_REFUSED[0] + STEAM_PAUSE - time.monotonic())
+
+
+def _steam(path):
+    url = "https://store.steampowered.com/api/" + path
+    if url in STEAM_KEPT:
+        return STEAM_KEPT[url]
+    if steam_wait():
+        raise SteamBusy("Steam gets too many requests; asked again later")
     try:
-        jp = _json(f"https://store.steampowered.com/api/appdetails?appids={appid}"
-                   f"&filters=basic&l=japanese")[str(appid)]["data"]["name"]
-        ja = jp if has_japanese(jp) else None
-    except Exception as error:
-        note_error(error)
-        pass
+        data = _json(url)
+    except urllib.error.HTTPError as error:
+        if error.code in (403, 429):
+            STEAM_REFUSED[0] = time.monotonic()
+        raise
+    if not isinstance(data, dict):              # "null" is another way it refuses
+        STEAM_REFUSED[0] = time.monotonic()
+        raise SteamBusy("Steam gave no answer; asked again later")
+    if len(STEAM_KEPT) >= 400:
+        STEAM_KEPT.clear()
+    STEAM_KEPT[url] = data
+    return data
+
+
+def steam_data(appid):
+    """Everything Chira shows of one Steam game, in one request; {} when Steam has no such game."""
+    info = _steam(f"appdetails?appids={appid}&l=english&filters=basic,genres,screenshots").get(str(appid)) or {}
+    return info.get("data") or {} if info.get("success") else {}
+
+
+ROMAJI = re.compile(r"(?:(?:[kgnhbpmr]y|sh|ch|ts|[kgsztdnhbpmyrwjf])?[aeiou]|n(?![aeiou])|([kstp])(?=\1))+", re.I)
+
+
+def romaji_like(text):
+    """Could be Japanese in Latin letters: "Sakura no Mori"."""
+    words = re.findall(r"[^\W\d_]+", text)
+    return len("".join(words)) >= 4 and all(ROMAJI.fullmatch(w) for w in words)
+
+
+def steam_app(appid, query=None):
+    """query: what was searched; the Japanese title is only asked for when it can matter for that."""
+    d = steam_data(appid)
+    if not d:
+        return None
+    ja = None
+    if query is None or has_japanese(query) or romaji_like(query) or norm(query) == norm(d.get("name")):
+        try:
+            jp = _steam(f"appdetails?appids={appid}&filters=basic&l=japanese")[str(appid)]["data"]["name"]
+            ja = jp if has_japanese(jp) else None
+        except Exception as error:
+            note_error(error)
     return _cand("Steam", d.get("name", appid), d.get("header_image"), id=str(appid), ja=ja)
 
 
 def steam_search(query, limit=2):
-    data = _json("https://store.steampowered.com/api/storesearch/?cc=us&l=en&term=" + _q(query))
+    data = _steam("storesearch/?cc=us&l=en&term=" + _q(query))
     result = []
     for item in data.get("items", [])[:limit]:
-        app = steam_app(item["id"])
+        app = steam_app(item["id"], query)
         if app and app["url"]:
             result.append(app)
     return result
@@ -334,7 +398,7 @@ def steam_search(query, limit=2):
 
 # ----------------------------------------------------------
 # F95zone ("latest updates" search). Since late 2026 it wants a login (403 "You have to be logged in"):
-# after the first refusal it is not asked again until the launcher restarts.
+# without one (Settings → Forum logins) it is not asked again after the first refusal until the launcher restarts.
 # ----------------------------------------------------------
 
 F95_REFUSED = [False]
@@ -536,8 +600,11 @@ JA_SOURCES = [("DLsite", dlsite_search), ("VNDB", vndb_search), ("Otomi", otomi_
               ("Kimochi", kimochi_search)]
 
 
-def candidates(path, queries, progress=None, want=8):
-    """Yield candidate dicts, best first. progress(text) reports the current step."""
+def candidates(path, queries, progress=None, want=8, off=()):
+    """Yield candidate dicts, best first. progress(text) reports the current step; off: sites left out this time."""
+    def on(site):
+        return allowed(site) and site not in off
+
     seen_urls, seen_rj = set(), set()
     ja_titles = [q for q in queries if has_japanese(q)]
     searched = set()
@@ -576,21 +643,21 @@ def candidates(path, queries, progress=None, want=8):
                 code = code.upper()
                 if code not in seen_rj and code not in codes:
                     codes.append(code)
-        return dlsite_candidates(codes[:3]) if codes and allowed("DLsite") else []
+        return dlsite_candidates(codes[:3]) if codes and on("DLsite") else []
 
     # 1. exact ids
     rj, steam = ids_from_path(path)
     if not NSFW:
         rj = []
     if rj:
-        if allowed("DLsite"):
+        if on("DLsite"):
             yield from take(run("DLsite", dlsite_candidates, rj))
         for code in rj[:1]:                 # mirrors, in case DLsite's image is gone
             for label, func in (("Ryuugames", ryuugames_search), ("Otomi", otomi_search),
                                 ("Kimochi", kimochi_search)):
-                if allowed(label):
+                if on(label):
                     yield from take(run(label, func, code))
-    for appid in steam if allowed("Steam") else ():
+    for appid in steam if on("Steam") else ():
         yield from take(run("Steam", lambda a=appid: [steam_app(a)]))
 
     # 2. names
@@ -599,7 +666,7 @@ def candidates(path, queries, progress=None, want=8):
             continue
         searched.add(q.lower())
         for label, func in NAME_SOURCES:
-            if not allowed(label) or has_japanese(q) and label in LATIN_ONLY:
+            if not on(label) or has_japanese(q) and label in LATIN_ONLY:
                 continue
             items = run(label, func, q)
             yield from take(items)
@@ -611,14 +678,14 @@ def candidates(path, queries, progress=None, want=8):
             continue
         searched.add(title.lower())
         for label, func in JA_SOURCES:
-            if not allowed(label):
+            if not on(label):
                 continue
             items = run(tr("{label} (Japanese)").format(label=label), func, title)
             yield from take(items)
             yield from take(rj_followups(items))
 
     # 4. web image search when the sites found little
-    if count < want and allowed("Web (Bing)"):
+    if count < want and on("Web (Bing)"):
         for q in (ja_titles[:1] + [q for q in queries if q])[:2]:
             items = run("Bing Images", bing_images, f"{q} game")
             yield from take(rj_followups(items))
@@ -661,15 +728,70 @@ def near_score(title, target):
     return 0.0
 
 
+EXTRAS = re.compile(r"\b(?:soundtrack|ost|dlc|art ?book|demo|mod|wallpapers?|bundle|guide)\b", re.I)
+
+
+def abbreviated(title, name):
+    """How likely name (one word) is short for title (0 = it is not): its initials ("DDLC", "FTL: Faster Than Light"), or
+    only the word before its colon ("DDLC: a fan's story")."""
+    if not re.fullmatch(r"[A-Za-z]{3,6}", name) or EXTRAS.search(title):
+        return 0
+    parts = [title, *re.split(r"\s*[:：~]\s*|\s[-–—]\s", title)]
+    if any("".join(w[0] for w in re.findall(r"\w+", part)).lower() == name.lower() for part in parts):
+        return 0.79
+    return 0.75 if any(norm(part) == norm(name) for part in parts[1:]) else 0
+
+
+GUESS_TRIES = 5           # dead image links tried before giving up on a game's near matches
+
+
+def pick_cover(found, near=(), rejected=(), cancelled=lambda: False):
+    """The first cover that downloads: an exact match (found), else the closest near match [(score, candidate)].
+    Images the user refused and ads are skipped. Returns (image, candidate, is it a guess), or (None, None, False)."""
+    guesses = [c for _score, c in sorted(near, key=lambda n: -n[0])]
+    for candidates_, guess in ((found, False), (guesses, True)):
+        usable = [c for c in candidates_ if c.get("url") and c["url"] not in rejected and not is_ad(c["url"])]
+        for c in usable[:GUESS_TRIES] if guess else usable:
+            if cancelled():
+                return None, None, False
+            try:
+                data = download(c["url"])
+            except Exception as error:
+                note_error(error)
+                continue
+            if data:
+                return data, c, guess
+    return None, None, False
+
+
+def web_guesses(queries):
+    """The last resort for a game no site knows: images of a web search for its name, as near matches for
+    pick_cover. Those whose caption has the name come first. Nothing for a name that says nothing."""
+    from chira_library import says_nothing, squash         # norm() knows no Cyrillic or Korean
+    if not allowed("Web (Bing)"):
+        return []
+    name = next((q for q in queries if q and not says_nothing(q)
+                 and len(squash(q)) >= 2), None)
+    if not name:
+        return []
+    images = [c for c in bing_images(f"{name} game", limit=12) if not re.search(r"\.gif(?:$|\?)", c["url"], re.I)]
+    if name.isascii() and len(squash(name)) < 4:                # "ib" is in many words
+        images = [c for c in images if re.search(rf"\b{re.escape(name)}\b", c["title"], re.I)]
+    return [((squash(name) in squash(c["title"])) - n / 100, c) for n, c in enumerate(images)]
+
+
 def confident(path, queries, near=None):
     """Covers safe to pick without asking, best first: exact ids, exact title matches. near: a list that
-    gets the close-but-not-exact title matches [(score, candidate)] (suggestions for the user, never picked
-    automatically)."""
+    gets the close-but-not-exact title matches [(score, candidate)] (used as a guess, see pick_cover)."""
     found = []
     rj, steam = ids_from_path(path)
     try:
         for appid in steam[:1] if allowed("Steam") else ():
-            app = steam_app(appid)
+            try:
+                app = steam_app(appid)
+            except Exception as error:             # Steam refuses: the other sites are still searched
+                note_error(error)
+                app = None
             if app and app["url"]:
                 found.append(app)
         if rj and NSFW:
@@ -682,7 +804,8 @@ def confident(path, queries, near=None):
                           f"{c['title']} {c.get('link', '')} {c['url']}".lower()][:1]
         for q in queries[:2]:          # a third name (a sub-folder like "blackscreen") matched wrong games
             target = norm(q)
-            if len(target) < 4:
+            short = len(target) < 4                        # many things are called that: only ever a guess
+            if short and (near is None or len(target) < 2 or target.isdigit()):
                 continue
             sources = [(label, func) for label, func in (
                 ("F95zone", f95_search), ("Steam", steam_search), ("GOG", gog_search),
@@ -691,6 +814,8 @@ def confident(path, queries, near=None):
                 ("Otomi", otomi_search), ("Kimochi", kimochi_search))
                 if allowed(label) and not (has_japanese(q) and label in LATIN_ONLY)]
             key = reading_key(q)
+            # "LISA" or "project3" (the exe's name) beside "LISA The Painful": many games are called that
+            vague = q != queries[0] and " " not in q.strip() and " " in queries[0].strip() and q.isascii()
             for items in parallel(lambda f=func: f(q) for _, func in sources):
                 for c in items or []:
                     if is_ad(c.get("url")) or c.get("guess"):
@@ -698,9 +823,13 @@ def confident(path, queries, near=None):
                     title = norm(bare_title(c["title"]))
                     kana = romaji(c.get("ja") or "") if len(key) >= 4 else None
                     if title == target or norm(c.get("ja")) == target or kana and reading_key(kana) == key:
-                        found.append(c)
+                        if not vague and not short:
+                            found.append(c)
+                        elif near is not None:
+                            near.append((0.8, c))
                     elif near is not None:
-                        score = max(near_score(bare_title(c["title"]), q), near_score(c.get("ja") or "", q))
+                        score = max(near_score(bare_title(c["title"]), q), near_score(c.get("ja") or "", q),
+                                    abbreviated(bare_title(c["title"]), q))
                         if score:
                             near.append((score, c))
             if found:
@@ -723,7 +852,7 @@ CODE_ONLY = re.compile(r"\s*(?:RJ|RA|VJ|BJ)\d{6,8}\s*", re.I)
 # About: a found game's description and screenshots (game page → Overview)
 # ----------------------------------------------------------
 
-ABOUT_ORDER = ("Steam", "GOG", "VNDB", "Ryuugames", "Otomi", "DLsite")   # clean store text first
+ABOUT_ORDER = ("Steam", "GOG", "VNDB", "itch.io", "Ryuugames", "Otomi", "F95zone", "DLsite")   # clean store text first
 ABOUT_SHOTS = 6
 ABOUT_TEXT = 3000
 
@@ -774,7 +903,7 @@ def dlsite_samples(rj, limit=ABOUT_SHOTS):
 
 
 def about_steam(c):
-    data = _json(f"https://store.steampowered.com/api/appdetails?appids={c['id']}")[str(c["id"])]["data"]
+    data = steam_data(c["id"])
     text = _cut(html_text(data.get("about_the_game") or data.get("detailed_description") or "")) \
         or data.get("short_description", "")
     shots = [s["path_full"] for s in data.get("screenshots", []) if s.get("path_full")]
@@ -801,6 +930,19 @@ def about_vndb(c):
              if NSFW or (s.get("sexual") or 0) < VNDB_SAFE_COVER]
     return {"text": _cut(text.splitlines()), "shots": shots[:ABOUT_SHOTS],
             "link": f"https://vndb.org/{c['id']}"}
+
+
+def about_itch(c):
+    page = _get(c["link"]).decode("utf-8", "ignore")
+    text = re.search(r'class="formatted_description[^>]*>(.*?)</div>', page, re.S)
+    summary = re.search(r'<meta[^>]+(?:property|name)="(?:og:)?description"[^>]*?content="([^"]*)"|'
+                        r'<meta[^>]+content="([^"]*)"[^>]*?(?:property|name)="(?:og:)?description"', page)
+    shots = re.search(r'class="screenshot_list">(.*?)</div>', page, re.S)
+    lines = html_text(text.group(1)) if text else []
+    if len(" ".join(lines)) < 40 and summary:              # only pictures there: its one-line summary
+        lines = [html.unescape(summary.group(1) or summary.group(2) or "")] + lines
+    return {"text": _cut(lines), "link": c["link"],
+            "shots": re.findall(r'<a[^>]+href="(https://img\.itch\.zone/[^"]+)"', shots.group(1))[:ABOUT_SHOTS] if shots else []}
 
 
 def about_post(c):
@@ -851,8 +993,51 @@ def about_dlsite(c):
             "link": f"https://www.dlsite.com/maniax/work/=/product_id/{rj}.html"}
 
 
-ABOUT_READERS = {"Steam": about_steam, "GOG": about_gog, "VNDB": about_vndb,
-                 "Ryuugames": about_post, "Otomi": about_post, "DLsite": about_dlsite}
+F95_INFO = re.compile(r"^(?:thread updated|release date|original title|developers?|publisher|translator|censored|version|os|language|"
+                      r"voices?|store|other games|genre|installation|changelog|downloads?|walkthrough)\s*:", re.I)
+
+
+def _f95_first_post(ident):
+    """(whole page, the first post's text) of a thread: the game's own page on the forum."""
+    page = _get(f"https://f95zone.to/threads/{int(ident)}/").decode("utf-8", "ignore")
+    start = page.find('<div class="bbWrapper">')
+    if start < 0:
+        return page, ""
+    ends = [page.find(mark, start) for mark in ('<div class="js-selectToQuoteEnd">', 'data-content="post-')]
+    return page, re.sub(r"<(noscript|button)\b.*?</\1>", "", page[start:min((e for e in ends if e > 0), default=len(page))], flags=re.S)
+
+
+def _f95_pictures(post):
+    """Full-size pictures of a post: the ones shown as they are, then those behind a small preview."""
+    shown = [u for u in re.findall(r'<img[^>]+?data-src="(https://attachments\.f95zone\.to/[^"]+)"', post) if "/thumb/" not in u]
+    linked = re.findall(r'<a href="(https://attachments\.f95zone\.to/[^"]+\.(?:jpe?g|png|webp))"', post, re.I)
+    return [html.unescape(u) for u in dict.fromkeys(shown + linked) if not u.lower().endswith((".gif", ".svg")) and not is_ad(u)]
+
+
+def about_f95(c):
+    """The "Overview" of a game's thread, up to the list of facts (Thread Updated, Developer…)."""
+    page, post = _f95_first_post(c["id"])
+    lines = [line.replace("\u200b", "").strip() for line in html_text(post)]
+    text, started = [], False
+    for line in filter(None, lines):
+        head = re.match(r"(?:overview|description|story|synopsis|plot|about)\s*(?::\s*|$)", line, re.I)
+        if not started and head:
+            started, line = True, line[head.end():]
+        elif started and F95_INFO.match(line):
+            break
+        if started and line:
+            text.append(line)
+    title = re.search(r'<h1[^>]*class="p-title-value[^>]*>(.*?)</h1>', page, re.S)
+    title = re.sub(r'<span class="label.*?</span>', "", title.group(1), flags=re.S) if title else ""
+    rj = RJ_RE.findall(post)
+    pictures = _f95_pictures(post)
+    return {"text": _cut(text) or post_description([x for x in lines if not F95_INFO.match(x)]), "title_found": " ".join(html_text(title)),
+            "shots": [u for u in pictures[1:] if u != c.get("url") and "_img_main" not in u][:ABOUT_SHOTS],
+            "link": f"https://f95zone.to/threads/{int(c['id'])}/", "rj": rj[0].upper() if rj else None}
+
+
+ABOUT_READERS = {"Steam": about_steam, "itch.io": about_itch, "GOG": about_gog, "VNDB": about_vndb,
+                 "Ryuugames": about_post, "Otomi": about_post, "F95zone": about_f95, "DLsite": about_dlsite}
 
 
 def about_from(c, rj=None):
@@ -869,7 +1054,7 @@ def about_from(c, rj=None):
     return {"source": c["source"], "title": title, **info}
 
 
-PAGE_SITES = "Steam, GOG, VNDB, DLsite, Ryuugames or Otomi"      # read fully; other pages roughly
+PAGE_SITES = "Steam, GOG, VNDB, DLsite, F95zone, Ryuugames or Otomi"      # read fully; other pages roughly
 
 
 def page_link(c):
@@ -892,6 +1077,8 @@ def page_cover(c):
     if c.get("url"):
         return c["url"]
     source, ident = c.get("source"), c.get("id")
+    if source != "Web page" and not allowed(source or ""):
+        return None
     if source == "Steam" and ident:
         app = steam_app(ident)
         return app and app.get("url")
@@ -902,6 +1089,8 @@ def page_cover(c):
         found = _json("https://api.vndb.org/kana/vn", body, {"Content-Type": "application/json"})
         image = (found.get("results") or [{}])[0].get("image") or {}
         return image.get("url") if NSFW or (image.get("sexual") or 0) < VNDB_SAFE_COVER else None
+    if source == "F95zone" and ident:
+        return next(iter(_f95_pictures(_f95_first_post(ident)[1])), None)
     link = page_link(c)
     if not link:
         return None
@@ -968,6 +1157,9 @@ def page_from_link(url):
     if host.endswith("dlsite.com"):
         m = RJ_RE.search(path)
         return m and {"source": "DLsite", "id": m.group(0).upper(), "link": url, "title": m.group(0).upper()}
+    thread = host == "f95zone.to" and re.match(r"/threads/(?:[^/]*\.)?(\d+)(?:/|$)", path)
+    if thread:
+        return {"source": "F95zone", "id": thread.group(1), "link": f"https://f95zone.to/threads/{thread.group(1)}/", "title": ""}
     if host in ("ryuugames.com", "otomi-games.com"):
         slug = [p for p in path.split("/") if p]
         if not slug:
@@ -1146,9 +1338,7 @@ def dlsite_genres(rj):
 
 
 def steam_genres(appid):
-    data = _json(f"https://store.steampowered.com/api/appdetails?appids={appid}&filters=genres")
-    info = data.get(str(appid), {})
-    return [g["description"] for g in info.get("data", {}).get("genres", [])] if info.get("success") else []
+    return [g["description"] for g in steam_data(appid).get("genres") or []]
 
 
 def vndb_tags(query, limit=12):

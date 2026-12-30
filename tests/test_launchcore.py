@@ -385,6 +385,96 @@ class Unity(unittest.TestCase):
         self.assertEqual(plan["copy"], [])
         self.assertEqual(len(plan["skipped"]), 2)
 
+    def il2cpp_package(self, name, build, reads):
+        """A BepInEx 6 package as the real ones are: FileVersion is always 6.0.0.0, only ProductVersion has the build."""
+        root = self.game.parent / "pkg" / name
+        product = "ProductVersion".encode("utf-16-le") + b"\0\0" + f"6.0.0-be.{build}+abc123".encode("utf-16-le") + b"\0\0"
+        for dll in ("BepInEx.Core.dll", "BepInEx.Unity.IL2CPP.dll"):
+            fake_dll(root / "BepInEx" / "core" / dll, "6.0.0.0", product)
+        fake_dll(root / "BepInEx" / "core" / "LibCpp2IL.dll", "1.0.0.0",
+                 f"Unsupported metadata version found! We support {reads}, got ".encode("utf-16-le"))
+        return root
+
+    def il2cpp_game(self, version, magic=0xFAB11BAF):
+        file = self.game / "Game_Data" / "il2cpp_data" / "Metadata" / "global-metadata.dat"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(magic.to_bytes(4, "little") + version.to_bytes(4, "little") + b"\0" * 32)
+
+    def test_a_newer_bepinex6_build_replaces_an_older_one(self):
+        old, new = self.il2cpp_package("old", 752, "23-31"), self.il2cpp_package("new", 794, "23-108")
+        core.shutil.copytree(old, self.game, dirs_exist_ok=True)
+        plan = core.plan_unity_install(self.game, "il2cpp", new, self.xu_il2cpp)
+        self.assertIn(new, plan["copy"])
+        self.assertEqual(plan["have"]["bepinex_version"], "6.0.0-be.752")
+        core.shutil.copytree(new, self.game, dirs_exist_ok=True)
+        self.assertNotIn(old, core.plan_unity_install(self.game, "il2cpp", old, self.xu_il2cpp)["copy"])
+
+    def test_a_game_bepinex_cannot_read_is_refused(self):
+        """BepInEx cannot build its interop files for such a game, and the game crashes at start."""
+        old, new = self.il2cpp_package("old", 752, "23-31"), self.il2cpp_package("new", 794, "23-108")
+        self.il2cpp_game(39)
+        error = core.plan_unity_install(self.game, "il2cpp", old, self.xu_il2cpp)["error"]
+        self.assertIn("39", error)
+        self.assertIn("23-31", error)
+        self.assertNotIn("error", core.plan_unity_install(self.game, "il2cpp", new, self.xu_il2cpp))
+        self.il2cpp_game(39, magic=0x1FE1811B)
+        self.assertIn("encrypted", core.plan_unity_install(self.game, "il2cpp", new, self.xu_il2cpp)["error"])
+        self.il2cpp_game(39)
+        # A package that does not say what it reads is not held against the game.
+        self.assertNotIn("error", core.plan_unity_install(self.game, "il2cpp", self.il2cpp, self.xu_il2cpp))
+
+    def test_an_old_package_is_replaced_only_for_a_game_that_needs_it(self):
+        old, new = self.il2cpp_package("old", 752, "23-31"), self.il2cpp_package("new", 794, "23-108")
+        self.il2cpp_game(31)
+        self.assertFalse(core.package_too_old("il2cpp-x64", old, self.game))
+        self.il2cpp_game(39)
+        self.assertTrue(core.package_too_old("il2cpp-x64", old, self.game))
+        self.assertFalse(core.package_too_old("il2cpp-x64", new, self.game))
+        self.il2cpp_game(999)                                  # the pinned build would not help either
+        self.assertFalse(core.package_too_old("il2cpp-x64", new, self.game))
+        self.assertFalse(core.package_too_old("mono-x64", self.mono, self.game))
+
+    def test_no_download_when_it_would_not_help(self):
+        old, new = self.il2cpp_package("old", 752, "23-31"), self.il2cpp_package("new", 794, "23-108")
+        self.il2cpp_game(999)
+        self.assertFalse(core.package_too_old("il2cpp-x64", old, self.game))
+        self.il2cpp_game(39)
+        core.shutil.copytree(new, self.game, dirs_exist_ok=True)      # the game has a BepInEx that reads it
+        self.assertFalse(core.package_too_old("il2cpp-x64", old, self.game))
+
+    def test_the_data_folder_of_the_exe_counts_not_a_leftover(self):
+        self.il2cpp_game(39)
+        (self.game / "Game.exe").write_bytes(b"MZ")
+        for name in ("Another_Data", "Zold_Data"):
+            core.shutil.copytree(self.game / "Game_Data", self.game / name)
+            file = self.game / name / "il2cpp_data" / "Metadata" / "global-metadata.dat"
+            file.write_bytes(b"\xaf\x1b\xb1\xfa\x1f\0\0\0")
+        self.assertEqual(core.il2cpp_metadata_version(self.game), 39)
+
+    def test_xunity_alone_can_go_into_an_encrypted_game_with_bepinex(self):
+        new = self.il2cpp_package("new", 794, "23-108")
+        self.il2cpp_game(39, magic=0x1FE1811B)
+        core.shutil.copytree(new, self.game, dirs_exist_ok=True)
+        plan = core.plan_unity_install(self.game, "il2cpp", new, self.xu_il2cpp)
+        self.assertEqual(plan.get("copy"), [self.xu_il2cpp])
+
+    def test_replacing_a_package_keeps_the_old_folder(self):
+        tools, source = self.game.parent / "tools", self.il2cpp_package("new", 794, "23-108")
+        target = tools / "BepInEx" / "il2cpp-x64"
+        core.shutil.copytree(self.il2cpp_package("old", 752, "23-31"), target)
+        (target / "SOURCE.txt").write_text("my own note")
+        archive = self.game.parent / "new.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            for f in source.rglob("*"):
+                z.write(f, f.relative_to(source))
+        with mock.patch.object(core, "download_checked", return_value=archive):
+            core.fetch_unity_package("il2cpp-x64", tools, tools / "cache")
+            self.assertEqual((target / "SOURCE.txt").read_text(), "my own note")      # left alone by default
+            core.fetch_unity_package("il2cpp-x64", tools, tools / "cache", replace=True)
+        self.assertEqual(core.loader_info(target)["bepinex_version"], "6.0.0-be.794")
+        [kept] = [d for d in target.parent.iterdir() if d != target]
+        self.assertEqual((kept / "SOURCE.txt").read_text(), "my own note")
+
     def test_install_and_restore_round_trip(self):
         (self.game / "winhttp.dll").write_bytes(b"users-own-proxy")
         (self.game / "doorstop_config.ini").write_text("user edited")

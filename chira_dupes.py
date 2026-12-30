@@ -7,7 +7,7 @@ No Qt here.
 import re
 from pathlib import Path
 
-from chira_library import GENERIC_EXES, GENERIC_NAMES, KEPT_FIELDS
+from chira_library import GENERIC_EXES, GENERIC_NAMES, KEPT_FIELDS, games_dir_of
 from chira_search import NAME_FIELDS, fold
 
 BRACKETS = re.compile(r"\[[^\]\d]*\]|\([^)\d]*\)|【[^】\d]*】|（[^）\d]*）")    # no digits: "(Part 2)" stays
@@ -66,16 +66,33 @@ def groups(games, dismissed=()):
     together = {}
     for i in range(len(games)):
         together.setdefault(root(i), []).append(games[i])
-    skip = set(dismissed)
+    skip = [set(key.split("|")) for key in dismissed]           # some of the dismissed copies: still dismissed
     found = [sorted(g, key=lambda e: e["name"].lower()) for g in together.values()
-             if len(g) > 1 and group_key(g) not in skip]
+             if len(g) > 1 and not any({e["path"] for e in g} <= s for s in skip)]
     return sorted(found, key=lambda g: g[0]["name"].lower())
+
+
+def version_folders(exe):
+    """The folder names that may carry the game's version, the exe's own folder first; never the games folder
+    or what is above it. In a folder that may be a group ("2024.11"), only a "v1.2" counts."""
+    root = games_dir_of(exe)
+    if root is None:
+        return [f.name for f in exe.parents[:2]]
+    names = []
+    for folder in exe.parents[:3]:
+        if folder == root:
+            break
+        name = folder.name
+        if folder.parent == root and folder != exe.parent:
+            m = NAME_VERSION.search(name)
+            name = m.group(0) if m else ""
+        names.append(name)
+    return names
 
 
 def version(entry):
     """The version written in the game's name or folders ("1.02"), or ""."""
-    path = Path(entry.get("path", ""))
-    for text in (entry.get("name", ""), path.parent.name, path.parent.parent.name):
+    for text in (entry.get("name", ""), *version_folders(Path(entry.get("path", "")))):
         m = VERSION.search(text or "")
         if m:
             return m.group(1) or m.group(2)

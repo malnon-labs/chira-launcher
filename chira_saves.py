@@ -9,12 +9,17 @@ Sites (checked 2026-11-11):
 No Qt here: search() runs in a worker thread and returns plain dicts.
 """
 import html
+import http.client
 import json
 import re
+import threading
+import time
+import urllib.error
 import urllib.parse
 from pathlib import Path
 
 import chira_covers as covers
+from chira_i18n import tr
 from chira_library import GENERIC_NAMES, display_name
 
 DOUJIN_SITE = "https://doujin-savedata.blog.jp"
@@ -146,18 +151,99 @@ def relevant(hit, query):
     title = hit["title"]
     if JAPANESE.search(query) or covers.RJ_RE.fullmatch(query):
         return query.lower() in title.lower()
-    want = _words(query)
-    return bool(want) and len(want & _words(title)) >= max(1, (len(want) + 1) // 2)
+    want, near = _words(EDITION.sub("", query)), closeness(title, query)
+    return near == 0 or near < 3 and bool(want) and len(want & _words(title)) >= -(-len(want) * 2 // 3)
 
 
-def search(entry, query=None, progress=lambda text: None):
-    """Hits for one game: [{"site", "title", "url", "date", "query"}], best sources first.
+# what the save sites write around a game's name: "PC – Celeste", "Celeste 100% Completed Save"
+AROUND = re.compile(r"^\W*(?:(?:pc|steam|windows)\s*[-–—:|]\s*|save(?:d|s)?(?: games?| files?)? for )|(?<=\w)\W+(?:\d+\s*%.*|(?:pc\s+)?save(?:d|s|game)?\b.*|savegame.*)$", re.I)
 
-    query: a text typed by the user (searched as it is on every site) instead of the automatic ones."""
+
+EDITION = re.compile(r"\W*\b(?:goty|(?:game of the year|complete|ultimate|definitive|deluxe|enhanced|special|gold|legendary)"
+                     r"\s+edition)\b.*$", re.I)
+
+
+def closeness(title, query):
+    """0: the post is about just this game; 1: its name and more (a subtitle, a sequel); 2: the words are in there;
+    3: the short name is only the end of another game's ("The Wolf Among Us" for "Among Us")."""
+    if JAPANESE.search(query) or covers.RJ_RE.fullmatch(query):
+        return 0
+    words = lambda text: re.findall(r"[^\W_]+", text.lower().replace("'", "").replace("’", ""))      # noqa: E731
+    title = re.sub(r"\s+", " ", title)[:200]
+    want, bare = words(EDITION.sub("", query)) or words(query), AROUND.sub("", AROUND.sub("", title))
+    have = words(bare)
+    if have == want or "".join(have) == "".join(want):
+        return 0
+    owner = re.match(r".{1,30}?['’]s ", bare)                 # Marvel's Spider-Man, Sid Meier's Civilization VI
+    if have[:len(want)] == want or owner and words(bare[owner.end():])[:len(want)] == want:
+        return 1
+    before = have[-len(want) - 1] if len(have) > len(want) else ""
+    if len(want) <= 2 and have[-len(want):] == want and not re.fullmatch(r"\d+|[ivx]+", before) and not re.search(
+            r"(?:^|[-–—:|\]\)])\s*(?:the\s+)?" + r"\W+".join(map(re.escape, want)) + r"\W*$", bare.lower()):
+        return 3
+    return 2
+
+
+# A save site gets one question at a time, GAP seconds apart: asked eight things at once, one of them stopped
+# answering, asked alone it takes half a second. One that doesn't answer is asked again after these waits.
+GAP = 1.0
+RETRY = (5, 15, 45, 120, 300)
+_turns = {}                      # {site: [lock, time of the last answer]}
+_turns_lock = threading.Lock()
+
+
+def _ask(label, call):
+    with _turns_lock:
+        turn = _turns.setdefault(label, [threading.Lock(), 0.0])
+    with turn[0]:
+        time.sleep(max(0, min(GAP, turn[1] + GAP - time.monotonic())))
+        try:
+            return call()
+        finally:
+            turn[1] = time.monotonic()
+
+
+def passing(error):
+    """A failure that may be over soon: no answer in time, no connection, too many requests, a broken server."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in (408, 425, 429, 500, 502, 503, 504)
+    return isinstance(error, (OSError, http.client.HTTPException))
+
+
+def _wait_wish(error):
+    """The seconds a site asks to be left alone (Retry-After), at most ten minutes."""
+    wish = str((getattr(error, "headers", None) or {}).get("Retry-After") or "")
+    return min(int(wish), 600) if wish.isdigit() else 0
+
+
+def search(entry, query=None, progress=lambda text: None, only=None, is_open=lambda: True):
+    """Hits for one game: {"hits": [{"site", "title", "url", "date", "query"}], best first, "errors", "queries",
+    "final": the errors that asking again won't change, "again": [(site, text)] that may answer later,
+    "wait": seconds a site asked for}.
+
+    query: a text typed by the user (searched as it is on every site) instead of the automatic ones.
+    only: an earlier answer's "again": ask just those. is_open: nothing more is asked once it is false
+    ("stopped": some site was left out)."""
     asks = [("typed", query)] if query else queries(entry)
-    hits, seen, errors = [], set(), []
+    hits, seen, errors, final, again, waits, stopped = [], set(), [], [], [], [0], []
 
-    def add(found, text):
+    def look(label, name, text, call):
+        if only is not None and (label, text) not in only:
+            return
+        if not is_open():
+            stopped.append(label)
+            return
+        progress(f"{label}: {text}…")
+        try:
+            found = _ask(label, lambda: call() if is_open() else stopped.append(label) or [])       # it may have waited for its turn
+        except Exception as error:
+            errors.append(f"{name}: {error}")
+            if passing(error):
+                again.append((label, text))
+                waits.append(_wait_wish(error))
+            else:
+                final.append(errors[-1])
+            return
         for h in found:
             if h["url"] not in seen and (query or relevant(h, text)):
                 seen.add(h["url"])
@@ -167,24 +253,45 @@ def search(entry, query=None, progress=lambda text: None):
         for kind, text in asks:
             if kind == "name":
                 continue                              # the doujin site only knows Japanese titles and codes
-            progress(f"doujin-savedata.blog.jp: {text}…")
-            try:
-                add(_doujin(text), text)
-            except Exception as error:
-                errors.append(f"doujin-savedata: {error}")
+            look("doujin-savedata.blog.jp", "doujin-savedata", text, lambda: _doujin(text))
             if hits and kind == "rj":
                 break                                 # an RJ code match is exact
     latin = [text for kind, text in asks if kind in ("name", "typed")][:2]
     for label, site in WP_SITES:
-        if not site_on(label):
-            continue
-        for text in latin:
-            progress(f"{label}: {text}…")
-            try:
-                add(_wordpress(label, site, text), text)
-            except Exception as error:
-                errors.append(f"{label}: {error}")
-    return {"hits": hits, "errors": errors, "queries": [t for _, t in asks]}
+        if site_on(label):
+            for text in latin:
+                look(label, label, text, lambda: _wordpress(label, site, text))
+    if not query:
+        hits.sort(key=lambda h: min(closeness(h["title"], t) for _, t in asks))      # the same: best sites first
+    return {"hits": hits, "errors": errors, "queries": [t for _, t in asks], "final": final, "again": again,
+            "wait": max(waits), "stopped": bool(stopped)}
+
+
+def patient_search(entry, query=None, progress=lambda text: None, is_open=lambda: True, waits=RETRY[:3],
+                   given_up=None):
+    """search() that asks sites which didn't answer again, when nothing was found without them.
+
+    given_up: a set for a run over many games; a site that stayed silent through all waits is asked once per game after that,
+    until it answers. One that wants to be left alone longer than the waits is not waited for."""
+    given_up = set() if given_up is None else given_up
+    result = search(entry, query, progress, is_open=is_open)
+    given_up.intersection_update({site for site, _ in result["again"]})
+    for wait in waits:
+        if result["hits"] or not {site for site, _ in result["again"]} - given_up or result["wait"] > max(waits):
+            break
+        end = time.monotonic() + max(wait, result["wait"])
+        progress(tr("{sites} did not answer: trying again in {seconds} s").format(
+            sites=", ".join(dict.fromkeys(site for site, _ in result["again"])), seconds=round(end - time.monotonic())))
+        while time.monotonic() < end:
+            if not is_open():
+                return result
+            time.sleep(0.2)
+        answer = search(entry, query, progress, result["again"], is_open)
+        result = {**answer, "queries": result["queries"], "errors": result["final"] + answer["errors"],
+                  "final": result["final"] + answer["final"]}
+    if not result["hits"]:
+        given_up.update(site for site, _ in result["again"])
+    return result
 
 
 def save_folders(exe, prefix_appdata=None):

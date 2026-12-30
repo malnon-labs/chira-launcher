@@ -549,13 +549,13 @@ def build_launch(exe, s, backend, protons, prefix, environ, *, is_tool=False, to
 # Unity mod loaders (BepInEx + XUnity AutoTranslator)
 # ----------------------------------------------------------
 
-def pe_file_version(path):
-    """FileVersion string from a Windows DLL's version resource, or None."""
+def pe_file_version(path, key="FileVersion"):
+    """FileVersion (or another `key`) string from a Windows DLL's version resource, or None."""
     try:
         data = Path(path).read_bytes()
     except OSError:
         return None
-    key = "FileVersion".encode("utf-16-le") + b"\0\0"
+    key = key.encode("utf-16-le") + b"\0\0"
     i = data.find(key)
     if i < 0:
         return None
@@ -574,6 +574,56 @@ def pe_file_version(path):
 
 def version_tuple(text):
     return tuple(int(x) for x in re.findall(r"\d+", text or "")[:4]) or None
+
+
+def bepinex_version(dll):
+    """BepInEx 6 test builds all have FileVersion 6.0.0.0; the build number is only in ProductVersion."""
+    product = (pe_file_version(dll, "ProductVersion") or "").split("+")[0]
+    return product if "-be." in product else pe_file_version(dll)
+
+
+def il2cpp_metadata_version(game_dir):
+    """Version of a Unity IL2CPP game's global-metadata.dat; 0 = encrypted or changed, None = no such file."""
+    game_dir = Path(game_dir)
+    files = sorted(game_dir.glob("*/il2cpp_data/Metadata/global-metadata.dat"),       # <exe name>_Data before leftovers
+                   key=lambda f: not (game_dir / (f.parents[2].name.removesuffix("_Data") + ".exe")).is_file())
+    for file in files:
+        try:
+            with open(file, "rb") as f:
+                head = f.read(8)
+        except OSError:
+            continue
+        return int.from_bytes(head[4:], "little") if head[:4] == b"\xaf\x1b\xb1\xfa" else 0
+    return None
+
+
+def readable_metadata(root):
+    """(lowest, highest) metadata version the BepInEx in `root` can read, from its own error text, or None."""
+    try:
+        data = (Path(root) / "BepInEx" / "core" / "LibCpp2IL.dll").read_bytes()
+    except OSError:
+        return None
+    text = "We support ".encode("utf-16-le")
+    i = data.find(text)
+    if i < 0:
+        return None
+    i += len(text)
+    m = re.match(r"(\d+)-(\d+)", data[i:i + 32].decode("utf-16-le", "replace"))
+    return (int(m[1]), int(m[2])) if m else None
+
+
+def package_too_old(key, package, game_dir):
+    """The package in the tools folder cannot read this game, and the official one is newer and can."""
+    if key not in UNITY_PACKAGES or UNITY_PACKAGES[key][4] != "bepinex6-il2cpp":
+        return False
+    found, reads = il2cpp_metadata_version(game_dir), readable_metadata(package)
+    if not found or not reads or not reads[1] < found <= IL2CPP_READS_UP_TO:
+        return False
+    own = readable_metadata(game_dir)
+    if own and own[0] <= found <= own[1]:
+        return False
+    have = version_tuple(bepinex_version(Path(package) / PACKAGE_VERSION_DLL["bepinex6-il2cpp"]))
+    return have is not None and have < version_tuple(UNITY_PACKAGES[key][0].split()[1])
 
 
 def package_kind(root):
@@ -605,7 +655,7 @@ def loader_info(game_dir):
     plug = game_dir / "BepInEx" / "plugins" / "XUnity.AutoTranslator" / "XUnity.AutoTranslator.Plugin.Core.dll"
     return {
         "bepinex": kind,
-        "bepinex_version": pe_file_version(core / dll) if dll else None,
+        "bepinex_version": bepinex_version(core / dll) if dll else None,
         "melonloader": (game_dir / "MelonLoader").is_dir(),
         "xunity_version": pe_file_version(plug) if plug.is_file() else None,
     }
@@ -638,13 +688,24 @@ def plan_unity_install(game_dir, unity_type, bepinex_pkg, xunity_pkg):
         return {"error": tr("This game already has a different BepInEx ({bepinex}, {value}); the package is "
                             "{want_bie}. Nothing was installed."
                          ).format(bepinex=have['bepinex'], value=have['bepinex_version'] or tr('unknown version'), want_bie=want_bie)}
-    pkg_v = pe_file_version(Path(bepinex_pkg) / PACKAGE_VERSION_DLL[want_bie])
+    pkg_v = bepinex_version(Path(bepinex_pkg) / PACKAGE_VERSION_DLL[want_bie])
     if have["bepinex"] and version_tuple(have["bepinex_version"]) and version_tuple(pkg_v) \
             and version_tuple(have["bepinex_version"]) >= version_tuple(pkg_v):
         skipped.append(tr("BepInEx {bepinex_version} already installed (package: {pkg_v}), kept"
                        ).format(bepinex_version=have['bepinex_version'], pkg_v=pkg_v))
     else:
         copy.append(Path(bepinex_pkg))
+    if unity_type == "il2cpp":
+        found = il2cpp_metadata_version(game_dir)
+        reads = readable_metadata(bepinex_pkg if copy else game_dir)
+        if found == 0 and copy:
+            return {"error": tr("This game's IL2CPP data is encrypted or changed, so BepInEx cannot read it and "
+                                "the game may not start with it. Nothing was installed.")}
+        if found and reads and not reads[0] <= found <= reads[1]:
+            return {"error": tr("This game's IL2CPP data has version {found}, but BepInEx {value} only reads "
+                                "{low}-{high}. The game may not start with it, so nothing was installed."
+                             ).format(found=found, value=pkg_v if copy else have["bepinex_version"],
+                                      low=reads[0], high=reads[1])}
     xu_v = pe_file_version(Path(xunity_pkg) / XUNITY_CORE)
     if have["xunity_version"] and version_tuple(xu_v) and \
             version_tuple(have["xunity_version"]) >= version_tuple(xu_v):
@@ -664,10 +725,10 @@ UNITY_PACKAGES = {
     "mono-x86": ("BepInEx 5.4.23.6 (Mono, 32-bit)", "BepInEx/mono-x86",
                  "https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.6/BepInEx_win_x86_5.4.23.6.zip",
                  "a4024dafaca5d3784097e34b3c2921415030c0b461e52f30053ed8914be9622d", "bepinex5"),
-    "il2cpp-x64": ("BepInEx 6.0.0-be.752 (IL2CPP, 64-bit)", "BepInEx/il2cpp-x64",
-                   "https://builds.bepinex.dev/projects/bepinex_be/752/"
-                   "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.752%2Bdd0655f.zip",
-                   "f9d128e162269579b67e91a4923764f3d54fa8c8162a238ce6657d704084334c", "bepinex6-il2cpp"),
+    "il2cpp-x64": ("BepInEx 6.0.0-be.794 (IL2CPP, 64-bit)", "BepInEx/il2cpp-x64",
+                   "https://builds.bepinex.dev/projects/bepinex_be/794/"
+                   "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.794%2B54792c7.zip",
+                   "0db23e255f957d8c8e1eb5fa4c3a02487b14b9440eb2864abf30e9ec76ca1f60", "bepinex6-il2cpp"),
     "xunity-mono": ("XUnity AutoTranslator 5.6.3.1 (BepInEx 5)", "XUnity",
                     "https://github.com/bbepis/XUnity.AutoTranslator/releases/download/v5.6.3.1/"
                     "XUnity.AutoTranslator-BepInEx-5.6.3.1.zip",
@@ -679,12 +740,16 @@ UNITY_PACKAGES = {
 }
 
 
-def fetch_unity_package(key, tools_dir, cache_dir, opener=None):
+IL2CPP_READS_UP_TO = 108          # newest metadata version the il2cpp-x64 package above can read
+
+
+def fetch_unity_package(key, tools_dir, cache_dir, opener=None, replace=False):
     """Download one official package (checked), unpack it into tools_dir and check what it contains.
-    Returns the package folder. An existing folder is left alone (it may be the user's own)."""
+    Returns the package folder. An existing folder is left alone (it may be the user's own); with `replace` it is
+    renamed to "<name>.old-<time>" and the new one takes its place."""
     label, sub, url, sha, kind = UNITY_PACKAGES[key]
     target = Path(tools_dir) / sub
-    if target.is_dir():
+    if target.is_dir() and not replace:
         return target
     Path(cache_dir).mkdir(parents=True, exist_ok=True)
     archive = download_checked(url, Path(cache_dir) / url.rsplit("/", 1)[1].replace("%2B", "+"), sha256=sha,
@@ -699,7 +764,16 @@ def fetch_unity_package(key, tools_dir, cache_dir, opener=None):
         if package_kind(tmp) != kind:
             raise RuntimeError(tr("{label}: the download does not contain the expected files").format(label=label))
         (tmp / "SOURCE.txt").write_text(f"{label}\n{url}\nsha256 {sha}\n", encoding="utf-8")
-        tmp.rename(target)
+        old = None
+        if target.is_dir():
+            old = target.with_name(f"{target.name}.old-{datetime.now():%Y%m%d-%H%M%S}")
+            target.rename(old)
+        try:
+            tmp.rename(target)
+        except OSError:
+            if old:
+                old.rename(target)
+            raise
     finally:
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)

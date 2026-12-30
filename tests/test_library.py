@@ -41,6 +41,12 @@ class Names(unittest.TestCase):
 class CoverNames(unittest.TestCase):
     """Search names for covers: the game's own title first, release junk cleaned off."""
 
+    def test_builds_and_editions_are_cleaned(self):
+        for text, name in (("RimWorld1-5-4104Win64", "RimWorld"), ("our-life-1.5-pc", "our-life"), ("Deus Ex GOTY", "Deus Ex"),
+                           ("The Witcher 3 Wild Hunt GOTY Edition", "The Witcher 3 Wild Hunt"), ("Area51", "Area51"),
+                           ("Left4Dead2", "Left4Dead2"), ("Get Out of My PC", "Get Out of My PC"), ("Some Game v1.0 PC", "Some Game"), ("My PC Building Game", "My PC Building Game"), ("9-1-1", "9-1-1")):
+            self.assertEqual(lib.clean_name(text), name)
+
     def test_more_release_junk_is_cleaned(self):
         self.assertEqual(lib.clean_name("星空喫茶（ver1.00） sh hj"), "星空喫茶")
         self.assertEqual(lib.clean_name("lanternwalk- -windows-x64"), "lanternwalk")

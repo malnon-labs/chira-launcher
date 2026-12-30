@@ -558,6 +558,11 @@
         <translation>用这个游戏的其他名称搜索：文件中的标题、exe 名、文件夹名…</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="80"/>
+        <source>Which sites this window searches (remembered). Settings → Library &amp; web → Sites searched switches a site off everywhere</source>
+        <translation>此窗口搜索哪些网站（会记住）。设置 → 库与网络 → 要搜索的网站 可在所有地方关闭某个网站</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="98"/>
         <location filename="../chira_ui_library.py" line="1621"/>
         <source>Name:</source>
@@ -620,6 +625,16 @@
         <location filename="../chira_dialogs.py" line="129"/>
         <source>Image file…</source>
         <translation>图片文件…</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="166"/>
+        <source>Sites</source>
+        <translation>网站</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="166"/>
+        <source>Sites {on}/{count}</source>
+        <translation>网站 {on}/{count}</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="147"/>
@@ -1715,6 +1730,16 @@ Check your internet connection and try again.</source>
         <translation>无法删除：</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2006"/>
+        <source>This fixed it…</source>
+        <translation>这样解决了…</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2007"/>
+        <source>Write down what solved an error. When a similar one shows up in any game, Chira shows it here. It stays on your PC.</source>
+        <translation>记下解决错误的方法。任何游戏再出现类似错误时，Chira 会在这里显示。只保存在你的电脑上。</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="1928"/>
         <source>opencode/… are online models (the free ones need no account). On your PC: chira/… is Gemma, which Chira downloads, and ollama/… are your own models from Ollama.</source>
         <translation>opencode/… 是在线模型（免费的无需账号）。在你的电脑上：chira/… 是 Chira 下载的 Gemma，ollama/… 是你自己在 Ollama 里的模型。</translation>
@@ -1723,6 +1748,36 @@ Check your internet connection and try again.</source>
         <location filename="../chira_dialogs.py" line="2074"/>
         <source>opencode/… are online models (the free ones need no account). ollama/… are your own models from Ollama, on your PC.</source>
         <translation>opencode/… 是在线模型（免费的不需要账号）。ollama/… 是你电脑上 Ollama 里自己的模型。</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2150"/>
+        <source>This fixed it</source>
+        <translation>这样解决了</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2152"/>
+        <source>Which error?</source>
+        <translation>哪个错误？</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2163"/>
+        <source>What solved it? (a launch option, or in your own words)</source>
+        <translation>是什么解决的？（启动选项，或用你自己的话）</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2184"/>
+        <source>This helped you before</source>
+        <translation>这个方法以前帮过你</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2184"/>
+        <source>Forget</source>
+        <translation>忘记</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2188"/>
+        <source>{game}, {date}</source>
+        <translation>{game}，{date}</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1980"/>
@@ -1826,6 +1881,11 @@ Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not se
         <translation>在浏览器中搜索</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2631"/>
+        <source>Look in the game&apos;s forum thread…</source>
+        <translation>在游戏的论坛主题中查找…</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2446"/>
         <source>Install a save file I already have…</source>
         <translation>安装我已有的存档文件…</translation>
@@ -1901,6 +1961,12 @@ Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not se
 Not reachable: </source>
         <translation>
 无法访问： </translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2800"/>
+        <location filename="../chira_saves.py" line="269"/>
+        <source>{sites} did not answer: trying again in {seconds} s</source>
+        <translation>{sites} 没有响应：{seconds} 秒后重试</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="2549"/>
@@ -2086,6 +2152,11 @@ Not reachable: </source>
         <translation>Chira 无法读取该页面。支持 {PAGE_SITES} 的游戏页面。</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="3194"/>
+        <source>{source} is switched off in Settings → Library &amp; web.</source>
+        <translation>{source} 已在“设置 → 库 &amp; 网络”中关闭。</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2908"/>
         <location filename="../chira_ui_gamepage.py" line="873"/>
         <source>{value} of {count}</source>
@@ -2095,56 +2166,6 @@ Not reachable: </source>
         <location filename="../chira_dialogs.py" line="2909"/>
         <source>Screenshot {value} of {count}</source>
         <translation>截图 {value} / {count}</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2931"/>
-        <source>Suggested cover — {name}</source>
-        <translation>推荐封面 — {name}</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2935"/>
-        <source>&lt;b&gt;{escape}&lt;/b&gt; has no exact match. A close one on {escape2}:&lt;br&gt;“{escape3}”&lt;br&gt;&lt;br&gt;Is this the game?</source>
-        <translation>&lt;b&gt;{escape}&lt;/b&gt; 没有完全匹配。{escape2} 上的相近结果：&lt;br&gt;“{escape3}”&lt;br&gt;&lt;br&gt;是这个游戏吗？</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2940"/>
-        <source>Loading the image…</source>
-        <translation>正在加载图片…</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2945"/>
-        <source>Use this cover</source>
-        <translation>使用此封面</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2949"/>
-        <source>Not this game</source>
-        <translation>不是这个游戏</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2950"/>
-        <source>Drop it: this image is not suggested again for this game</source>
-        <translation>忽略：以后不再为此游戏推荐这张图片</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2953"/>
-        <source>Open its page</source>
-        <translation>打开其页面</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2955"/>
-        <source>Later</source>
-        <translation>稍后</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2970"/>
-        <source>The image could not be loaded ({value}).</source>
-        <translation>无法加载图片（{value}）。</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2974"/>
-        <source>The site sent something that is not an image.</source>
-        <translation>网站发来的不是图片。</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="2999"/>
@@ -2367,6 +2388,11 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3297"/>
         <source>Copy failed, nothing was changed: {error}</source>
         <translation>复制失败，未做任何更改：{error}</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3454"/>
+        <source>replaced (the old file is backed up)</source>
+        <translation>已替换（旧文件已备份）</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3304"/>
@@ -2668,6 +2694,11 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3524"/>
         <source>Runs a game as if Windows were Japanese: the Japanese locale checkbox uses it. Free, from github.com/xupefei/Locale-Emulator.</source>
         <translation>让游戏像在日语 Windows 上一样运行：“日语区域”复选框会用到它。免费，来自 github.com/xupefei/Locale-Emulator。</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3293"/>
+        <source>{name} wants a login for this file.</source>
+        <translation>{name} 需要登录才能下载此文件。</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3536"/>
@@ -3073,6 +3104,16 @@ contains: {value}; needed: {want_xu}.</source>
         <location filename="../chira_launchcore.py" line="631"/>
         <source>This game already has a different BepInEx ({bepinex}, {value}); the package is {want_bie}. Nothing was installed.</source>
         <translation>此游戏已有另一个 BepInEx（{bepinex}，{value}）；软件包是 {want_bie}。未安装任何内容。</translation>
+    </message>
+    <message>
+        <location filename="../chira_launchcore.py" line="699"/>
+        <source>This game&apos;s IL2CPP data is encrypted or changed, so BepInEx cannot read it and the game may not start with it. Nothing was installed.</source>
+        <translation>此游戏的 IL2CPP 数据已加密或被修改，BepInEx 无法读取，安装后游戏可能无法启动。未安装任何内容。</translation>
+    </message>
+    <message>
+        <location filename="../chira_launchcore.py" line="702"/>
+        <source>This game&apos;s IL2CPP data has version {found}, but BepInEx {value} only reads {low}-{high}. The game may not start with it, so nothing was installed.</source>
+        <translation>此游戏的 IL2CPP 数据版本为 {found}，但 BepInEx {value} 只能读取 {low}-{high}。安装后游戏可能无法启动，因此未安装任何内容。</translation>
     </message>
     <message>
         <location filename="../chira_launchcore.py" line="633"/>
@@ -3518,6 +3559,16 @@ Launch the game once first.</source>
         <location filename="../chira_ui_library.py" line="704"/>
         <source>● running</source>
         <translation>● 运行中</translation>
+    </message>
+    <message>
+        <location filename="../chira_launch.py" line="619"/>
+        <source>{name} has no window any more but is still running: its play time stopped when the window closed</source>
+        <translation>{name} 已没有窗口但仍在运行：游戏时间在窗口关闭时已停止计算</translation>
+    </message>
+    <message>
+        <location filename="../chira_launch.py" line="628"/>
+        <source>Stop {name}</source>
+        <translation>停止 {name}</translation>
     </message>
     <message>
         <location filename="../chira_launch.py" line="599"/>
@@ -4712,6 +4763,46 @@ Files the game made since (configs, logs, translations) stay.</source>
         <translation>存档</translation>
     </message>
     <message>
+        <location filename="../chira_forums.py" line="51"/>
+        <source>Guides</source>
+        <translation>攻略</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="52"/>
+        <source>Fixes</source>
+        <translation>修复</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="54"/>
+        <source>Translations</source>
+        <translation>翻译</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="56"/>
+        <source>Mods</source>
+        <translation>模组</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="339"/>
+        <source>File</source>
+        <translation>文件</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="341"/>
+        <source>Link: {name}</source>
+        <translation>链接：{name}</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="356"/>
+        <source>The post is not on the page any more</source>
+        <translation>该帖子已不在页面上</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="404"/>
+        <source>the file is larger than 1 GB: get it in the browser</source>
+        <translation>文件超过 1 GB：请在浏览器中下载</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2611"/>
         <location filename="../chira_ui_gamepage.py" line="635"/>
         <location filename="../chira_ui_gamepage.py" line="737"/>
@@ -4725,9 +4816,25 @@ Files the game made since (configs, logs, translations) stay.</source>
         <translation>关闭游戏</translation>
     </message>
     <message>
+        <location filename="../chira_ui_gamepage.py" line="328"/>
+        <source>This game is in your library more than once: switch to another copy or remove one</source>
+        <translation>此游戏在你的游戏库中有多个：切换到另一个副本或移除一个</translation>
+    </message>
+    <message>
         <location filename="../chira_ui_gamepage.py" line="635"/>
         <source>Full / 100 % saves from save-sharing sites: Get this save downloads one and puts it where the game keeps its saves</source>
         <translation>来自分享网站的全收集 / 100% 存档：“获取此存档”会下载并放到游戏的存档位置</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_gamepage.py" line="648"/>
+        <location filename="../chira_ui_gamepage.py" line="758"/>
+        <source>Guides and fixes…</source>
+        <translation>攻略与修复…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_gamepage.py" line="648"/>
+        <source>Steam guides, PCGamingWiki and, with adult sites on, the game&apos;s thread on F95zone or ULMF</source>
+        <translation>Steam 指南、PCGamingWiki，以及打开成人网站时游戏在 F95zone 或 ULMF 上的主题</translation>
     </message>
     <message>
         <location filename="../chira_ui_gamepage.py" line="637"/>
@@ -4815,6 +4922,20 @@ Files the game made since (configs, logs, translations) stay.</source>
         <translation>笔记 / 评测：感想、路线、有效的修复方法…（自动保存；库 ⋯ → 导出库）</translation>
     </message>
     <message>
+        <location filename="../chira_ui_gamepage.py" line="726"/>
+        <location filename="../chira_ui_library.py" line="1896"/>
+        <source>Version {version}</source>
+        <translation>版本 {version}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_gamepage.py" line="727"/>
+        <location filename="../chira_ui_library.py" line="643"/>
+        <location filename="../chira_ui_library.py" line="678"/>
+        <location filename="../chira_ui_library.py" line="1588"/>
+        <source>{count} copies</source>
+        <translation>{count} 个副本</translation>
+    </message>
+    <message>
         <location filename="../chira_ui_gamepage.py" line="727"/>
         <location filename="../chira_ui_library.py" line="1572"/>
         <source>Tags…</source>
@@ -4831,12 +4952,6 @@ Files the game made since (configs, logs, translations) stay.</source>
         <location filename="../chira_ui_library.py" line="1584"/>
         <source>Find cover &amp;&amp; name…</source>
         <translation>查找封面 &amp;&amp; 名称…</translation>
-    </message>
-    <message>
-        <location filename="../chira_ui_gamepage.py" line="733"/>
-        <location filename="../chira_ui_library.py" line="1586"/>
-        <source>Suggested cover…</source>
-        <translation>推荐封面…</translation>
     </message>
     <message>
         <location filename="../chira_ui_gamepage.py" line="735"/>
@@ -5129,19 +5244,9 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
         <translation>已隐藏</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="641"/>
-        <source>Cover?</source>
-        <translation>封面？</translation>
-    </message>
-    <message>
         <location filename="../chira_ui_library.py" line="657"/>
         <source>Not played yet</source>
         <translation>尚未玩过</translation>
-    </message>
-    <message>
-        <location filename="../chira_ui_library.py" line="676"/>
-        <source>cover suggestion to check</source>
-        <translation>有待确认的推荐封面</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="804"/>
@@ -5613,6 +5718,57 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
         <translation>已移除 {count} 个游戏 · 库 ⋯ → 撤销移除</translation>
     </message>
     <message>
+        <location filename="../chira_ui_library.py" line="1914"/>
+        <source>Remove a copy</source>
+        <translation>移除一个副本</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1974"/>
+        <source>{name} has {count} save files ({size} MB) that the copy you keep does not have, in:
+{folder}
+
+Copy them to the copy you keep?</source>
+        <translation>{name} 有 {count} 个存档文件（{size} MB）是保留的副本所没有的，位于：
+{folder}
+
+复制到保留的副本吗？</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1979"/>
+        <source>{count} files there are replaced; they are backed up first.</source>
+        <translation>那里的 {count} 个文件会被替换；会先备份。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1981"/>
+        <source>The saves of the copy you keep are newer.</source>
+        <translation>保留的副本的存档更新。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1982"/>
+        <source>Copy the saves too?</source>
+        <translation>也复制存档吗？</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1982"/>
+        <source>Copy the saves</source>
+        <translation>复制存档</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1982"/>
+        <source>Don&apos;t copy</source>
+        <translation>不复制</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1985"/>
+        <source>Nothing was removed</source>
+        <translation>未移除任何内容</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1986"/>
+        <source>The saves could not be copied, so both copies stay: {error}</source>
+        <translation>无法复制存档，因此两个副本都保留：{error}</translation>
+    </message>
+    <message>
         <location filename="../chira_ui_library.py" line="1883"/>
         <source>folder not found</source>
         <translation>找不到文件夹</translation>
@@ -5677,14 +5833,14 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
         <translation>无法保存封面：{error}</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="2041"/>
-        <source>Cover set from {source}</source>
-        <translation>已使用来自 {source} 的封面</translation>
+        <location filename="../chira_ui_library.py" line="2026"/>
+        <source>Wrong cover (found as “{title}” on {source})</source>
+        <translation>封面不对（在 {source} 上找到的“{title}”）</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="2049"/>
-        <source>Suggestion dropped: right-click → Find cover &amp; name… to search yourself</source>
-        <translation>已忽略推荐：右键 → 查找封面和名称… 可自行查找</translation>
+        <location filename="../chira_ui_library.py" line="2301"/>
+        <source>{count} of them a close match (not right? right-click → Wrong cover)</source>
+        <translation>其中 {count} 个为相近匹配（不对？右键 → 封面不对）</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="2063"/>
@@ -5735,11 +5891,6 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
         <location filename="../chira_ui_library.py" line="2314"/>
         <source>descriptions for {get}/{value}</source>
         <translation>简介 {get}/{value}</translation>
-    </message>
-    <message>
-        <location filename="../chira_ui_library.py" line="2317"/>
-        <source>{suggested} cover suggestion{s} to check (right-click → Suggested cover…)</source>
-        <translation>{suggested} 个推荐封面待确认（右键 → 推荐封面…）</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="2319"/>
@@ -7098,6 +7249,11 @@ KEY=value here wins over the checkboxes and VR.</source>
         <translation>封面搜索、封面获取和存档搜索查询哪些网站</translation>
     </message>
     <message>
+        <location filename="../launcher.py" line="679"/>
+        <source>Your login for F95zone or ULMF, for covers and the game&apos;s forum thread</source>
+        <translation>你的 F95zone 或 ULMF 登录，用于封面和游戏的论坛主题</translation>
+    </message>
+    <message>
         <location filename="../launcher.py" line="678"/>
         <source>Tag preferences…</source>
         <translation>标签偏好…</translation>
@@ -7319,6 +7475,11 @@ You can set it up again from Diagnose → Ask AI.</source>
         <location filename="../launcher.py" line="1188"/>
         <source>A game is running: close it first, or its play time would be miscounted</source>
         <translation>有游戏正在运行：请先关闭，否则游戏时长会统计错误</translation>
+    </message>
+    <message>
+        <location filename="../launcher.py" line="745"/>
+        <source>This game&apos;s window is closed, but the game is still running in the background. Click to end it</source>
+        <translation>此游戏的窗口已关闭，但游戏仍在后台运行。点击以结束它</translation>
     </message>
     <message>
         <location filename="../launcher.py" line="1230"/>
@@ -7698,6 +7859,222 @@ Use {suggestion} instead?</source>
         <location filename="../chira_gemma.py" line="604"/>
         <source>{name} took too long to load. Please try again.</source>
         <translation>{name} 加载时间过长。请重试。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="18"/>
+        <source>{name} wants a login for this. Add it with Forum logins…; if there is one, its cookies have probably expired: export them again.</source>
+        <translation>{name} 需要登录才能使用此功能。请通过“论坛登录…”添加；如果已添加，Cookie 可能已过期，请重新导出。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="23"/>
+        <source>The site could not be read: {error}</source>
+        <translation>无法读取网站：{error}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="29"/>
+        <source>Forum logins</source>
+        <translation>论坛登录</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="31"/>
+        <source>Some forums show searches and files only to members. Log in to the forum in your browser, export its cookies with an add-on such as “Get cookies.txt LOCALLY”, and add that file here.</source>
+        <translation>有些论坛只向会员显示搜索和文件。请在浏览器中登录论坛，用“Get cookies.txt LOCALLY”之类的扩展导出其 Cookie，然后在此添加该文件。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="40"/>
+        <source>Test</source>
+        <translation>测试</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="51"/>
+        <source>A cookies file works like your password: anyone who has it can use your account. Chira keeps its own copy in its settings folder and sends it only to that forum. Delete the exported file afterwards. Use this within the forum&apos;s rules: Chira only asks it something when you press a button, plus the cover search for new games on F95zone.</source>
+        <translation>Cookie 文件等同于你的密码：任何拿到它的人都能使用你的账号。Chira 在设置文件夹中保存自己的副本，并且只发送给该论坛。之后请删除导出的文件。请遵守论坛规则：Chira 只在你按下按钮时，以及在 F95zone 上为新游戏搜索封面时，才会向论坛发出请求。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="58"/>
+        <source>Add cookies file…</source>
+        <translation>添加 Cookie 文件…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="69"/>
+        <source>Login added</source>
+        <translation>已添加登录</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="69"/>
+        <source>No login</source>
+        <translation>无登录</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="74"/>
+        <source>Exported cookies</source>
+        <translation>导出的 Cookie</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="75"/>
+        <source>Cookies</source>
+        <translation>Cookie</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="82"/>
+        <source>the file is too big</source>
+        <translation>文件太大</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="85"/>
+        <source>The file could not be read: {error}</source>
+        <translation>无法读取文件：{error}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="89"/>
+        <source>No login for {names} in that file. Export the cookies while you are logged in.</source>
+        <translation>该文件中没有 {names} 的登录。请在登录状态下导出 Cookie。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="96"/>
+        <source>Checking…</source>
+        <translation>正在检查…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="108"/>
+        <source>Could not be checked: {error}</source>
+        <translation>无法检查：{error}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="110"/>
+        <source>Logged in</source>
+        <translation>已登录</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="110"/>
+        <source>Not logged in: export the cookies again</source>
+        <translation>未登录：请重新导出 Cookie</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="116"/>
+        <source>Login for {name} removed</source>
+        <translation>已移除 {name} 的登录</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="145"/>
+        <source>Guides and fixes — {name}</source>
+        <translation>攻略与修复 — {name}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="156"/>
+        <source>The game&apos;s name as the site writes it (mostly English)</source>
+        <translation>网站上使用的游戏名称（多为英文）</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="158"/>
+        <source>Find game</source>
+        <translation>查找游戏</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="174"/>
+        <source>Or your own words</source>
+        <translation>或你自己的词</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="317"/>
+        <source>Looking for the game on {name}…</source>
+        <translation>正在 {name} 上查找游戏…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="331"/>
+        <source>The game was not found. Try its English name, or a shorter one.</source>
+        <translation>未找到游戏。请尝试英文名称或更短的名称。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="335"/>
+        <source>Nothing has exactly this name: choose the right one above, then press Search.</source>
+        <translation>没有名称完全相同的结果：请在上方选择正确的一项，然后按“搜索”。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="380"/>
+        <source>Closest name: {title}</source>
+        <translation>最接近的名称：{title}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="376"/>
+        <source>{count} found. Click one to read it here.</source>
+        <translation>找到 {count} 项。点击即可在此阅读。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="377"/>
+        <source>Nothing about this here. Try another topic or your own words.</source>
+        <translation>这里没有相关内容。请尝试其他类别或你自己的词。</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="386"/>
+        <source>Loading…</source>
+        <translation>正在加载…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="419"/>
+        <source>No files here</source>
+        <translation>这里没有文件</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="165"/>
+        <source>Newest first</source>
+        <translation>最新的在前</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="203"/>
+        <source>Open links in my normal browser window</source>
+        <translation>在普通浏览器窗口中打开链接</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="204"/>
+        <source>A private window does not know your forum login, so links and files may be missing there</source>
+        <translation>隐私窗口中没有你的论坛登录，因此那里可能缺少链接和文件</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="209"/>
+        <source>Open in browser</source>
+        <translation>在浏览器中打开</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="211"/>
+        <location filename="../launcher.py" line="678"/>
+        <source>Forum logins…</source>
+        <translation>论坛登录…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="409"/>
+        <source>Open link</source>
+        <translation>打开链接</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="410"/>
+        <source>Opens in your browser</source>
+        <translation>在浏览器中打开</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="410"/>
+        <source>Saves the file in your Downloads folder</source>
+        <translation>将文件保存到下载文件夹</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="413"/>
+        <source>Download the chosen file and put it where the game keeps its saves. A link to another site opens in your browser: download it there, Chira picks it up from your Downloads folder</source>
+        <translation>下载所选文件并放到游戏的存档位置。指向其他网站的链接会在浏览器中打开：在那里下载后，Chira 会从下载文件夹中取用</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="427"/>
+        <source>Saved: {path}</source>
+        <translation>已保存：{path}</translation>
+    </message>
+    <message>
+        <location filename="../chira_guides.py" line="46"/>
+        <source>{name} refuses for now: try again later</source>
+        <translation>{name} 暂时拒绝访问：请稍后再试</translation>
+    </message>
+    <message>
+        <location filename="../chira_guides.py" line="159"/>
+        <source>The page is not there any more</source>
+        <translation>该页面已不存在</translation>
     </message>
 </context>
 </TS>

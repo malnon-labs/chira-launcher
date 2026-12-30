@@ -64,7 +64,7 @@ proper titles, filters and sorting. Your folders stay where they are; Chira does
 
 For Linux and Windows 10 and 11 (64-bit).
 
-> **Status:** early release (0.4). It works day to day, but expect rough edges. Bug reports are welcome.
+> **Status:** early release (0.5). It works day to day, but expect rough edges. Bug reports are welcome.
 
 ## Download
 

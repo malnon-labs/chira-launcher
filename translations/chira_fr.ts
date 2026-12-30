@@ -558,6 +558,11 @@
         <translation>Rechercher avec un autre nom de ce jeu : le titre dans ses fichiers, le nom de l&apos;exe, un nom de dossier…</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="80"/>
+        <source>Which sites this window searches (remembered). Settings → Library &amp; web → Sites searched switches a site off everywhere</source>
+        <translation>Les sites consultés par cette fenêtre (mémorisé). Paramètres → Bibliothèque et web → Sites interrogés désactive un site partout</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="98"/>
         <location filename="../chira_ui_library.py" line="1621"/>
         <source>Name:</source>
@@ -620,6 +625,16 @@
         <location filename="../chira_dialogs.py" line="129"/>
         <source>Image file…</source>
         <translation>Fichier image…</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="166"/>
+        <source>Sites</source>
+        <translation>Sites</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="166"/>
+        <source>Sites {on}/{count}</source>
+        <translation>Sites {on}/{count}</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="147"/>
@@ -1715,6 +1730,16 @@ Vérifiez votre connexion Internet et réessayez.</translation>
         <translation>Suppression impossible :</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2006"/>
+        <source>This fixed it…</source>
+        <translation>Ceci a résolu le problème…</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2007"/>
+        <source>Write down what solved an error. When a similar one shows up in any game, Chira shows it here. It stays on your PC.</source>
+        <translation>Notez ce qui a résolu une erreur. Quand une erreur semblable apparaît dans n&apos;importe quel jeu, Chira l&apos;affiche ici. Cela reste sur votre PC.</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="1928"/>
         <source>opencode/… are online models (the free ones need no account). On your PC: chira/… is Gemma, which Chira downloads, and ollama/… are your own models from Ollama.</source>
         <translation>opencode/… sont des modèles en ligne (les gratuits ne demandent pas de compte). Sur votre PC : chira/… est Gemma, que Chira télécharge, et ollama/… sont vos propres modèles d&apos;Ollama.</translation>
@@ -1723,6 +1748,36 @@ Vérifiez votre connexion Internet et réessayez.</translation>
         <location filename="../chira_dialogs.py" line="2074"/>
         <source>opencode/… are online models (the free ones need no account). ollama/… are your own models from Ollama, on your PC.</source>
         <translation>opencode/… sont des modèles en ligne (les gratuits ne demandent pas de compte). ollama/… sont vos propres modèles d&apos;Ollama, sur votre PC.</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2150"/>
+        <source>This fixed it</source>
+        <translation>Ceci a résolu le problème</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2152"/>
+        <source>Which error?</source>
+        <translation>Quelle erreur ?</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2163"/>
+        <source>What solved it? (a launch option, or in your own words)</source>
+        <translation>Qu&apos;est-ce qui l&apos;a résolue ? (une option de lancement ou vos propres mots)</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2184"/>
+        <source>This helped you before</source>
+        <translation>Ceci vous a déjà aidé</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2184"/>
+        <source>Forget</source>
+        <translation>Oublier</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2188"/>
+        <source>{game}, {date}</source>
+        <translation>{game}, {date}</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1980"/>
@@ -1826,6 +1881,11 @@ Les sites adultes sont désactivés, donc doujin-savedata.blog.jp (jeux DLsite /
         <translation>Chercher dans le navigateur</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2631"/>
+        <source>Look in the game&apos;s forum thread…</source>
+        <translation>Chercher dans le fil du jeu sur le forum…</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2446"/>
         <source>Install a save file I already have…</source>
         <translation>Installer un fichier de sauvegarde que j&apos;ai déjà…</translation>
@@ -1901,6 +1961,12 @@ Les sites adultes sont désactivés, donc doujin-savedata.blog.jp (jeux DLsite /
 Not reachable: </source>
         <translation>
 Injoignables : </translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="2800"/>
+        <location filename="../chira_saves.py" line="269"/>
+        <source>{sites} did not answer: trying again in {seconds} s</source>
+        <translation>{sites} : pas de réponse, nouvel essai dans {seconds} s</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="2549"/>
@@ -2086,6 +2152,11 @@ Injoignables : </translation>
         <translation>Chira ne sait pas lire cette page. Il accepte les pages de jeux {PAGE_SITES}.</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="3194"/>
+        <source>{source} is switched off in Settings → Library &amp; web.</source>
+        <translation>{source} est désactivé dans Paramètres → Bibliothèque &amp; web.</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2908"/>
         <location filename="../chira_ui_gamepage.py" line="873"/>
         <source>{value} of {count}</source>
@@ -2095,56 +2166,6 @@ Injoignables : </translation>
         <location filename="../chira_dialogs.py" line="2909"/>
         <source>Screenshot {value} of {count}</source>
         <translation>Capture {value} sur {count}</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2931"/>
-        <source>Suggested cover — {name}</source>
-        <translation>Jaquette suggérée — {name}</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2935"/>
-        <source>&lt;b&gt;{escape}&lt;/b&gt; has no exact match. A close one on {escape2}:&lt;br&gt;“{escape3}”&lt;br&gt;&lt;br&gt;Is this the game?</source>
-        <translation>&lt;b&gt;{escape}&lt;/b&gt; n&apos;a pas de correspondance exacte. Une proche sur {escape2} :&lt;br&gt;« {escape3} »&lt;br&gt;&lt;br&gt;Est-ce le bon jeu ?</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2940"/>
-        <source>Loading the image…</source>
-        <translation>Chargement de l&apos;image…</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2945"/>
-        <source>Use this cover</source>
-        <translation>Utiliser cette jaquette</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2949"/>
-        <source>Not this game</source>
-        <translation>Pas ce jeu</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2950"/>
-        <source>Drop it: this image is not suggested again for this game</source>
-        <translation>L&apos;écarter : cette image ne sera plus proposée pour ce jeu</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2953"/>
-        <source>Open its page</source>
-        <translation>Ouvrir sa page</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2955"/>
-        <source>Later</source>
-        <translation>Plus tard</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2970"/>
-        <source>The image could not be loaded ({value}).</source>
-        <translation>L&apos;image n&apos;a pas pu être chargée ({value}).</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2974"/>
-        <source>The site sent something that is not an image.</source>
-        <translation>Le site a envoyé autre chose qu&apos;une image.</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="2999"/>
@@ -2367,6 +2388,11 @@ Les fichiers déjà présents sont d&apos;abord sauvegardés ; Annuler les remet
         <location filename="../chira_dialogs.py" line="3297"/>
         <source>Copy failed, nothing was changed: {error}</source>
         <translation>La copie a échoué, rien n&apos;a été modifié : {error}</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3454"/>
+        <source>replaced (the old file is backed up)</source>
+        <translation>remplacé (l&apos;ancien fichier est sauvegardé)</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3304"/>
@@ -2668,6 +2694,11 @@ Les fichiers déjà présents sont d&apos;abord sauvegardés ; Annuler les remet
         <location filename="../chira_dialogs.py" line="3524"/>
         <source>Runs a game as if Windows were Japanese: the Japanese locale checkbox uses it. Free, from github.com/xupefei/Locale-Emulator.</source>
         <translation>Lance un jeu comme si Windows était en japonais : la case de locale japonaise s&apos;en sert. Gratuit, sur github.com/xupefei/Locale-Emulator.</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3293"/>
+        <source>{name} wants a login for this file.</source>
+        <translation>{name} demande une connexion pour ce fichier.</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3536"/>
@@ -3073,6 +3104,16 @@ contient : {value} ; requis : {want_xu}.</translation>
         <location filename="../chira_launchcore.py" line="631"/>
         <source>This game already has a different BepInEx ({bepinex}, {value}); the package is {want_bie}. Nothing was installed.</source>
         <translation>Ce jeu a déjà un autre BepInEx ({bepinex}, {value}) ; le paquet est {want_bie}. Rien n&apos;a été installé.</translation>
+    </message>
+    <message>
+        <location filename="../chira_launchcore.py" line="699"/>
+        <source>This game&apos;s IL2CPP data is encrypted or changed, so BepInEx cannot read it and the game may not start with it. Nothing was installed.</source>
+        <translation>Les données IL2CPP de ce jeu sont chiffrées ou modifiées : BepInEx ne peut pas les lire et le jeu pourrait ne pas démarrer avec lui. Rien n&apos;a été installé.</translation>
+    </message>
+    <message>
+        <location filename="../chira_launchcore.py" line="702"/>
+        <source>This game&apos;s IL2CPP data has version {found}, but BepInEx {value} only reads {low}-{high}. The game may not start with it, so nothing was installed.</source>
+        <translation>Les données IL2CPP de ce jeu ont la version {found}, mais BepInEx {value} ne lit que {low}-{high}. Le jeu pourrait ne pas démarrer avec lui, donc rien n&apos;a été installé.</translation>
     </message>
     <message>
         <location filename="../chira_launchcore.py" line="633"/>
@@ -3518,6 +3559,16 @@ Lancez d&apos;abord le jeu une fois.</translation>
         <location filename="../chira_ui_library.py" line="704"/>
         <source>● running</source>
         <translation>● en cours</translation>
+    </message>
+    <message>
+        <location filename="../chira_launch.py" line="619"/>
+        <source>{name} has no window any more but is still running: its play time stopped when the window closed</source>
+        <translation>{name} n&apos;a plus de fenêtre mais tourne encore : son temps de jeu s&apos;est arrêté à la fermeture de la fenêtre</translation>
+    </message>
+    <message>
+        <location filename="../chira_launch.py" line="628"/>
+        <source>Stop {name}</source>
+        <translation>Arrêter {name}</translation>
     </message>
     <message>
         <location filename="../chira_launch.py" line="599"/>
@@ -4712,6 +4763,46 @@ Les fichiers créés ensuite par le jeu (configurations, journaux, traductions) 
         <translation>Sauvegardes</translation>
     </message>
     <message>
+        <location filename="../chira_forums.py" line="51"/>
+        <source>Guides</source>
+        <translation>Guides</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="52"/>
+        <source>Fixes</source>
+        <translation>Correctifs</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="54"/>
+        <source>Translations</source>
+        <translation>Traductions</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="56"/>
+        <source>Mods</source>
+        <translation>Mods</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="339"/>
+        <source>File</source>
+        <translation>Fichier</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="341"/>
+        <source>Link: {name}</source>
+        <translation>Lien : {name}</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="356"/>
+        <source>The post is not on the page any more</source>
+        <translation>Le message n&apos;est plus sur la page</translation>
+    </message>
+    <message>
+        <location filename="../chira_forums.py" line="404"/>
+        <source>the file is larger than 1 GB: get it in the browser</source>
+        <translation>le fichier dépasse 1 Go : téléchargez-le dans le navigateur</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2611"/>
         <location filename="../chira_ui_gamepage.py" line="635"/>
         <location filename="../chira_ui_gamepage.py" line="737"/>
@@ -4725,9 +4816,25 @@ Les fichiers créés ensuite par le jeu (configurations, journaux, traductions) 
         <translation>Fermer le jeu</translation>
     </message>
     <message>
+        <location filename="../chira_ui_gamepage.py" line="328"/>
+        <source>This game is in your library more than once: switch to another copy or remove one</source>
+        <translation>Ce jeu est plusieurs fois dans votre bibliothèque : passez à une autre copie ou retirez-en une</translation>
+    </message>
+    <message>
         <location filename="../chira_ui_gamepage.py" line="635"/>
         <source>Full / 100 % saves from save-sharing sites: Get this save downloads one and puts it where the game keeps its saves</source>
         <translation>Sauvegardes complètes / à 100 % issues de sites de partage : Obtenir cette sauvegarde en télécharge une et la place là où le jeu garde les siennes</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_gamepage.py" line="648"/>
+        <location filename="../chira_ui_gamepage.py" line="758"/>
+        <source>Guides and fixes…</source>
+        <translation>Guides et correctifs…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_gamepage.py" line="648"/>
+        <source>Steam guides, PCGamingWiki and, with adult sites on, the game&apos;s thread on F95zone or ULMF</source>
+        <translation>Guides Steam, PCGamingWiki et, si les sites adultes sont activés, le fil du jeu sur F95zone ou ULMF</translation>
     </message>
     <message>
         <location filename="../chira_ui_gamepage.py" line="637"/>
@@ -4815,6 +4922,20 @@ Les fichiers créés ensuite par le jeu (configurations, journaux, traductions) 
         <translation>Notes / avis : ce que vous en avez pensé, routes, correctifs qui ont marché… (enregistré automatiquement ; Bibliothèque ⋯ → Exporter la bibliothèque)</translation>
     </message>
     <message>
+        <location filename="../chira_ui_gamepage.py" line="726"/>
+        <location filename="../chira_ui_library.py" line="1896"/>
+        <source>Version {version}</source>
+        <translation>Version {version}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_gamepage.py" line="727"/>
+        <location filename="../chira_ui_library.py" line="643"/>
+        <location filename="../chira_ui_library.py" line="678"/>
+        <location filename="../chira_ui_library.py" line="1588"/>
+        <source>{count} copies</source>
+        <translation>{count} copies</translation>
+    </message>
+    <message>
         <location filename="../chira_ui_gamepage.py" line="727"/>
         <location filename="../chira_ui_library.py" line="1572"/>
         <source>Tags…</source>
@@ -4831,12 +4952,6 @@ Les fichiers créés ensuite par le jeu (configurations, journaux, traductions) 
         <location filename="../chira_ui_library.py" line="1584"/>
         <source>Find cover &amp;&amp; name…</source>
         <translation>Chercher jaquette &amp;&amp; nom…</translation>
-    </message>
-    <message>
-        <location filename="../chira_ui_gamepage.py" line="733"/>
-        <location filename="../chira_ui_library.py" line="1586"/>
-        <source>Suggested cover…</source>
-        <translation>Jaquette suggérée…</translation>
     </message>
     <message>
         <location filename="../chira_ui_gamepage.py" line="735"/>
@@ -5129,19 +5244,9 @@ Les jeux qui ne sont plus dans la bibliothèque sont oubliés : note, commentair
         <translation>Masqué</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="641"/>
-        <source>Cover?</source>
-        <translation>Jaquette ?</translation>
-    </message>
-    <message>
         <location filename="../chira_ui_library.py" line="657"/>
         <source>Not played yet</source>
         <translation>Jamais joué</translation>
-    </message>
-    <message>
-        <location filename="../chira_ui_library.py" line="676"/>
-        <source>cover suggestion to check</source>
-        <translation>suggestion de jaquette à vérifier</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="804"/>
@@ -5613,6 +5718,57 @@ Les jeux qui ne sont plus dans la bibliothèque sont oubliés : note, commentair
         <translation>{count} jeu(x) retiré(s) · Bibliothèque ⋯ → Annuler le retrait</translation>
     </message>
     <message>
+        <location filename="../chira_ui_library.py" line="1914"/>
+        <source>Remove a copy</source>
+        <translation>Retirer une copie</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1974"/>
+        <source>{name} has {count} save files ({size} MB) that the copy you keep does not have, in:
+{folder}
+
+Copy them to the copy you keep?</source>
+        <translation>{name} a {count} fichiers de sauvegarde ({size} Mo) que la copie conservée n&apos;a pas, dans :
+{folder}
+
+Les copier dans la copie conservée ?</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1979"/>
+        <source>{count} files there are replaced; they are backed up first.</source>
+        <translation>{count} fichiers y sont remplacés ; ils sont d&apos;abord sauvegardés.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1981"/>
+        <source>The saves of the copy you keep are newer.</source>
+        <translation>Les sauvegardes de la copie conservée sont plus récentes.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1982"/>
+        <source>Copy the saves too?</source>
+        <translation>Copier aussi les sauvegardes ?</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1982"/>
+        <source>Copy the saves</source>
+        <translation>Copier les sauvegardes</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1982"/>
+        <source>Don&apos;t copy</source>
+        <translation>Ne pas copier</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1985"/>
+        <source>Nothing was removed</source>
+        <translation>Rien n&apos;a été retiré</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1986"/>
+        <source>The saves could not be copied, so both copies stay: {error}</source>
+        <translation>Les sauvegardes n&apos;ont pas pu être copiées, les deux copies restent donc : {error}</translation>
+    </message>
+    <message>
         <location filename="../chira_ui_library.py" line="1883"/>
         <source>folder not found</source>
         <translation>dossier introuvable</translation>
@@ -5677,14 +5833,14 @@ Les jeux qui ne sont plus dans la bibliothèque sont oubliés : note, commentair
         <translation>Impossible d&apos;enregistrer la jaquette : {error}</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="2041"/>
-        <source>Cover set from {source}</source>
-        <translation>Jaquette définie depuis {source}</translation>
+        <location filename="../chira_ui_library.py" line="2026"/>
+        <source>Wrong cover (found as “{title}” on {source})</source>
+        <translation>Mauvaise jaquette (trouvée sous « {title} » sur {source})</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="2049"/>
-        <source>Suggestion dropped: right-click → Find cover &amp; name… to search yourself</source>
-        <translation>Suggestion écartée : clic droit → Chercher jaquette et nom… pour chercher vous-même</translation>
+        <location filename="../chira_ui_library.py" line="2301"/>
+        <source>{count} of them a close match (not right? right-click → Wrong cover)</source>
+        <translation>dont {count} par correspondance approchée (incorrecte ? clic droit → Mauvaise jaquette)</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="2063"/>
@@ -5735,11 +5891,6 @@ Les jeux qui ne sont plus dans la bibliothèque sont oubliés : note, commentair
         <location filename="../chira_ui_library.py" line="2314"/>
         <source>descriptions for {get}/{value}</source>
         <translation>descriptions pour {get}/{value}</translation>
-    </message>
-    <message>
-        <location filename="../chira_ui_library.py" line="2317"/>
-        <source>{suggested} cover suggestion{s} to check (right-click → Suggested cover…)</source>
-        <translation>{suggested} suggestion(s) de jaquette à vérifier (clic droit → Jaquette suggérée…)</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="2319"/>
@@ -7098,6 +7249,11 @@ Une CLÉ=valeur ici l&apos;emporte sur les cases à cocher et la VR.</translatio
         <translation>Les sites interrogés pour les jaquettes, leur récupération et les sauvegardes</translation>
     </message>
     <message>
+        <location filename="../launcher.py" line="679"/>
+        <source>Your login for F95zone or ULMF, for covers and the game&apos;s forum thread</source>
+        <translation>Votre connexion à F95zone ou ULMF, pour les jaquettes et le fil du jeu sur le forum</translation>
+    </message>
+    <message>
         <location filename="../launcher.py" line="678"/>
         <source>Tag preferences…</source>
         <translation>Préférences d&apos;étiquettes…</translation>
@@ -7319,6 +7475,11 @@ Vous pourrez la réinstaller depuis Diagnostic → Demander à l&apos;IA.</trans
         <location filename="../launcher.py" line="1188"/>
         <source>A game is running: close it first, or its play time would be miscounted</source>
         <translation>Un jeu est en cours : fermez-le d’abord, sinon son temps de jeu serait faussé</translation>
+    </message>
+    <message>
+        <location filename="../launcher.py" line="745"/>
+        <source>This game&apos;s window is closed, but the game is still running in the background. Click to end it</source>
+        <translation>La fenêtre de ce jeu est fermée, mais le jeu tourne encore en arrière-plan. Cliquez pour l&apos;arrêter</translation>
     </message>
     <message>
         <location filename="../launcher.py" line="1230"/>
@@ -7698,6 +7859,222 @@ Utiliser plutôt {suggestion} ?</translation>
         <location filename="../chira_gemma.py" line="604"/>
         <source>{name} took too long to load. Please try again.</source>
         <translation>{name} a mis trop de temps à se charger. Veuillez réessayer.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="18"/>
+        <source>{name} wants a login for this. Add it with Forum logins…; if there is one, its cookies have probably expired: export them again.</source>
+        <translation>{name} demande une connexion pour cela. Ajoutez-la avec Connexions aux forums… ; s&apos;il y en a déjà une, ses cookies ont sans doute expiré : exportez-les à nouveau.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="23"/>
+        <source>The site could not be read: {error}</source>
+        <translation>Le site n&apos;a pas pu être lu : {error}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="29"/>
+        <source>Forum logins</source>
+        <translation>Connexions aux forums</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="31"/>
+        <source>Some forums show searches and files only to members. Log in to the forum in your browser, export its cookies with an add-on such as “Get cookies.txt LOCALLY”, and add that file here.</source>
+        <translation>Certains forums ne montrent les recherches et les fichiers qu&apos;aux membres. Connectez-vous au forum dans votre navigateur, exportez ses cookies avec une extension comme « Get cookies.txt LOCALLY » et ajoutez ce fichier ici.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="40"/>
+        <source>Test</source>
+        <translation>Tester</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="51"/>
+        <source>A cookies file works like your password: anyone who has it can use your account. Chira keeps its own copy in its settings folder and sends it only to that forum. Delete the exported file afterwards. Use this within the forum&apos;s rules: Chira only asks it something when you press a button, plus the cover search for new games on F95zone.</source>
+        <translation>Un fichier de cookies vaut votre mot de passe : quiconque l&apos;a peut utiliser votre compte. Chira en garde sa propre copie dans son dossier de paramètres et ne l&apos;envoie qu&apos;à ce forum. Supprimez ensuite le fichier exporté. Respectez les règles du forum : Chira ne lui demande quelque chose que lorsque vous appuyez sur un bouton, et pour la recherche de jaquettes des nouveaux jeux sur F95zone.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="58"/>
+        <source>Add cookies file…</source>
+        <translation>Ajouter un fichier de cookies…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="69"/>
+        <source>Login added</source>
+        <translation>Connexion ajoutée</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="69"/>
+        <source>No login</source>
+        <translation>Aucune connexion</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="74"/>
+        <source>Exported cookies</source>
+        <translation>Cookies exportés</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="75"/>
+        <source>Cookies</source>
+        <translation>Cookies</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="82"/>
+        <source>the file is too big</source>
+        <translation>le fichier est trop gros</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="85"/>
+        <source>The file could not be read: {error}</source>
+        <translation>Le fichier n&apos;a pas pu être lu : {error}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="89"/>
+        <source>No login for {names} in that file. Export the cookies while you are logged in.</source>
+        <translation>Aucune connexion à {names} dans ce fichier. Exportez les cookies pendant que vous êtes connecté.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="96"/>
+        <source>Checking…</source>
+        <translation>Vérification…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="108"/>
+        <source>Could not be checked: {error}</source>
+        <translation>Vérification impossible : {error}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="110"/>
+        <source>Logged in</source>
+        <translation>Connecté</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="110"/>
+        <source>Not logged in: export the cookies again</source>
+        <translation>Non connecté : exportez à nouveau les cookies</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="116"/>
+        <source>Login for {name} removed</source>
+        <translation>Connexion à {name} supprimée</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="145"/>
+        <source>Guides and fixes — {name}</source>
+        <translation>Guides et correctifs — {name}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="156"/>
+        <source>The game&apos;s name as the site writes it (mostly English)</source>
+        <translation>Le nom du jeu tel que le site l&apos;écrit (surtout en anglais)</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="158"/>
+        <source>Find game</source>
+        <translation>Trouver le jeu</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="174"/>
+        <source>Or your own words</source>
+        <translation>Ou vos propres mots</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="317"/>
+        <source>Looking for the game on {name}…</source>
+        <translation>Recherche du jeu sur {name}…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="331"/>
+        <source>The game was not found. Try its English name, or a shorter one.</source>
+        <translation>Le jeu n&apos;a pas été trouvé. Essayez son nom anglais, ou un nom plus court.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="335"/>
+        <source>Nothing has exactly this name: choose the right one above, then press Search.</source>
+        <translation>Rien ne porte exactement ce nom : choisissez le bon ci-dessus, puis appuyez sur Rechercher.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="380"/>
+        <source>Closest name: {title}</source>
+        <translation>Nom le plus proche : {title}</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="376"/>
+        <source>{count} found. Click one to read it here.</source>
+        <translation>{count} trouvés. Cliquez sur l&apos;un d&apos;eux pour le lire ici.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="377"/>
+        <source>Nothing about this here. Try another topic or your own words.</source>
+        <translation>Rien à ce sujet ici. Essayez un autre thème ou vos propres mots.</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="386"/>
+        <source>Loading…</source>
+        <translation>Chargement…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="419"/>
+        <source>No files here</source>
+        <translation>Aucun fichier ici</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="165"/>
+        <source>Newest first</source>
+        <translation>Les plus récents d&apos;abord</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="203"/>
+        <source>Open links in my normal browser window</source>
+        <translation>Ouvrir les liens dans ma fenêtre de navigateur normale</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="204"/>
+        <source>A private window does not know your forum login, so links and files may be missing there</source>
+        <translation>Une fenêtre privée ne connaît pas votre connexion au forum : des liens et des fichiers peuvent y manquer</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="209"/>
+        <source>Open in browser</source>
+        <translation>Ouvrir dans le navigateur</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="211"/>
+        <location filename="../launcher.py" line="678"/>
+        <source>Forum logins…</source>
+        <translation>Connexions aux forums…</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="409"/>
+        <source>Open link</source>
+        <translation>Ouvrir le lien</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="410"/>
+        <source>Opens in your browser</source>
+        <translation>S&apos;ouvre dans votre navigateur</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="410"/>
+        <source>Saves the file in your Downloads folder</source>
+        <translation>Enregistre le fichier dans votre dossier de téléchargements</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="413"/>
+        <source>Download the chosen file and put it where the game keeps its saves. A link to another site opens in your browser: download it there, Chira picks it up from your Downloads folder</source>
+        <translation>Télécharge le fichier choisi et le met là où le jeu garde ses sauvegardes. Un lien vers un autre site s&apos;ouvre dans votre navigateur : téléchargez-le là, Chira le récupère dans votre dossier de téléchargements</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="427"/>
+        <source>Saved: {path}</source>
+        <translation>Enregistré : {path}</translation>
+    </message>
+    <message>
+        <location filename="../chira_guides.py" line="46"/>
+        <source>{name} refuses for now: try again later</source>
+        <translation>{name} refuse pour le moment : réessayez plus tard</translation>
+    </message>
+    <message>
+        <location filename="../chira_guides.py" line="159"/>
+        <source>The page is not there any more</source>
+        <translation>La page n&apos;existe plus</translation>
     </message>
 </context>
 </TS>

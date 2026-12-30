@@ -12,8 +12,20 @@ DLLs its exe needs.
 - Scans your game folders and finds the game's exe (it skips setup, redist and crash-handler exes).
 - Fetches covers, names and tags from Steam, GOG, Epic, itch.io, Lutris, VNDB and Bing. Japanese titles can
   be translated. The title inside the game's own files (RPG Maker, Unity, Ren'Py, NW.js) is searched first,
-  and a close but not exact match becomes a "Cover?" suggestion you confirm. Every site can be switched off
-  (Settings → Library & web → Sites searched).
+  and when no title is exactly the same, the closest one gives the cover, and for a game no site knows
+  the first fitting image of a Bing search. Not your game? Right-click → Wrong cover
+  drops that image for good and looks for the next one; a cover you picked or removed is never replaced. Every site
+  can be switched off (Settings → Library & web → Sites searched).
+- A folder like "build2" or "GCP" gets the game's real name from the title in its files or the exe's name.
+- The same game twice (another version or shop)? Its card says "2 copies"; the game page and the right-click menu list them
+  with version, folder and play time, switch to another one, or remove one (its play time, rating and notes move over).
+- This fixed it… (Diagnose): note what solved an error; when a similar one shows up in any game, Diagnose shows your note.
+- Save sites that don't answer are asked again by themselves, with growing waits.
+- Guides and fixes…: Steam guides and PCGamingWiki (save folders, known issues, fixes) for any game, read in Chira. With
+  18+ sites on it also finds the game's thread on F95zone or ULMF and its posts about saves, guides, fixes,
+  translations or mods, shows them in Chira and gets their files (the name need not be exact); a save goes where the game keeps its saves.
+- Removing one of two copies offers to copy its saves to the one you keep (what they replace is backed up).
+- Play time stops when a game's window is gone, even if the game keeps running unseen, and Chira offers to stop it.
 - Cover & name window: a Names menu with every name the game has (files, folder, exe) to search with, and a
   right-click on a result to open its page.
 - Search also knows a game's other names (original Japanese title, romaji, English) and forgives a typo.
@@ -26,7 +38,7 @@ DLLs its exe needs.
 
 - A click on a game opens its page: the cover as a header with the title, status, rating and a Launch card,
   then tabs: Overview · Launch settings · Saves & tools · Notes & tags.
-- Overview: the game's description and screenshots from the page it was found on (Steam, GOG, VNDB, DLsite,
+- Overview: the game's description and screenshots from the page it was found on (Steam, GOG, VNDB, DLsite, F95zone
   and the download sites), translated to your language on request. Choose page… picks another page or takes a
   pasted link, and can bring that page's cover too.
 

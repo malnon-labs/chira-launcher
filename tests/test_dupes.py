@@ -1,5 +1,6 @@
 """Find duplicate games: the same game twice (another version, another shop's edition)."""
 import unittest
+from pathlib import Path
 
 from _env import HOME  # noqa: F401  (throwaway HOME first)
 import chira_dupes as dupes
@@ -51,6 +52,23 @@ class Groups(unittest.TestCase):
         self.assertEqual(dupes.version(game("/g/Witch v1.02/Game.exe", "Witch")), "1.02")
         self.assertEqual(dupes.version(game("/g/Witch/Game.exe", "Witch Ver.0.9b")), "0.9b")
         self.assertEqual(dupes.version(game("/g/Witch/Game.exe", "Witch")), "")
+
+    def test_version_from_folders_inside_the_games_folder_only(self):
+        from unittest import mock
+        import chira_library as lib
+        root = Path("/mnt/Backup 2024.11/Games")
+        with mock.patch.object(type(lib.P), "games_dirs", new_callable=mock.PropertyMock, return_value=[root]):
+            for path, wanted in (("Witch v1.02/Game.exe", "1.02"), ("Witch v1.02/www/Game.exe", "1.02"),
+                                 ("nov7/Witch 1.02/Game.exe", "1.02"), ("nov7/Witch 1.02/www/Game.exe", "1.02"),
+                                 ("2024.11/Witch/Game.exe", ""), ("Witch/Game.exe", ""), ("Game.exe", "")):
+                exe = root / path
+                self.assertEqual(dupes.version(dict(game(str(exe), "Witch"), group=lib.group_of(exe))), wanted, path)
+
+    def test_dismissed_copies_stay_dismissed_when_one_goes(self):
+        three = [game(f"/g/{n}/Game.exe", "Witch Garden") for n in "abc"]
+        skip = [dupes.group_key(three)]
+        self.assertEqual(dupes.groups(three[:2], skip), [])
+        self.assertEqual(len(dupes.groups(three + [game("/g/d/Game.exe", "Witch Garden")], skip)), 1)
 
 
 class Merge(unittest.TestCase):

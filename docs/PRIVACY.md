@@ -4,9 +4,14 @@ Chira has no account, no telemetry and no automatic update check.
 
 It goes online only to:
 - fetch covers, names and tags from the sites named in [FEATURES.md](FEATURES.md) (only the game's name or ID is sent);
+  for a game none of them knows, its name goes to Bing's image search and the first fitting image becomes the cover
+  (strict filter while 18+ sites are off; off switch: Settings → Library & web → Sites searched → Web (Bing));
 - read a game's description and screenshots from the page its cover or title was found on, or from a page
   whose link you paste into Choose page… (Chira reads only that page);
 - translate titles, and descriptions when you ask, with Google Translate;
+- read a game's thread on F95zone or ULMF when you choose one of them in **Guides and fixes…**: the search words, the posts you click and
+  the files you choose (only while 18+ sites are on);
+- ask Steam's community guides and PCGamingWiki for a game's name, a topic and the page you click, in **Guides and fixes…**;
 - search for save games and download the one you pick, and once a month get the Ludusavi list of save
   folders (about 18 MB, from GitHub);
 - download what you ask for: Proton builds, RPG Maker RTPs, BepInEx / XUnity, Locale Emulator, opencode, and for the
@@ -35,6 +40,17 @@ paths removed, and the engine; you can edit them first). The report itself is no
 
 **Play history** (games, play time, ratings, notes) stays on your computer, in `history.json` and
 `library.json` under `~/.config/chira`. It keeps games you removed until you clear them in the History tab.
+
+**This fixed it…** in Diagnose keeps your notes, and the error lines they belong to, in `fixes.json` in the settings folder.
+They are sent nowhere.
+
+**Forum logins** (optional, Settings → Library & web): you can add a cookies file exported from your browser, so Chira
+can use F95zone or ULMF as you. Such a file works like a password. Chira keeps only that forum's cookies from it, in
+`logins/` inside its settings folder (on Linux readable only by your user), sends them only to that forum and only
+over https, and never puts them in a bug report or an export. In the portable version they are on the stick, too. With
+an F95zone login the cover search for new games and the description of a game found there use it as well; everything else happens when you press a button.
+Chira never posts, and never follows F95zone's signed links to other sites: those open in your browser. Whether a
+forum allows such use is up to its rules. **Remove** deletes Chira's copy; logging out in the browser ends the login.
 
 ## 18+ games
 

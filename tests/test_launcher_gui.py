@@ -58,6 +58,7 @@ QMessageBox.information = staticmethod(lambda *a, **k: None)
 
 def fresh():
     v2.lib._backed_up.clear()
+    v2.Launcher.startup_tasks = lambda self: None          # its delayed first-start steps would run in the middle of a later test
     w = v2.Launcher()
     w.auto_covers = lambda *a, **k: None            # no network
     return w
@@ -773,7 +774,10 @@ class LauncherFlows(unittest.TestCase):
         self.assertTrue((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
         self.assertIn("Installed 1 save file", dialog.status.text())
         self.assertTrue(dialog.undo_button.isEnabled())
+        self.assertTrue(dialog.go.isHidden())                       # nothing left to install
         dialog.do_undo()
+        self.assertFalse(dialog.go.isHidden())                      # now there is
+        self.assertTrue(dialog.go.isEnabled())
         self.assertFalse((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
         dialog.close()
 
@@ -887,6 +891,242 @@ class LauncherFlows(unittest.TestCase):
         self.assertIn("from A", self.w.library.get(GAME_B)["notes"])
         self.assertIn("from A", self.w.notes_edit.toPlainText())
         self.w.undo_remove()
+
+    def two_copies(self):
+        a, b = self.w.library.get(GAME_A), self.w.library.get(GAME_B)
+        a.update(name="Witch Garden v0.9", play_seconds=60, rating=4)
+        b.update(name="Witch Garden v1.0", play_seconds=30)
+        self.w.refresh_library()
+        self.w.select_game(GAME_A)
+        self.w.update_hero()
+        return a, b
+
+    def copies_menu(self, entry):
+        self.menu = v2.QMenu()                       # kept: its actions go with it
+        self.w.fill_copies_menu(self.menu, entry)
+        return self.menu
+
+    def test_copies_show_in_the_library_and_on_the_page(self):
+        self.assertTrue(self.w.hero_copies.isHidden())
+        a, b = self.two_copies()
+        self.assertFalse(self.w.hero_copies.isHidden())
+        self.assertIn("0.9", self.w.hero_copies.text())
+        self.assertIn("2 copies", self.w.hero_copies.text())
+        item = next(self.w.library_list.item(i) for i in range(self.w.library_list.count())
+                    if self.w.library_list.item(i).data(v2.Qt.UserRole) == a["path"])
+        for cards in (True, False):
+            self.w.fill_library_item(item, a, cards, "name", v2.QSize(100, 100))
+            shown = item.text() if not cards else str(item.data(__import__("chira_ui_library").CARD_ROLE)["badges"])
+            self.assertIn("2 copies", shown)
+
+    def test_the_copies_menu_switches_to_the_other_copy(self):
+        a, b = self.two_copies()
+        actions = self.copies_menu(a).actions()
+        self.assertEqual([x.isChecked() for x in actions[:2]], [True, False])
+        self.assertIn("1.0", actions[1].text())
+        actions[1].trigger()
+        self.assertEqual(str(self.w.game), b["path"])
+
+    def test_removing_the_copy_shown_goes_on_with_the_other(self):
+        a, b = self.two_copies()
+        with mock.patch.object(self.w, "pick_keep", side_effect=lambda gone, others: others[0]):
+            self.assertTrue(self.w.remove_copy(a, [b], ask=False))
+        self.assertEqual(str(self.w.game), b["path"])
+        self.assertEqual((b["play_seconds"], b["rating"]), (90, 4))
+        self.assertTrue(self.w.hero_copies.isHidden())
+        self.w.undo_remove()
+        self.assertEqual(self.w.library.get(GAME_A)["play_seconds"], 60)
+
+    def test_removing_the_copy_shown_never_lands_on_another_game(self):
+        zed = GAMES / "Zed" / "Zed.exe"
+        zed.parent.mkdir(exist_ok=True)
+        zed.write_bytes(b"MZ" + b"\0" * 4000)
+        self.addCleanup(lambda: (zed.unlink(), zed.parent.rmdir()))
+        a, b = self.two_copies()
+        self.w.library.games[str(zed)] = {"path": str(zed), "name": "Zed", "group": "nov1", "last_played": time.time()}
+        self.w.fill_game_combo_keep()
+        self.assertTrue(self.w.remove_copy(a, [b], ask=False))
+        self.assertEqual(str(self.w.game), b["path"])
+
+    def test_play_time_counted_while_the_question_is_open_stays(self):
+        a, b = self.two_copies()
+        real = self.w.remove_entries
+
+        def counted(entries, ask=True, before=None):
+            b["play_seconds"] += 500                  # the tracker runs on behind the question
+            if agree:
+                real(entries, ask=False, before=before)
+        with mock.patch.object(self.w, "remove_entries", counted):
+            agree = False
+            self.assertFalse(self.w.remove_copy(a, [b]))
+            self.assertEqual((a["play_seconds"], b["play_seconds"]), (60, 530))
+            agree = True
+            self.assertTrue(self.w.remove_copy(a, [b]))
+        self.assertEqual(b["play_seconds"], 1090)
+        self.w.undo_remove()
+        self.assertEqual((self.w.library.get(GAME_A)["play_seconds"], b["play_seconds"]), (60, 1030))
+
+    def test_a_failed_history_write_puts_both_copies_back(self):
+        a, b = self.two_copies()
+        with mock.patch.object(self.w.library, "archive", return_value=False):
+            self.assertFalse(self.w.remove_copy(a, [b], ask=False))
+        self.assertEqual((a["play_seconds"], a["rating"], b["play_seconds"], b.get("rating")), (60, 4, 30, None))
+
+    def test_the_copy_picked_is_the_one_that_keeps_the_data(self):
+        gone, one, two = ({"path": f"/g/X/{n}.exe", "name": "X"} for n in ("gone", "a", "b"))
+        import chira_ui_library
+        with mock.patch.object(chira_ui_library.QInputDialog, "getItem",
+                               lambda parent, title, text, items, *rest: (items[1], True)):
+            self.assertIs(self.w.pick_keep(gone, [one, two]), two)
+
+    def test_the_copies_menu_does_not_pile_up(self):
+        a, _b = self.two_copies()
+        menu = self.copies_menu(a)
+        for _ in range(4):
+            self.w.fill_copies_menu(menu, a)
+        app.sendPostedEvents(None, v2.QEvent.DeferredDelete if hasattr(v2, "QEvent") else 52)
+        self.assertEqual(len(menu.findChildren(v2.QMenu)), 1)
+
+    def test_the_saves_of_the_removed_copy_are_copied_first(self):
+        a, b = self.two_copies()
+        folders = [Path(e["path"]).parent / "www" for e in (a, b)]
+        import shutil
+        for folder in folders:
+            (folder / "data").mkdir(parents=True)
+            self.addCleanup(shutil.rmtree, folder)
+        (folders[0] / "save").mkdir()
+        (folders[0] / "save" / "file1.rpgsave").write_text("mine")
+        self.assertTrue(self.w.carry_saves(a, b))
+        self.assertEqual((folders[1] / "save" / "file1.rpgsave").read_text(), "mine")
+        self.assertTrue((folders[0] / "save" / "file1.rpgsave").exists())
+
+    def test_games_steam_refused_are_fetched_again(self):
+        entry = self.w.library.get(GAME_A)
+        entry.update(cover_tried=time.time(), site_name_tried=time.time())
+        with mock.patch.object(self.w, "auto_covers") as fetch:
+            self.w.steam_again({entry["path"]: False, "/gone.exe": True})
+        fetch.assert_called_once_with([entry], force=False)
+        self.assertNotIn("cover_tried", entry)
+
+    def test_only_an_unchanged_guess_is_replaced_by_the_exact_cover(self):
+        entry = self.w.library.get(GAME_A)
+        import chira_library as lib
+        path, picture = entry["path"], lib.cover_path(entry["path"])
+        self.addCleanup(picture.unlink, missing_ok=True)
+        self.addCleanup(setattr, self.w, "cover_better", {})
+        for guess, picked, kept in (("u1", False, b"new"), ("u2", False, b"old"), ("u1", True, b"old")):
+            lib.atomic_write(picture, b"old")
+            entry.pop("cover_user_set", None)
+            entry["cover_guess"] = {"url": guess, "title": "x", "source": "Web (Bing)"}
+            if picked:
+                entry["cover_user_set"] = True
+            self.w.cover_better = {path: "u1"}
+            self.w.cover_about = set()
+            self.w.cover_stats = {"total": 1, "done": 0, "covers": 0, "tagged": 0, "wanted_covers": 1, "wanted_tags": 0}
+            self.w.cover_pending = {path: (entry, True, False, False)}
+            self.w.cover_one_done(path, (b"new", None, None, None, None, None))
+            self.assertEqual(picture.read_bytes(), kept, (guess, picked))
+
+    def test_closing_the_saves_question_removes_nothing(self):
+        import chira_ui_library as ul
+        a, b = self.two_copies()
+        with mock.patch.object(ul.savecarry, "plan", return_value=[(Path(a["path"]), Path(b["path"]), False)]), \
+                mock.patch.object(self.w, "ask_saves", return_value=None), \
+                mock.patch.object(ul.saveinstall, "install") as install:
+            self.assertFalse(self.w.carry_saves(a, b))
+        install.assert_not_called()
+
+    def test_esc_on_the_saves_question_is_not_dont_copy(self):
+        v2.ask.answer = None
+        self.addCleanup(setattr, v2.ask, "answer", True)
+        for button, expected in ((v2.QMessageBox.RejectRole, None), (v2.QMessageBox.DestructiveRole, False),
+                                 (v2.QMessageBox.AcceptRole, True)):
+            def press(box):
+                next(x for x in box.buttons() if box.buttonRole(x) == button).click()
+            with mock.patch.object(v2.QMessageBox, "exec", press):
+                self.assertIs(self.w.ask_saves("?"), expected)
+
+    def test_a_failed_removal_takes_the_copied_saves_back(self):
+        import chira_ui_library as ul
+        a, b = self.two_copies()
+
+        def carried(*_):
+            self.w.saves_copied = "/backup"
+            return True
+        with mock.patch.object(self.w, "carry_saves", carried), mock.patch.object(ul.saveinstall, "undo") as undo, \
+                mock.patch.object(self.w, "remove_entries", lambda entries, ask, before: before()):
+            self.assertFalse(self.w.remove_copy(a, [b]))
+        undo.assert_called_once_with("/backup")
+
+    def test_on_windows_other_programs_windows_do_not_count_as_the_games(self):
+        import chira_launch
+        import chira_win
+
+        class Now(chira_win.Running):
+            def __init__(self):
+                self.procs = {77: None, 5: None}
+
+            def get(self, folder, default=None):
+                return {77} if str(folder) == str(Path(GAME_A).parent) else set()
+        self.w.running, self.w.windowless = Now(), {}
+        self.addCleanup(setattr, self.w, "running", {})
+        path = str(GAME_A)
+        with mock.patch.object(chira_launch, "WINDOWS", True):
+            for shown in ({77, 5}, {5}):
+                with mock.patch.object(chira_launch.windows, "window_pids", return_value=shown):
+                    self.w.look_for_windows({path: 77})
+        self.assertEqual(self.w.windowless[path]["tally"], {})
+
+    def test_a_copy_whose_saves_cannot_be_copied_stays(self):
+        a, b = self.two_copies()
+        before = json.dumps([a, b], sort_keys=True)
+        with mock.patch.object(self.w, "carry_saves", return_value=False), \
+                mock.patch.object(self.w, "remove_entries",
+                                  lambda entries, ask, before: before() is False or self.fail("went on")):
+            self.assertFalse(self.w.remove_copy(a, [b], ask=True))
+        self.assertEqual(json.dumps([a, b], sort_keys=True), before)
+
+    def play(self, shown, seconds, start):
+        """Tracker ticks of 2 s with Alpha running as pid 77 and these window pids. Returns the clock after them."""
+        import chira_launch
+        cmd = {77: str(GAME_A).lower()}
+        for tick in range(seconds // 2):
+            start += 2
+            with mock.patch.object(chira_launch, "wine_cmdlines", return_value=cmd), \
+                    mock.patch.object(chira_launch.windows, "window_pids", return_value=shown), \
+                    mock.patch.object(chira_launch.time, "time", return_value=start):
+                self.w.running = {"/p": {77, 78}}
+                self.w.play_launch = None
+                self.w.track_play()
+        return start
+
+    def test_play_time_ends_when_the_window_closed(self):
+        entry = self.w.library.get(GAME_A)
+        now = self.play({78, 5}, 62, time.time())
+        self.assertEqual(entry["play_seconds"], 60)
+        now = self.play({5}, 100, now)
+        self.assertEqual(entry["play_seconds"], 160)                 # not sure yet
+        self.assertTrue(self.w.stray_chip.isHidden())
+        now = self.play({5}, 200, now)
+        self.assertAlmostEqual(entry["play_seconds"], 60, delta=3)
+        self.assertAlmostEqual(sum(entry["play_days"].values()), 60, delta=3)
+        self.assertFalse(self.w.stray_chip.isHidden())
+        now = self.play({78}, 20, now)                               # the window is back
+        self.assertAlmostEqual(entry["play_seconds"], 80, delta=5)
+        self.assertTrue(self.w.stray_chip.isHidden())
+
+    def test_a_game_never_seen_with_a_window_keeps_counting(self):
+        entry = self.w.library.get(GAME_A)
+        now = self.play({5}, 402, time.time())                       # Wayland, VR
+        self.assertEqual(entry["play_seconds"], 400)
+        self.play(None, 200, now)                                    # no way to tell
+        self.assertEqual(entry["play_seconds"], 600)
+
+    def test_not_the_same_game_from_the_menu(self):
+        a, b = self.two_copies()
+        self.copies_menu(a).actions()[-1].trigger()
+        self.assertEqual(self.w.copies_of(a), [])
+        self.assertTrue(self.w.hero_copies.isHidden())
 
     def test_not_the_same_game_is_remembered(self):
         self.w.library.get(GAME_A)["name"] = self.w.library.get(GAME_B)["name"] = "Same Name"
@@ -1044,6 +1284,7 @@ class LauncherFlows(unittest.TestCase):
         dialog.prepared(dialog.prepare("file", str(z)))
         self.assertFalse((tmp / "g" / "www" / "save" / "file1.rpgsave").exists())
         self.assertIn("this game is Unity", dialog.status.text())
+        self.assertFalse(dialog.go.isHidden())
         self.assertFalse(dialog.target_row.isHidden())
         dialog.close()
 
@@ -1085,42 +1326,6 @@ class LauncherFlows(unittest.TestCase):
         finally:
             chira_dialogs.open_private = real_open
             chira_dialogs.SaveInstallDialog.start = real_bridge
-
-    def test_a_cover_suggestion_is_used_or_dropped_by_the_user(self):
-        w = self.w
-        entry = w.library.get(GAME_A) or w.library.add(GAME_A)
-        found = {"url": "https://example.invalid/c.jpg", "title": "Alpha Remastered", "source": "VNDB"}
-        import chira_ui_library as uil
-        real = uil.SuggestedCoverDialog
-        answers = []
-
-        class Fake:
-            USE, NOT_THIS = real.USE, real.NOT_THIS
-
-            def __init__(self, *a):
-                self.data = b"\x89PNG-fake"
-
-            def exec(self):
-                return answers.pop(0)
-
-            def deleteLater(self):
-                pass
-        uil.SuggestedCoverDialog = Fake
-        saved = []
-        w.save_cover = lambda e, data: saved.append(data)
-        try:
-            entry["cover_suggestion"] = dict(found)
-            answers.append(Fake.NOT_THIS)
-            w.check_suggested_cover(entry)
-            self.assertNotIn("cover_suggestion", entry)
-            self.assertIn(found["url"], entry["cover_rejected"])          # never suggested again
-            entry["cover_suggestion"] = dict(found)
-            answers.append(Fake.USE)
-            w.check_suggested_cover(entry)
-            self.assertEqual(saved, [b"\x89PNG-fake"])
-            self.assertNotIn("cover_suggestion", entry)
-        finally:
-            uil.SuggestedCoverDialog = real
 
     def test_overview_shows_the_found_description_and_screenshots(self):
         w = self.w
@@ -1759,29 +1964,6 @@ class WindowBugs(unittest.TestCase):
         finally:
             v2.ocsetup.find, v2.P.data = find, saved
             v2.P.save()
-
-    def test_removing_and_accepting_covers_shows_at_once(self):
-        entry = self.w.library.get(GAME_A)
-        entry["cover_suggestion"] = {"source": "Steam", "id": "1", "url": "u", "title": "A"}
-
-        class Use:
-            USE, NOT_THIS = 1, 2
-            data = png_bytes_for_test()
-
-            def __init__(self, *a):
-                pass
-
-            def exec(self):
-                return 1
-
-            def deleteLater(self):
-                pass
-        module = __import__("chira_ui_library")
-        self.addCleanup(v2.lib.cover_path(entry["path"]).unlink, missing_ok=True)
-        with mock.patch.object(module, "SuggestedCoverDialog", Use), \
-                mock.patch.object(self.w, "update_library_entry") as shown:
-            self.w.check_suggested_cover(entry)
-        shown.assert_called_once_with(entry, ("cover",))
 
     def test_games_added_while_a_fetch_ends_are_fetched_next(self):
         entry = self.w.library.get(GAME_A)

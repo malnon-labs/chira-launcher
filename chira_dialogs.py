@@ -2,11 +2,13 @@
 from chira_i18n import QT_TR_NOOP, tr  # noqa: E402
 from chira_common import *  # noqa: F401,F403
 from PySide6.QtCore import QLocale, QRect, QStandardPaths
-from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QTreeWidget, QTreeWidgetItem
+from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QTreeWidget, QTreeWidgetItem, QWidgetAction
 from PySide6.QtGui import QKeySequence, QShortcut
 import html
 from PySide6.QtGui import QFontMetrics
 from chira_icons import icon, menu_icon, set_icon
+import chira_fixes as fixes
+import chira_forums as forums
 import chira_gemma as gemma
 import chira_le as le
 import chira_localai as localai
@@ -73,7 +75,16 @@ class CoverPicker(SearchDialog):
         self.names_menu.aboutToShow.connect(self.fill_names_menu)
         names.setMenu(self.names_menu)
         row.addWidget(self.query, 1)
+        self.main = parent if isinstance(getattr(parent, "profiles", None), dict) else None
+        ui = self.main.profiles.get("ui", {}) if self.main else {}
+        self.sites_off = set(ui.get("picker_sites_off", []))
+        self.sites_button = set_icon(QPushButton(), "globe")
+        self.sites_button.setToolTip(tr("Which sites this window searches (remembered). Settings → Library & web → Sites "
+                                        "searched switches a site off everywhere"))
+        self.sites_button.setMenu(self.build_sites_menu())
+        self.show_sites()
         row.addWidget(names)
+        row.addWidget(self.sites_button)
         row.addWidget(go)
         box.addLayout(row)
 
@@ -136,6 +147,35 @@ class CoverPicker(SearchDialog):
 
         self.search(first=True)
 
+    def build_sites_menu(self):
+        """A tick per site; the menu stays open while ticking, and a change searches again when it closes."""
+        menu = QMenu(self)
+        for site in filter(covers.allowed, covers.SITES):
+            box = QCheckBox(site)
+            box.setChecked(site not in self.sites_off)
+            box.setContentsMargins(8, 2, 12, 2)
+            box.toggled.connect(lambda on, site=site: (self.sites_off.discard if on else self.sites_off.add)(site))
+            action = QWidgetAction(menu)
+            action.setDefaultWidget(box)
+            menu.addAction(action)
+        menu.aboutToShow.connect(lambda: setattr(self, "sites_before", set(self.sites_off)))
+        menu.aboutToHide.connect(self.sites_chosen)
+        return menu
+
+    def show_sites(self):
+        sites = [site for site in covers.SITES if covers.allowed(site)]
+        on = sum(site not in self.sites_off for site in sites)
+        self.sites_button.setText(tr("Sites") if on == len(sites) else tr("Sites {on}/{count}").format(on=on, count=len(sites)))
+
+    def sites_chosen(self):
+        if self.sites_off == self.sites_before:
+            return
+        self.show_sites()
+        if self.main is not None:
+            self.main.profiles.setdefault("ui", {})["picker_sites_off"] = sorted(self.sites_off)
+            write_json(PROFILES_FILE, self.main.profiles)
+        self.search()
+
     def fill_names_menu(self):
         menu = self.names_menu
         menu.clear()
@@ -163,7 +203,7 @@ class CoverPicker(SearchDialog):
         self.grid.clear()
         self.status.setText(tr("Searching…"))
         queries = [self.query.text().strip()] if not first else lib.cover_queries(self.entry)
-        path = self.entry["path"]
+        path, sites_off = self.entry["path"], frozenset(self.sites_off)
 
         def deliver(function, *args):
             bridge().post(lambda: function(*args) if alive(self) else None)
@@ -173,7 +213,7 @@ class CoverPicker(SearchDialog):
 
         def work():
             count = 0
-            for candidate in covers.candidates(path, [q for q in queries if q], progress):
+            for candidate in covers.candidates(path, [q for q in queries if q], progress, off=sites_off):
                 if generation != self.generation or not self.is_open:
                     return
                 try:
@@ -1751,45 +1791,14 @@ class DuplicatesDialog(QDialog):
         gone = library.get(path)
         others = [library.get(e["path"]) for e in self.groups[n] if e["path"] != path]
         others = [e for e in others if e is not None]
-        if gone is None or not others:
-            return
-        keep = self.pick_keep(gone, others)
-        if keep is None:
-            return
-        self.launcher.save_notes()          # the notes being typed belong to the copy shown, before anything moves
-        before = (json.loads(json.dumps(keep)), json.loads(json.dumps(gone)))
-        self.launcher.remove_entries([gone], ask=ask, before=lambda: dupes.merge_into(keep, gone))
-        if library.get(path) is not None:                 # Keep pressed, or the history couldn't be written
-            keep.clear()
-            keep.update(before[0])
-            gone.clear()
-            gone.update(before[1])
-            return
-        after = {k: keep.get(k) for k in lib.KEPT_FIELDS}
-        library.undo = [dict(gone, merged_into={"path": keep["path"], "before": before[0], "gone": before[1],
-                                                "after": json.loads(json.dumps(after))})]
-        library.save()
-        self.launcher.reload_review()        # the kept copy may be the game shown: its notes editor takes the merge
-        self.launcher.set_status(tr("{gone} removed; its play time, rating and notes are now on {keep}").format(
-            gone=gone["name"], keep=keep["name"]), "ok")
-        self.fill()
-
-    def pick_keep(self, gone, others):
-        """The copy that takes over what gone had: the only other one, or the user's pick among several."""
-        if len(others) == 1:
-            return others[0]
-        names = [f"{e['name']}  —  {short_path(Path(e['path']).parent)}" for e in others]
-        name, ok = QInputDialog.getItem(self, tr("Find duplicate games"),
-                                        tr("Which copy keeps the rating, notes and play time of {name}?"
-                                           ).format(name=gone["name"]), names, 0, False)
-        return others[names.index(name)] if ok and name in names else None
+        if gone is not None and others and self.launcher.remove_copy(gone, others, ask=ask):
+            self.fill()
 
     def dismiss_selected(self):
         n, _ = self.selected()
         if n is None:
             return
-        self.dismissed().append(dupes.group_key(self.groups[n]))
-        write_json(PROFILES_FILE, self.launcher.profiles)
+        self.launcher.not_the_same_game(self.groups[n])
         self.fill()
 
 
@@ -1928,7 +1937,7 @@ class DiagnoseDialog(SearchDialog):
         self.context = context
         self.options = options
         self.game_running = game_running
-        self.fix_list, self.fix_before = [], None
+        self.fix_list, self.fix_before, self.own_fixes = [], None, []
         self.ui = ui if ui is not None else {}
         self.game_log = Path(game_log)
         self.proc = None
@@ -1992,7 +2001,15 @@ class DiagnoseDialog(SearchDialog):
         self.tick = QTimer(self)
         self.tick.timeout.connect(self.ai_tick)
 
-        box.addWidget(QLabel(tr("Error lines from the logs (pick one, edit the search, then search):")))
+        row = QHBoxLayout()
+        row.addWidget(QLabel(tr("Error lines from the logs (pick one, edit the search, then search):")), 1)
+        self.fixed_button = set_icon(set_role(QPushButton(tr("This fixed it…")), "secondary"), "check")
+        self.fixed_button.setToolTip(tr("Write down what solved an error. When a similar one shows up in any game, Chira shows "
+                                        "it here. It stays on your PC."))
+        self.fixed_button.clicked.connect(self.fixed_it)
+        self.fixed_button.setEnabled(False)
+        row.addWidget(self.fixed_button)
+        box.addLayout(row)
         self.errors = QListWidget()
         self.errors.currentItemChanged.connect(self.pick)
         self.errors.itemDoubleClicked.connect(lambda _: self.search(self.SEARCH[0][1]))
@@ -2118,6 +2135,65 @@ class DiagnoseDialog(SearchDialog):
     def summary_link(self, url):
         if url.scheme() == "fix" and url.path().isdigit() and int(url.path()) < len(self.fix_list):
             self.apply_fix(self.fix_list[int(url.path())])
+        elif url.scheme() == "forget" and url.path().isdigit() and int(url.path()) < len(self.own_fixes):
+            fixes.forget(self.own_fixes[int(url.path())])
+            self.show_result(self.result)
+
+    def fixed_it(self):
+        """Note what solved an error: one of those shown now or, when the game works again, the last time."""
+        before = fixes.last(self.exe)
+        now = fixes.error_lines(self.result) if self.result else []
+        lines = list(dict.fromkeys([*(before.get("lines") or []), *now]))[:20]
+        if not lines:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("This fixed it"))
+        box = QVBoxLayout(dialog)
+        box.addWidget(QLabel(tr("Which error?")))
+        which = QComboBox()
+        which.addItems(lines)
+        which.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        which.setMinimumWidth(460)
+        for i, line in enumerate(lines):
+            which.setItemData(i, line, Qt.ToolTipRole)
+        picked = self.errors.currentItem()
+        first = (before.get("lines") or now)[0]
+        if picked is not None and (self.errors.currentRow() > 0 or first in now):      # row 0 is picked by itself, also after a good run
+            keys = [fixes.key(line) for line in lines]
+            key = fixes.key(picked.data(Qt.UserRole))
+            which.setCurrentIndex(keys.index(key) if key in keys else 0)
+        box.addWidget(which)
+        box.addWidget(QLabel(tr("What solved it? (a launch option, or in your own words)")))
+        what = QLineEdit(before.get("fix") or "")
+        what.setMaxLength(500)
+        box.addWidget(what)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        save = set_role(buttons.button(QDialogButtonBox.Save), "primary")
+        save.setEnabled(bool(what.text().strip()))
+        what.textChanged.connect(lambda text: save.setEnabled(bool(text.strip())))
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        box.addWidget(buttons)
+        if dialog.exec() == QDialog.Accepted and what.text().strip():
+            fixes.add(self.exe, self.name, which.currentText(), what.text().strip())
+            self.show_result(self.result)
+        dialog.deleteLater()
+
+    def own_fixes_html(self, apply):
+        """What solved a similar error before, in the user's words."""
+        self.own_fixes = fixes.matching(self.result)
+        if not self.own_fixes:
+            return ""
+        head, forget = tr("This helped you before"), tr("Forget")
+        parts = [f"<h3 style='color:{theme.color('accent')}'>{html_escape(head)}</h3>"]
+        for i, rule in enumerate(self.own_fixes):
+            text = rule["text"]
+            quoted = text if diag.fixes(text) else f"'{text}'"            # a bare launch option can be applied too
+            where = tr("{game}, {date}").format(game=rule.get("game", "?"), date=rule.get("date", "?"))
+            parts.append(f"<p><b>{html_escape(text)}</b><br>" + self.fix_links(quoted, apply)
+                         + f"<span style='color:#888'>{html_escape(where)}: {html_escape(rule['line'][:160])}</span> "
+                         f"<a href='forget:{i}'>{html_escape(forget)}</a></p>")
+        return "".join(parts)
 
     def apply_fix(self, fix):
         """Put fix into the game's launch options (Relaunch with Proton log tries it); Undo puts the old back."""
@@ -2133,12 +2209,14 @@ class DiagnoseDialog(SearchDialog):
         if self.fix_before is None:
             self.fix_before = before
         put(after)
+        fixes.remember(self.exe, self.result, fix)
         self.fix_label.setText(tr("Launch options are now: {options}").format(options=after))
         self.fix_row.show()
 
     def undo_fix(self):
         if self.fix_before is not None:
             self.options[1](self.fix_before)
+            fixes.remember(self.exe, self.result, "")
             self.fix_before = None
         self.fix_row.hide()
 
@@ -2149,6 +2227,8 @@ class DiagnoseDialog(SearchDialog):
             failed = tr("Diagnosis failed:")
             self.summary.setHtml(f"<b>{failed}</b> {html_escape(str(result))}")
             return
+        if result is not self.result:              # only drawn again after a note: that error is settled
+            fixes.remember(self.exe, result)
         self.result = result
         colors = {"known": theme.color("danger_text"), "possible": theme.color("warning_text")}
         parts = []
@@ -2158,6 +2238,8 @@ class DiagnoseDialog(SearchDialog):
         words = {"known": tr("known"), "possible": tr("possible")}
         apply = tr("Apply")
         self.fix_list = []
+        self.fixed_button.setEnabled(bool(fixes.last(self.exe) or fixes.error_lines(result)))
+        parts.append(self.own_fixes_html(apply))
         if result["findings"]:
             parts.append(
                 f"<h3>{likely} <span style='font-size:small;font-weight:normal;color:#888'>"
@@ -2590,9 +2672,9 @@ class SaveFinder(SearchDialog):
         self.query = QLineEdit()
         self.query.setPlaceholderText(tr("Automatic: RJ code, Japanese title, name — or type your own search"))
         self.query.setClearButtonEnabled(True)
-        self.query.returnPressed.connect(self.search)
+        self.query.returnPressed.connect(lambda: self.search())
         go = set_icon(set_role(QPushButton(tr("Search")), "primary"), "search")
-        go.clicked.connect(self.search)
+        go.clicked.connect(lambda: self.search())
         row.addWidget(self.query, 1)
         row.addWidget(go)
         box.addLayout(row)
@@ -2619,6 +2701,8 @@ class SaveFinder(SearchDialog):
         self.web_menu = more_menu.addMenu(tr("Search in browser"))
         self.web_menu.aboutToShow.connect(self.fill_web_menu)      # built from the current search text
         more_menu.addSeparator()
+        if covers.NSFW and hasattr(parent, "open_forums"):
+            more_menu.addAction(tr("Look in the game's forum thread…"), lambda: parent.open_forums(entry, "saves", forum=True))
         more_menu.addAction(tr("Install a save file I already have…"), self.install_file)
         more_menu.addAction(tr("Install a folder of save files…"), self.install_folder)
         more_menu.addSeparator()
@@ -2668,19 +2752,24 @@ class SaveFinder(SearchDialog):
         """Search engine for this window's browser searches (the default stays in Settings → Library)."""
         self.engine_name = name
 
-    def search(self):
+    def search(self, again=None):
+        """again: an earlier answer's sites that didn't answer; what was found stays."""
         self.generation += 1
         gen = self.generation
         typed = self.query.text().strip() or None
-        self.list.clear()
-        self.status.setText(tr("Searching…"))
+        if again is None:
+            self.list.clear()
+            self.tries, self.typed, self.refused = 0, typed, []
+            self.get_button.setEnabled(False)
+            self.status.setText(tr("Searching…"))
+        typed = self.typed
 
         def progress(text):
             bridge().post(lambda: alive(self) and gen == self.generation and self.status.setText(text))
 
         def work():
             try:
-                return saves.search(self.entry, typed, progress)
+                return saves.search(self.entry, typed, progress, again, is_open=lambda: gen == self.generation)
             except Exception as error:
                 return error
 
@@ -2692,12 +2781,15 @@ class SaveFinder(SearchDialog):
         if isinstance(result, Exception):
             self.status.setText(tr("Search failed: {result}").format(result=result))
             return
+        shown = {self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())}
         for h in result["hits"]:
+            if h["url"] in shown:
+                continue
             item = QListWidgetItem(f"{h['site']} · {h['date'] or '?'}   —   {h['title']}")
             item.setData(Qt.UserRole, h["url"])
             item.setToolTip(h["url"])
             self.list.addItem(item)
-        if self.list.count():
+        if self.list.count() and self.list.currentRow() < 0:
             self.list.setCurrentRow(0)
         self.get_button.setEnabled(bool(self.list.count()))
         searched = ", ".join(result["queries"][:4]) or tr("(nothing to search for)")
@@ -2705,8 +2797,16 @@ class SaveFinder(SearchDialog):
                 ).format(count=self.list.count(), searched=searched) if self.list.count()
                 else tr("Nothing found for: {searched}. Try another name above, or ⋯ → Search in browser."
                      ).format(searched=searched))
-        if result["errors"]:
-            text += tr("\nNot reachable: ") + "; ".join(e.split(":")[0] for e in result["errors"])
+        errors = self.refused + result["errors"]
+        self.refused += result.get("final", [])
+        if errors:
+            text += tr("\nNot reachable: ") + "; ".join(dict.fromkeys(e.split(":")[0] for e in errors))
+        if result.get("again"):                    # until they answer or the window closes, less and less often
+            wait = max(saves.RETRY[min(self.tries, len(saves.RETRY) - 1)], result["wait"])
+            self.tries += 1
+            text += "\n" + tr("{sites} did not answer: trying again in {seconds} s").format(
+                sites=", ".join(dict.fromkeys(site for site, _ in result["again"])), seconds=wait)
+            QTimer.singleShot(wait * 1000, self, lambda: gen == self.generation and self.search(result["again"]))
         self.status.setText(text)
 
     def open_item(self, item):
@@ -3090,6 +3190,9 @@ class AboutPagePicker(SearchDialog):
                 self.status.setText(tr("Chira can't read that page. It takes {PAGE_SITES} game pages."
                                     ).format(PAGE_SITES=covers.PAGE_SITES))
                 return
+            if page["source"] != "Web page" and not covers.allowed(page["source"]):
+                self.status.setText(tr("{source} is switched off in Settings → Library & web.").format(source=page["source"]))
+                return
             self.page = page
             self.accept()
         bridge().run(lambda: covers.page_from_link(link), done)
@@ -3158,67 +3261,6 @@ class ScreenshotViewer(QDialog):
         self.fit()
 
 
-class SuggestedCoverDialog(QDialog):
-    """A close-but-not-exact title match: the cover, the site's title and the game's name side by side, and
-    the user decides. exec() returns USE, NOT_THIS or 0 (Later); .data holds the downloaded image."""
-    USE, NOT_THIS = 1, 2
-
-    def __init__(self, parent, entry, found):
-        super().__init__(parent)
-        self.setWindowTitle(tr("Suggested cover — {name}").format(name=entry['name']))
-        self.data = None
-        self.is_open = True
-        box = QVBoxLayout(self)
-        text = QLabel(tr("<b>{escape}</b> has no exact match. A close one on "
-                         "{escape2}:<br>“{escape3}”<br><br>Is this the game?"
-                      ).format(escape=html.escape(entry['name']), escape2=html.escape(found['source']), escape3=html.escape(found['title'])))
-        text.setWordWrap(True)
-        box.addWidget(text)
-        self.image = QLabel(tr("Loading the image…"))
-        self.image.setAlignment(Qt.AlignCenter)
-        self.image.setMinimumSize(320, 240)
-        box.addWidget(self.image, 1)
-        buttons = QDialogButtonBox()
-        self.use = set_icon(set_role(buttons.addButton(tr("Use this cover"), QDialogButtonBox.AcceptRole), "primary"),
-                            "check")
-        self.use.setEnabled(False)
-        self.use.clicked.connect(lambda: self.done(self.USE))
-        no = set_icon(set_role(buttons.addButton(tr("Not this game"), QDialogButtonBox.DestructiveRole), "secondary"), "x")
-        no.setToolTip(tr("Drop it: this image is not suggested again for this game"))
-        no.clicked.connect(lambda: self.done(self.NOT_THIS))
-        if found.get("link"):
-            page = buttons.addButton(tr("Open its page"), QDialogButtonBox.ActionRole)
-            page.clicked.connect(lambda: open_private(found["link"]))
-        later = buttons.addButton(tr("Later"), QDialogButtonBox.RejectRole)
-        later.clicked.connect(self.reject)
-        box.addWidget(buttons)
-
-        def work():
-            try:
-                return covers.download(found["url"])
-            except Exception as error:
-                return error
-        bridge().run(work, self.loaded)
-
-    def loaded(self, result):
-        if not alive(self):
-            return
-        if isinstance(result, Exception) or not result:
-            self.image.setText(tr("The image could not be loaded ({value}).").format(value=result or 'empty'))
-            return
-        pm = QPixmap()
-        if not pm.loadFromData(result):
-            self.image.setText(tr("The site sent something that is not an image."))
-            return
-        self.data = result
-        self.image.setPixmap(pm.scaled(480, 360, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        self.use.setEnabled(True)
-
-    def done(self, result):
-        self.is_open = False
-        super().done(result)
-
-
 class SaveInstallDialog(QDialog):
     """Get a save (download it, or wait for the one downloaded in the browser), find where it goes, copy it in
     with a backup, and undo.
@@ -3231,8 +3273,9 @@ class SaveInstallDialog(QDialog):
     WATCH_LIMIT = 30 * 60           # seconds the Downloads folder is watched
 
     def __init__(self, parent, entry, source, appdata=None, auto=False, ui=None, save_ui=None,
-                 downloads=None):
+                 downloads=None, open_page=None):
         super().__init__(parent)
+        self.open_page = open_page or open_private          # (a forum's page may need the window the user is logged in to)
         self.setWindowTitle(tr("Install save — {name}").format(name=entry['name']))
         self.resize(640, 460)
         self.entry, self.appdata = entry, appdata
@@ -3299,10 +3342,15 @@ class SaveInstallDialog(QDialog):
         self.watch_before, self.watch_sizes, self.watch_started = {}, {}, 0.0
         kind, value = source
         self.source_url = value if kind == "url" else None
-        self.browser_button.clicked.connect(lambda: open_private(self.source_url))
+        self.browser_button.clicked.connect(lambda: self.open_page(self.source_url))
         if auto:
-            self.target_row.hide()          # shown only when the folder needs the user
+            self.ask_user(False)            # shown only when the folder needs the user
         self.start(kind, value)
+
+    def ask_user(self, on):
+        """The folder choice and Install: only while there is something to choose and to install."""
+        self.target_row.setVisible(on)
+        self.go.setVisible(on)
 
     def start(self, kind, value):
         self.status.setText(tr("Downloading…") if kind == "url" else tr("Unpacking…"))
@@ -3329,7 +3377,15 @@ class SaveInstallDialog(QDialog):
         if kind == "folder":
             root = Path(value)
         else:
-            archive = Path(value) if kind == "file" else sv.download(value, work, progress)
+            if kind == "file":
+                archive = Path(value)
+            elif forums.is_attachment(value):
+                try:
+                    archive = forums.download(value, work)
+                except forums.LoginNeeded as error:
+                    raise sv.NeedsBrowser(tr("{name} wants a login for this file.").format(name=error)) from error
+            else:
+                archive = sv.download(value, work, progress)
             progress(tr("Unpacking…"))
             root = sv.unpack(archive, work / "unpacked")
         self.unpack_root = root
@@ -3345,7 +3401,7 @@ class SaveInstallDialog(QDialog):
     # -- the browser route: watch Downloads for the save the user gets there --
 
     def wait_for_browser(self, reason):
-        open_private(self.source_url)
+        self.open_page(self.source_url)
         self.watch_before = sv.snapshot(self.downloads)
         self.watch_sizes = {}
         self.watch_started = time.monotonic()
@@ -3443,10 +3499,10 @@ class SaveInstallDialog(QDialog):
         if not self.auto:
             return
         if unsure or not self.go.isEnabled():
-            self.target_row.show()          # the user has to look: a prefix not made yet, or no clear folder
+            self.ask_user(True)             # the user has to look: a prefix not made yet, or no clear folder
             return
         if self.ui.get("save_install_ask", True) and not self.confirm(choices[0]):
-            self.target_row.show()
+            self.ask_user(True)
             return
         self.do_install()
 
@@ -3526,14 +3582,19 @@ class SaveInstallDialog(QDialog):
             self.backup = sv.install(items, DATA_DIR / "save-backups", self.entry["name"])
         except sv.NotRestored as error:
             self.backup = error.backup             # the way back is saved: offer it, and no second install
-            self.go.setEnabled(False)
+            self.ask_user(False)
             self.undo_button.setEnabled(True)
             self.status.setText(tr("Copy failed: {error}").format(error=error))
             return
         except OSError as error:
+            self.ask_user(True)                    # e.g. another folder
             self.status.setText(tr("Copy failed, nothing was changed: {error}").format(error=error))
             return
-        self.go.setEnabled(False)
+        self.ask_user(False)
+        self.list.clear()                          # what was done, no longer what will be
+        for _src, dest, exists in items:
+            shown = str(dest.relative_to(folder)) if dest.is_relative_to(folder) else dest.name
+            self.list.addItem(f"{shown}   —   " + (tr("replaced (the old file is backed up)") if exists else tr("new file")))
         self.undo_button.setEnabled(self.backup is not None)
         self.installed_to = folder
         self.folder_button.show()
@@ -3553,8 +3614,8 @@ class SaveInstallDialog(QDialog):
         self.undo_button.setEnabled(False)
         self.folder_button.hide()
         self.backup = None
-        self.go.setEnabled(True)
-        self.target_row.show()          # after an undo the user may want another folder
+        self.show_plan()
+        self.ask_user(True)             # after an undo the user may want another folder
         self.status.setText(tr("Undone: {count} file(s) put back as they were.").format(count=count))
 
     def done(self, result):

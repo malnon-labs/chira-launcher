@@ -2,6 +2,7 @@
 name (the "Moonlit Shrine" case), and sites switched off in Settings are not asked."""
 import struct
 import unittest
+from unittest import mock
 import zlib
 
 from _env import HOME  # noqa: F401  (throwaway HOME first)
@@ -95,6 +96,62 @@ class BareTitles(unittest.TestCase):
             self.assertEqual(covers.bare_title(title), bare)
 
 
+class Steam(unittest.TestCase):
+
+    def setUp(self):
+        covers.STEAM_KEPT.clear()
+        covers.STEAM_REFUSED[0] = None
+        self.addCleanup(covers.STEAM_KEPT.clear)
+        self.addCleanup(covers.STEAM_REFUSED.__setitem__, 0, None)
+        self.asked = []
+
+    def answer(self, url, *_):
+        self.asked.append(url)
+        if "storesearch" in url:
+            return {"items": [{"id": 70}, {"id": 71}]}
+        ident = url.split("appids=")[1].split("&")[0]
+        return {ident: {"success": True, "data": {"name": {"70": "Half-Life"}.get(ident, "Other"), "header_image": "https://s/h.jpg",
+                                                  "about_the_game": "Text", "genres": [{"description": "Action"}],
+                                                  "screenshots": [{"path_full": "https://s/1.jpg"}]}}}
+
+    def test_cover_tags_and_description_share_their_requests(self):
+        with mock.patch.object(covers, "_json", self.answer):
+            for _ in range(3):
+                app = covers.steam_search("Half-Life")[0]
+            self.assertEqual(covers.steam_genres(app["id"]), ["Action"])
+            self.assertEqual(covers.about_steam(app)["text"], "Text")
+        self.assertEqual(len(self.asked), 4)               # the search, two games, one Japanese title
+
+    def test_after_a_refusal_steam_is_left_alone_for_a_while(self):
+        import urllib.error
+        refuse = mock.Mock(side_effect=urllib.error.HTTPError("u", 403, "no", {}, None))
+        with mock.patch.object(covers, "_json", refuse):
+            with self.assertRaises(urllib.error.HTTPError):
+                covers.steam_search("Half-Life")
+            with self.assertRaises(covers.SteamBusy):
+                covers.steam_search("Portal")
+        self.assertEqual(refuse.call_count, 1)
+        self.assertGreater(covers.steam_wait(), 300)
+
+    def test_no_answer_counts_as_a_refusal(self):
+        with mock.patch.object(covers, "_json", return_value=None), self.assertRaises(covers.SteamBusy):
+            covers.steam_search("Half-Life")
+        self.assertGreater(covers.steam_wait(), 300)
+
+    def test_the_japanese_title_is_asked_for_a_romaji_name(self):
+        self.assertTrue(covers.romaji_like("Sakura no Mori"))
+        self.assertFalse(covers.romaji_like("Half-Life"))
+        self.assertFalse(covers.romaji_like("Moonlit Shrine"))
+
+    def test_an_itch_page_gives_text_and_pictures(self):
+        page = ('<meta name="description" content="A tiny game &amp; more"/><div class="formatted_description user_formatted">'
+                '<p><span></span></p></div><div class="screenshot_list"><a href="https://img.itch.zone/a/original/b.png">'
+                '<img src="https://img.itch.zone/small.png"></a></div>')
+        with mock.patch.object(covers, "_get", return_value=page.encode()):
+            about = covers.about_itch({"link": "https://x.itch.io/y"})
+        self.assertEqual((about["text"], about["shots"]), ("A tiny game & more", ["https://img.itch.zone/a/original/b.png"]))
+
+
 class Confident(unittest.TestCase):
     """The automatic fetch takes the Ryuugames post whose bare title is the game's name, not the sequel."""
 
@@ -119,6 +176,19 @@ class Confident(unittest.TestCase):
         found = covers.confident("/g/Moonlit Shrine/Game.exe", ["Moonlit Shrine"])
         self.assertEqual([c["url"] for c in found], [RYUU_POSTS[0]["url"]])
 
+    def test_a_steam_id_does_not_stop_the_other_sites_when_steam_refuses(self):
+        covers.gog_search = lambda q: [covers._cand("GOG", "Great Game", "https://g/x.png")]
+        with mock.patch.object(covers, "steam_app", side_effect=covers.SteamBusy()):
+            found = covers.confident("/g/RY-3700350 Great Game/g.exe", ["Great Game"])
+        self.assertEqual([c["source"] for c in found], ["GOG"])
+
+    def test_the_exe_names_namesake_is_only_a_guess(self):
+        covers.itch_search = lambda q: [covers._cand("itch.io", "lisa", "https://i/l.png")] if q == "LISA" else []
+        near = []
+        self.assertEqual(covers.confident("/g/x/LISA.exe", ["LISA The Painful", "LISA"], near), [])
+        self.assertEqual([c["title"] for _, c in near], ["lisa"])
+        self.assertEqual(len(covers.confident("/g/x/LISA.exe", ["LISA"])), 1)
+
     def test_switched_off_site_is_not_asked(self):
         covers.OFF.add("Ryuugames")
         asked = []
@@ -127,6 +197,41 @@ class Confident(unittest.TestCase):
         self.assertEqual(asked, [])
         self.assertFalse(covers.allowed("Ryuugames"))
         self.assertTrue(covers.allowed("Steam"))
+
+
+class PickerSites(unittest.TestCase):
+    """Find cover & name: the sites ticked in the window itself."""
+
+    def test_a_site_left_out_this_time_is_not_asked(self):
+        from unittest import mock
+        asked = []
+        sources = [(name, lambda q, name=name: asked.append(name) or [covers._cand(name, q, f"https://{name}/x.webp")])
+                   for name in ("Steam", "GOG")]
+        with mock.patch.object(covers, "NAME_SOURCES", sources), mock.patch.object(covers, "JA_SOURCES", []):
+            found = list(covers.candidates("/g/Moonlit Shrine/Game.exe", ["Moonlit Shrine"], off={"Steam", "Web (Bing)"}))
+        self.assertEqual((asked, [c["source"] for c in found]), (["GOG"], ["GOG"]))
+
+    def test_the_choice_is_remembered_and_searches_again(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QApplication, QCheckBox, QWidget
+        QApplication.instance() or QApplication([])
+        import chira_dialogs as dialogs
+        main = QWidget()
+        main.profiles, main.library = {"ui": {}}, SimpleNamespace(cover=lambda path: None)
+        with mock.patch.object(dialogs.CoverPicker, "search") as search, mock.patch.object(dialogs, "write_json"):
+            picker = dialogs.CoverPicker(main, {"path": "/g/Game.exe", "name": "Moonlit Shrine"})
+            menu = picker.sites_button.menu()
+            menu.aboutToShow.emit()
+            next(b for b in menu.findChildren(QCheckBox) if b.text() == "Steam").setChecked(False)
+            search.reset_mock()
+            menu.aboutToHide.emit()
+            search.assert_called_once()
+        self.assertEqual(main.profiles["ui"]["picker_sites_off"], ["Steam"])
+        self.assertIn("/", picker.sites_button.text())
+        picker.deleteLater()
+        QApplication.sendPostedEvents(picker, QEvent.DeferredDelete)       # now, while its parent `main` still lives
 
 
 class SitesDialogAdult(unittest.TestCase):

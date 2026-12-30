@@ -1,6 +1,8 @@
 """Launching games and tools, play tracking, Stop, Diagnose, prefix installs and the tool buttons."""
 from chira_i18n import tr  # noqa: E402
 from chira_common import *  # noqa: F401,F403
+import chira_windows as windows
+from chira_ui_forums import ForumDialog, ForumLoginsDialog
 from chira_dialogs import *  # noqa: F401,F403
 from chira_icons import menu_icon, set_icon
 
@@ -421,6 +423,22 @@ class LaunchMixin:
                                           lambda skip, scope=job.scope: self.begin_save_job(skip, scope))
         self.save_dialog.show()
 
+    def open_forums(self, entry=None, kind="saves", forum=False):
+        """Steam guides, PCGamingWiki or the game's thread on a forum: saves, guides, fixes, translations and mods."""
+        entry = entry or self.review_entry(create=True)
+        if entry is None:
+            return
+        ui = self.profiles.setdefault("ui", {})
+        dialog = ForumDialog(self, entry, self.game_appdata(entry), kind, ui=ui, forum=forum,
+                             save_ui=lambda: write_json(PROFILES_FILE, self.profiles))
+        dialog.exec()
+        dialog.deleteLater()
+
+    def forum_logins(self):
+        dialog = ForumLoginsDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
     def find_saves(self, entry=None):
         """Find save game window for a library game (the selected game when entry is None)."""
         if entry is None:
@@ -522,15 +540,16 @@ class LaunchMixin:
         names = {}
         for e in games:
             names.setdefault(Path(e["path"]).name.lower(), []).append(e)
-        up = set()
+        up, seen_as = set(), {}                # seen_as: {exe path: a process of that game}
         for e in games:
             path = e["path"].lower().replace("\\", "/") if WINDOWS else e["path"].lower()
             name = Path(e["path"]).name.lower()
             # on Windows the program's whole path is known: a same-named program elsewhere is another one
             unique = not WINDOWS and len(names[name]) == 1 and name not in ("game.exe", "launcher.exe")
-            for cmd in cmds.values():
+            for pid, cmd in cmds.items():
                 if path in cmd or unique and ("/" + name) in cmd:
                     up.add(e["path"])
+                    seen_as[e["path"]] = pid
                     break
         session = getattr(self, "play_launch", None)
         if session and session["path"] not in up:
@@ -541,10 +560,12 @@ class LaunchMixin:
                      and (started_after is None or (process_start(p) or 0) >= started_after)]
             if fresh:
                 up.add(session["path"])
+                seen_as[session["path"]] = fresh[0]
                 session["seen"] = True
             elif session.get("seen") or now - session["t"] > 60:
                 self.play_launch = None
         changed = False
+        self.look_for_windows(seen_as)
         for path in up:
             entry = self.library.games.get(path) or self.library.get(path)
             if entry is None:
@@ -555,16 +576,19 @@ class LaunchMixin:
                 entry["last_played"] = now
                 entry.setdefault("first_played", now)
                 changed = True
-            else:
+            elif not self.windowless.get(path, {}).get("stray"):
                 step = min(now - last, 10)
                 entry["play_seconds"] = (entry.get("play_seconds") or 0) + step
                 day = datetime.fromtimestamp(now).date().isoformat()
                 days = entry.setdefault("play_days", {})
                 days[day] = round(days.get(day, 0) + step, 1)
+                changed |= self.count_windowless(entry, day, step)
             self.play_now[path] = now
         ended = [p for p in self.play_now if p not in up]
         for path in ended:
             del self.play_now[path]
+            self.windowless.pop(path, None)
+        self.update_stray_chip()
         if changed or ended or (self.play_now and now - self.play_saved > 60):
             self.library.save()
             self.play_saved = now
@@ -572,6 +596,62 @@ class LaunchMixin:
                 self.refresh_library()
             if changed:
                 self.fill_game_combo_keep()        # the dropdown is ordered by last played
+
+    # -- games whose window is gone while the process stays (Alt+F4 can do that) --
+
+    STRAY_AFTER = 180              # seconds of play time without a window
+
+    def look_for_windows(self, seen_as):
+        """Keep self.windowless: {exe path: {"tally": {day: seconds counted since its window went}, "stray": bool}}.
+        Only for a game whose window was seen before: one drawn straight on Wayland, in VR or in Gamescope may never
+        show one here, and two games sharing a prefix can't be told apart."""
+        if not seen_as:
+            return
+        shown = windows.window_pids()
+        for path, pid in seen_as.items():
+            state = self.windowless.get(path)
+            if WINDOWS:                    # asked by the game's folder; its values are everything on the PC
+                family = set(self.running.get(Path(path).parent, ())) | {pid}
+            else:
+                family = next((pids for pids in self.running.values() if pid in pids), {pid})
+            alone = sum(1 for other in seen_as.values() if other in family) == 1
+            if shown is None or not alone:
+                if state and not state["stray"]:
+                    del self.windowless[path]
+            elif shown & set(family):
+                self.windowless[path] = {"tally": None, "stray": False}         # it has a window
+            elif state and state["tally"] is None:
+                state["tally"] = {}                                             # it had one until now
+
+    def count_windowless(self, entry, day, step):
+        """Play time just counted for a game without its window: after STRAY_AFTER it is all taken back. True then."""
+        state = self.windowless.get(entry["path"])
+        if not state or state["tally"] is None:
+            return False
+        tally = state["tally"]
+        tally[day] = tally.get(day, 0) + step
+        if sum(tally.values()) < self.STRAY_AFTER:
+            return False
+        state["stray"] = True
+        entry["play_seconds"] = max(0, entry["play_seconds"] - sum(tally.values()))
+        for when, seconds in tally.items():
+            entry["play_days"][when] = round(max(0, entry["play_days"].get(when, 0) - seconds), 1)
+        self.set_status(tr("{name} has no window any more but is still running: its play time stopped when the window "
+                           "closed").format(name=entry["name"]), "warn")
+        return True
+
+    def update_stray_chip(self):
+        """The clickable "Stop …" by the status line while a game runs on without a window."""
+        strays = [p for p, state in self.windowless.items() if state["stray"] and self.library.get(p)]
+        self.stray_game = strays[0] if strays else None
+        if strays:
+            self.stray_chip.setText(tr("Stop {name}").format(name=self.library.get(strays[0])["name"].replace("&", "&&")))
+        self.stray_chip.setVisible(bool(strays))
+
+    def stop_stray(self):
+        if self.stray_game:
+            self.open_game_page(self.stray_game)
+            self.stop_game()
 
     def started_since(self, pids, t):
         """pids started after time t (seconds since the epoch), minus Wine/Proton helpers."""
@@ -1377,7 +1457,7 @@ class LaunchMixin:
         xunity = xunity_dir(unity_type == "il2cpp")
         missing = [k for k, d in ((f"{unity_type}-{arch}", package),
                                   ("xunity-il2cpp" if unity_type == "il2cpp" else "xunity-mono", xunity))
-                   if not d.is_dir()]
+                   if not d.is_dir() or core.package_too_old(k, d, game.parent)]
         if missing:
             unknown = [k for k in missing if k not in core.UNITY_PACKAGES]
             if unknown:
@@ -1396,7 +1476,7 @@ class LaunchMixin:
             def work():
                 try:
                     for k in missing:
-                        core.fetch_unity_package(k, P.unity_tools_dir, CACHE_DIR / "downloads")
+                        core.fetch_unity_package(k, P.unity_tools_dir, CACHE_DIR / "downloads", replace=True)
                     return None
                 except Exception as error:
                     return error

@@ -297,6 +297,24 @@ def close_windows(pids):
     user.EnumWindows(kind(each), None)
 
 
+def window_pids():
+    """The pids of the programs with a window on the desktop (minimised ones count)."""
+    user = ctypes.WinDLL("user32")
+    kind = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    user.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    found = set()
+
+    def each(window, _):
+        if user.IsWindowVisible(window):
+            pid = ctypes.c_uint32()
+            user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+            found.add(pid.value)
+        return 1
+    user.EnumWindows(kind(each), None)
+    return found
+
+
 def terminate(pids):
     """End the programs. Returns the pids Windows refused (they run as administrator)."""
     k = _kernel()

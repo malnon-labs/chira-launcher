@@ -68,6 +68,87 @@ class Dialog(unittest.TestCase):
         self.assertEqual(options[0], "PROTON_LOG=1 %command%")
         self.assertTrue(w.fix_row.isHidden())
 
+    def test_this_fixed_it_is_noted_and_shown_for_a_similar_error(self):
+        import tempfile
+        from pathlib import Path
+        line = "err:module:import_dll Library mfplat.dll (which is needed by game.exe) not found"
+        broken = {"findings": [], "notes": [], "logs": [], "loops": [], "errors": [],
+                  "events": [{"source": "Proton log", "line_no": 1, "line": line, "before": [], "after": []}]}
+        works = {**broken, "events": []}
+
+        def window(exe):
+            with mock.patch.object(d, "bridge"), mock.patch.object(d.ocsetup, "find", lambda: None):
+                w = d.DiagnoseDialog(None, HOME / exe, HOME / "pfx", "Alpha", "Unity", HOME / "g.log", ui={},
+                                     options=(lambda: "", lambda text: None))
+            self.addCleanup(w.deleteLater)
+            return w
+
+        def answer(dialog):
+            dialog.findChild(d.QLineEdit).setText("WINEDLLOVERRIDES=mfplat=n %command%")
+            return d.QDialog.Accepted
+        with mock.patch.object(d.fixes, "FILE", Path(tempfile.mkdtemp()) / "fixes.json"):
+            w = window("a.exe")
+            w.show_result(broken)
+            w = window("a.exe")                              # it works now: the log has no error any more
+            w.show_result(works)
+            self.assertTrue(w.fixed_button.isEnabled())
+            with mock.patch.object(d.QDialog, "exec", answer):
+                w.fixed_it()
+            w = window("c.exe")                              # noted while its error is still shown: settled all the same
+            w.show_result(broken)
+            with mock.patch.object(d.QDialog, "exec", answer):
+                w.fixed_it()
+            self.assertEqual(d.fixes.last(HOME / "c.exe"), {})
+            other = window("b.exe")
+            other.show_result(broken)
+            page = other.summary.toHtml()
+            self.assertIn("WINEDLLOVERRIDES", page)
+            self.assertIn("fix:0", page)
+            other.summary.anchorClicked.emit(QUrl("forget:0"))
+            self.assertNotIn("WINEDLLOVERRIDES", other.summary.toHtml())
+
+    def test_the_picked_error_is_the_one_asked_about(self):
+        import tempfile
+        from pathlib import Path
+        event = {"source": "Proton log", "line_no": 1, "line": "Unhandled page fault", "before": [], "after": []}
+        broken = {"findings": [], "notes": [], "logs": [], "loops": [], "events": [event],
+                  "errors": [{"clean": "Second error of the run", "line": "x", "source": "Proton log", "count": 1}]}
+        shown = []
+        with mock.patch.object(d.fixes, "FILE", Path(tempfile.mkdtemp()) / "fixes.json"), mock.patch.object(d, "bridge"), \
+                mock.patch.object(d.ocsetup, "find", lambda: None), mock.patch.object(
+                d.QDialog, "exec", lambda dialog: shown.append(dialog.findChild(d.QComboBox).currentText())):
+            w = d.DiagnoseDialog(None, HOME / "p.exe", HOME / "pfx", "Alpha", "Unity", HOME / "g.log", ui={})
+            self.addCleanup(w.deleteLater)
+            w.show_result(broken)
+            w.fixed_it()
+            w.errors.setCurrentRow(1)
+            w.fixed_it()
+        self.assertEqual(shown, ["Unhandled page fault", "Second error of the run"])
+
+    def test_the_save_window_asks_a_silent_site_again(self):
+        answers = [{"hits": [], "errors": ["Saves for Games: timed out"], "queries": ["Alpha"], "wait": 0,
+                    "again": [("Saves for Games", "Alpha")]},
+                   {"hits": [{"site": "Saves for Games", "date": "", "title": "Alpha save", "url": "u"}], "errors": [],
+                    "queries": ["Alpha"], "wait": 0, "again": []}]
+        asked, timers = [], []
+
+        class Now:
+            def run(self, work, done):
+                done(work())
+
+            def post(self, call):
+                call()
+        with mock.patch.object(d, "bridge", Now), mock.patch.object(
+                d.saves, "search", lambda e, q, p, only=None, is_open=None: asked.append(only) or answers.pop(0)), \
+                mock.patch.object(d.QTimer, "singleShot", lambda ms, _to, call: timers.append((ms, call))):
+            w = d.SaveFinder(None, {"name": "Alpha", "path": str(HOME / "a.exe")}, [])
+            self.addCleanup(w.deleteLater)
+            self.assertEqual((w.list.count(), timers[0][0]), (0, 5000))
+            timers[0][1]()
+        self.assertEqual(asked, [None, [("Saves for Games", "Alpha")]])
+        self.assertEqual(w.list.count(), 1)
+        self.assertTrue(w.get_button.isEnabled())
+
 
 if __name__ == "__main__":
     unittest.main()

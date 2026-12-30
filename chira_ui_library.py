@@ -8,6 +8,9 @@ from PySide6.QtCore import QPointF, QRect, QStandardPaths
 from PySide6.QtGui import QFontMetrics, QLinearGradient, QPainterPath, QPen
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 from chira_icons import menu_icon
+import chira_dupes as dupes
+import chira_savecarry as savecarry
+import chira_saveinstall as saveinstall
 import chira_search as search
 
 
@@ -637,8 +640,9 @@ class LibraryMixin:
                 badges.append((tr("Exe missing"), theme.color("danger")))
             if entry.get("hidden"):
                 badges.append((tr("Hidden"), "#8a8a8a"))
-            if entry.get("cover_suggestion") and not self.library.cover(entry["path"]):
-                badges.append((tr("Cover?"), theme.color("accent")))
+            copies = len(self.copies_of(entry))
+            if copies:
+                badges.append((tr("{count} copies").format(count=copies + 1), "#8a8a8a"))
             sub = [entry.get("engine", "?").split(" · ")[0]]
             if sort != "folder" and entry.get("group"):
                 sub.insert(0, entry["group"])
@@ -672,8 +676,8 @@ class LibraryMixin:
                 details.append("♥ " + ", ".join(liked[:3]))
             if disliked:
                 details.append("✕ " + ", ".join(disliked[:3]))
-            if entry.get("cover_suggestion") and not self.library.cover(entry["path"]):
-                details.append(tr("cover suggestion to check"))
+            if self.copies_of(entry):
+                details.append(tr("{count} copies").format(count=len(self.copies_of(entry)) + 1))
             if sort != "folder":
                 details.insert(0, entry.get("group", ""))
             label = f"{entry['name']}{missing}{hidden}\n" + " · ".join(details) + (f"   {tags}" if tags else "")
@@ -815,6 +819,7 @@ class LibraryMixin:
             self.update_game_cover()       # covers change through the library (fetch, picker, remove)
         if not hasattr(self, "tag_combo"):
             return
+        self.find_copies()
         if self.tag_combo.count() != len(self.all_tags()) + 2:
             self.fill_tag_combo()
         text = self.search_edit.text().strip().lower()
@@ -1362,7 +1367,8 @@ class LibraryMixin:
     def rederive_names(self):
         changed = False
         for entry in self.library.games.values():
-            if not entry.get("custom_name"):
+            # (a game on a disk that is not there can't show its title now: it keeps the name it has)
+            if not entry.get("custom_name") and (entry.get("site_name") or os.path.isfile(entry["path"])):
                 name = lib.entry_name(entry, self.group_dir(entry))
                 if name != entry["name"]:
                     entry["name"] = name
@@ -1580,10 +1586,12 @@ class LibraryMixin:
         menu.addAction(menu_icon("clock"), tr("Edit play time…"), lambda: self.edit_play_time(entry))
         menu.addAction(menu_icon("eye-off" if hide_all else "eye"), hide_text,
                        lambda: self.set_hidden([entry], hide_all))
+        if self.copies_of(entry):
+            self.fill_copies_menu(menu.addMenu(menu_icon("copy"), tr("{count} copies").format(
+                count=len(self.copies_of(entry)) + 1)), entry)
         menu.addSeparator()
         menu.addAction(menu_icon("image"), tr("Find cover && name…"), lambda: self.find_cover(entry))
-        if entry.get("cover_suggestion") and not self.library.cover(path):
-            menu.addAction(menu_icon("image"), tr("Suggested cover…"), lambda: self.check_suggested_cover(entry))
+        self.add_wrong_cover(menu, entry)
         if (entry.get("cover_page") or {}).get("link") and self.library.cover(path):
             menu.addAction(menu_icon("globe"), tr("Open the cover's page ↗"),
                            lambda: open_private(entry["cover_page"]["link"]))
@@ -1847,8 +1855,8 @@ class LibraryMixin:
             box.deleteLater()
             if not agreed:
                 return
-        if before is not None:
-            before()                       # (Find duplicate games: the merge, only once the user agreed)
+        if before is not None and before() is False:
+            return                         # (a copy of a game: its saves and history move first, once the user agreed)
         if not self.library.archive(entries):
             self.set_status(tr("Nothing removed: the history file can't be written"), "bad")
             return
@@ -1869,6 +1877,148 @@ class LibraryMixin:
                         ).format(count=len(entries), s='s' * (len(entries) > 1)), "ok")
         if delete:
             self.delete_game_files(entries)
+
+    # ------------------------------------------------------
+    # Copies of one game (chira_dupes): badge, game page, right-click
+    # ------------------------------------------------------
+
+    def find_copies(self):
+        """Who has copies, for the whole library: {path: [entries, itself included]} (about 10 ms for 180 games)."""
+        skip = self.profiles.get("ui", {}).get("not_duplicates", [])
+        self.copies = {e["path"]: group for group in dupes.groups(self.library.games.values(), skip) for e in group}
+
+    def copies_of(self, entry):
+        """The other entries that are the same game."""
+        return [e for e in getattr(self, "copies", {}).get(entry["path"], [])
+                if e["path"] != entry["path"] and self.library.get(e["path"]) is e]
+
+    def copy_label(self, entry):
+        version = dupes.version(entry)
+        folder = short_path(self.game_folder(entry))
+        parts = [tr("Version {version}").format(version=version) if version else "",
+                 folder if len(folder) <= 60 else folder[:28] + "…" + folder[-31:],
+                 duration_text(entry.get("play_seconds") or 0),
+                 "" if os.path.isfile(entry["path"]) else tr("⚠ exe missing")]
+        return "  ·  ".join(p for p in parts if p).replace("&", "&&")
+
+    def fill_copies_menu(self, menu, entry):
+        """Every copy (a click opens its page), then remove one, or say they are different games."""
+        for old in menu.findChildren(QMenu):
+            old.deleteLater()               # clear() leaves submenus behind
+        menu.clear()
+        others = self.copies_of(entry)
+        group = sorted([entry, *others], key=lambda e: e["path"].lower())
+        for e in group:
+            action = menu.addAction(self.copy_label(e), lambda e=e: self.open_game_page(e["path"]))
+            action.setCheckable(True)
+            action.setChecked(e is entry)
+            action.setToolTip(e["path"])
+            action.setEnabled(e is entry or os.path.isfile(e["path"]))
+        menu.addSeparator()
+        remove = menu.addMenu(menu_icon("trash"), tr("Remove a copy"))
+        for e in group:
+            remove.addAction(self.copy_label(e),
+                             lambda e=e: self.remove_copy(e, [x for x in group if x is not e], None if e is entry else entry))
+        menu.addAction(menu_icon("x"), tr("Not the same game"), lambda: self.not_the_same_game(group))
+
+    def not_the_same_game(self, group):
+        self.profiles.setdefault("ui", {}).setdefault("not_duplicates", []).append(dupes.group_key(group))
+        write_json(PROFILES_FILE, self.profiles)
+        self.refresh_library()
+        self.update_hero()
+
+    def remove_copy(self, gone, others, keep=None, ask=True):
+        """Remove one copy (the usual Remove question, with Delete the game files); its rating, notes, status, tags
+        and play time go to keep: given, the only other copy, or the user's pick. True when it was removed."""
+        keep = keep or self.pick_keep(gone, others)
+        if keep is None:
+            return False
+        self.save_notes()                   # the notes being typed belong to the copy shown, before anything moves
+        shown = bool(self.game) and str(self.game) == gone["path"]      # removing switches to some other game
+        copy = lambda data: json.loads(json.dumps(data))                 # noqa: E731
+        merged = {}
+
+        def merge():
+            """Once the user agreed: play time and covers may have changed while the question was open."""
+            if ask and not self.carry_saves(gone, keep):
+                return False
+            merged.update(path=keep["path"], before=copy(keep), gone=copy(gone))
+            dupes.merge_into(keep, gone)
+            merged["after"] = copy({k: keep.get(k) for k in lib.KEPT_FIELDS})
+        self.remove_entries([gone], ask=ask, before=merge)
+        if self.library.get(gone["path"]) is not None:    # Keep pressed, or the history couldn't be written
+            if merged:
+                for entry, old in ((keep, merged["before"]), (gone, merged["gone"])):
+                    entry.clear()
+                    entry.update(old)
+                if ask and self.saves_copied:
+                    try:
+                        saveinstall.undo(self.saves_copied)
+                    except (OSError, ValueError) as error:
+                        note_error(error, "saves of a copy")
+            return False
+        self.library.undo = [dict(gone, merged_into=merged)]
+        self.library.save()
+        if shown and os.path.isfile(keep["path"]):
+            self.select_game(keep["path"])
+        self.reload_review()                 # the kept copy may be the game shown: its notes editor takes the merge
+        self.update_hero()
+        self.set_status(tr("{gone} removed; its play time, rating and notes are now on {keep}").format(
+            gone=gone["name"], keep=keep["name"]), "ok")
+        return True
+
+    def carry_saves(self, gone, keep):
+        """Offer to copy the saves of the copy being removed to the one kept (what they replace is backed up).
+        False when copying failed or the question was closed: then nothing may be removed."""
+        self.saves_copied = None                 # the backup of what was replaced, to take the copying back
+        try:
+            items = savecarry.plan(gone, keep, self.game_appdata(gone), self.game_appdata(keep))
+            if not items:
+                return True
+            size = sum(source.stat().st_size for source, _, _ in items)
+            replaced = [dest for _, dest, exists in items if exists]
+            text = tr("{name} has {count} save files ({size} MB) that the copy you keep does not have, in:\n{folder}\n\n"
+                      "Copy them to the copy you keep?").format(
+                          name=gone["name"], count=len(items), size=f"{max(size / 1e6, 0.1):.1f}",
+                          folder="\n".join(sorted({short_path(source.parent) for source, _, _ in items})[:4]))
+            if replaced:
+                text += "\n\n" + tr("{count} files there are replaced; they are backed up first.").format(count=len(replaced))
+                if savecarry.newest(replaced) > savecarry.newest([source for source, _, exists in items if exists]):
+                    text += " " + tr("The saves of the copy you keep are newer.")
+            answer = self.ask_saves(text)
+            if answer is None:
+                return False
+            if answer:
+                self.saves_copied = saveinstall.install(items, DATA_DIR / "save-backups", keep["name"])
+        except OSError as error:
+            QMessageBox.warning(self, tr("Nothing was removed"),
+                                tr("The saves could not be copied, so both copies stay: {error}").format(error=error))
+            return False
+        return True
+
+    def ask_saves(self, text):
+        """True: copy, False: don't, None: Cancel, Esc or the window's X (the removal stops)."""
+        if ask.answer is not None:
+            return ask.answer
+        box = QMessageBox(QMessageBox.Question, tr("Copy the saves too?"), text, parent=self)
+        copy = set_role(box.addButton(tr("Copy the saves"), QMessageBox.AcceptRole), "primary")
+        leave = box.addButton(tr("Don't copy"), QMessageBox.DestructiveRole)
+        box.setEscapeButton(box.addButton(QMessageBox.Cancel))
+        box.setDefaultButton(copy)
+        box.exec()
+        clicked = box.clickedButton()
+        box.deleteLater()
+        return True if clicked is copy else False if clicked is leave else None
+
+    def pick_keep(self, gone, others):
+        """The copy that takes over what gone had: the only other one, or the user's pick among several."""
+        if len(others) == 1:
+            return others[0]
+        names = [f"{e['name']}  —  {short_path(e['path'])}" for e in others]     # with the exe: no two are alike
+        name, ok = QInputDialog.getItem(self, tr("Find duplicate games"),
+                                        tr("Which copy keeps the rating, notes and play time of {name}?"
+                                           ).format(name=gone["name"]), names, 0, False)
+        return others[names.index(name)] if ok and name in names else None
 
     def deletable_folder(self, entry):
         """The folder to trash for a removed game, or (None, reason) when that would take more than the game.
@@ -1985,12 +2135,15 @@ class LibraryMixin:
             self.set_status(tr("Could not save the cover: {error}").format(error=error), "bad")
             return
         entry["cover_user_set"] = True
+        entry.pop("cover_guess", None)
         self.library.save()
         self.update_game_cover()
 
     def remove_cover(self, entry):
         lib.cover_path(entry["path"]).unlink(missing_ok=True)
         entry["cover_user_set"] = True          # the background fetch must not put one back
+        if entry.pop("cover_guess", None):
+            entry.pop("cover_page", None)       # the page of another game: not for the description either
         self.library.save()
         self.update_library_entry(entry, ("cover",))
         self.update_game_cover()
@@ -2022,36 +2175,36 @@ class LibraryMixin:
         else:
             self.refresh_library()
 
-    def check_suggested_cover(self, entry):
-        """A near title match from the background fetch: show it, the user says whether it's this game."""
-        found = entry.get("cover_suggestion")
-        if not found:
+    def add_wrong_cover(self, menu, entry):
+        guess = entry.get("cover_guess")
+        if guess and self.library.cover(entry["path"]):
+            title = guess["title"] if len(guess["title"]) <= 40 else guess["title"][:39] + "…"
+            menu.addAction(menu_icon("x"), tr("Wrong cover (found as “{title}” on {source})").format(
+                title=title.replace("&", "&&"), source=guess["source"]), lambda: self.wrong_cover(entry))
+
+    def wrong_cover(self, entry):
+        """The guessed cover is of another game: never use that image again for this one, and look for the next."""
+        guess = entry.pop("cover_guess", None)
+        if not guess:
             return
-        dialog = SuggestedCoverDialog(self, entry, found)
-        answer = dialog.exec()
-        data = dialog.data
-        dialog.deleteLater()
-        if answer == SuggestedCoverDialog.USE and data:
-            entry.pop("cover_suggestion", None)
-            page = covers.page_of(found)
-            if page:
-                entry["cover_page"] = page
-            self.save_cover(entry, data)
-            self.update_library_entry(entry, ("cover",))
-            self.set_status(tr("Cover set from {source}").format(source=found['source']), "ok")
-        elif answer == SuggestedCoverDialog.NOT_THIS:
-            entry.pop("cover_suggestion", None)
-            rejected = entry.setdefault("cover_rejected", [])
-            if found["url"] not in rejected:
-                rejected.append(found["url"])          # never suggested again for this game
-            self.library.save()
-            self.update_library_entry(entry, ("cover",))
-            self.set_status(tr("Suggestion dropped: right-click → Find cover & name… to search yourself"), "info")
+        lib.cover_path(entry["path"]).unlink(missing_ok=True)
+        rejected = entry.setdefault("cover_rejected", [])
+        if guess["url"] not in rejected:
+            rejected.append(guess["url"])
+        entry.pop("cover_page", None)
+        entry.pop("cover_tried", None)
+        self.library.save()
+        self.update_library_entry(entry, ("cover",))
+        self.update_game_cover()
+        if entry["path"] in self.cover_pending or self.cover_job and self.cover_cancel.is_set():
+            self.cover_later = getattr(self, "cover_later", []) + [entry["path"]]     # when the running fetch ends
+        else:
+            self.auto_covers([entry], force=True)
 
     COVER_WORKERS = 5
 
     def auto_covers(self, entries=None, force=False):
-        """Background fetch of missing covers (exact matches only) and site tags.
+        """Background fetch of missing covers (an exact match, else the closest one as a guess) and site tags.
 
         Games tried in the last 3 days (covers) / 7 days (empty site tags) are
         skipped unless force=True. Requests made while a fetch runs are added
@@ -2070,8 +2223,10 @@ class LibraryMixin:
         for e in (entries or list(self.library.games.values())):
             if e is None or e["path"] in queued:
                 continue
-            want_cover = (not self.library.cover(e["path"])
-                          and (force or now - (e.get("cover_tried") or 0) > 3 * 86400))
+            want_cover = e["path"] in self.cover_better or (not self.library.cover(e["path"])
+                          and (force or now - (e.get("cover_tried") or 0) > 3 * 86400
+                               or not e.get("cover_user_set")
+                               and not (e.get("cover_suggestion") or {"tried": True}).get("tried")))
             want_tags = ("site_tags" not in e
                          or (not e["site_tags"] and (force or now - (e.get("site_tags_fetched") or 0) > 7 * 86400)))
             stale = (e.get("site_name") and (e.get("title_v") or 1) < TITLE_VERSION
@@ -2119,6 +2274,7 @@ class LibraryMixin:
             return
 
         self.cover_job = True
+        self.steam_missed = {}                  # {path: was its description wanted}: Steam refused meanwhile
         self.cover_accepting = True
         self.cover_cancel.clear()
         self.cover_stats = {"total": len(jobs), "done": 0, "covers": 0, "tagged": 0,
@@ -2129,7 +2285,8 @@ class LibraryMixin:
         use_cover_page = self.profiles.get("ui", {}).get("about_from_cover", True)
 
         def fetch_one(path, queries, want_cover, want_tags, want_name):
-            got_cover, tags, title, suggestion, page, about = False, None, None, None, None, None
+            got_cover, tags, title, guess, page, about = None, None, None, None, None, None
+            described = path in self.cover_about
             found, near = [], []
             try:
                 queries = lib.cover_queries(self.library.get(path) or {"path": path, "name": ""})
@@ -2148,26 +2305,27 @@ class LibraryMixin:
                     note_error(error)
                     title = None
             if want_cover:
-                for candidate in found:
-                    if self.cover_cancel.is_set():
-                        break
+                known = self.library.get(path) or {}
+                older = known.get("cover_suggestion")    # found by an older version, which asked first
+                if older and covers.allowed(older.get("source", "")):
+                    near.append((0, older))
+                got_cover, chosen, guessed = covers.pick_cover(found, near, known.get("cover_rejected", ()),
+                                                               self.cover_cancel.is_set)
+                if path in self.cover_better:
+                    if guessed:                  # it has a guess already
+                        got_cover = None
+                elif not got_cover and not known.get("cover_user_set") and not self.cover_cancel.is_set():
                     try:
-                        data = covers.download(candidate["url"])
+                        near = covers.web_guesses(queries)
                     except Exception as error:
                         note_error(error)
-                        continue
-                    if not data:
-                        continue
-                    got_cover = data             # written on the GUI thread (cover_one_done)
-                    page = covers.page_of(candidate)
-                    break
-                if not got_cover:                # the closest near title, for the user to confirm
-                    skip = set((self.library.get(path) or {}).get("cover_rejected", []))
-                    for _score, c in sorted(near, key=lambda n: -n[0]):
-                        if c["url"] not in skip and not covers.is_ad(c["url"]):
-                            suggestion = {"url": c["url"], "title": c["title"], "source": c["source"],
-                                          "link": covers.page_link(c), "id": c.get("id")}
-                            break
+                        near = []
+                    got_cover, chosen, guessed = covers.pick_cover([], near, known.get("cover_rejected", ()),
+                                                                   self.cover_cancel.is_set)
+                if got_cover:                    # written on the GUI thread (cover_one_done)
+                    page = covers.page_of(chosen)
+                    if guessed:
+                        guess = {"url": chosen["url"], "title": chosen["title"], "source": chosen["source"]}
             if want_tags and not self.cover_cancel.is_set():
                 try:
                     tags = covers.site_tags(path, queries)
@@ -2180,7 +2338,9 @@ class LibraryMixin:
                     about = lib.find_about(dict(entry or {"path": path, "name": ""}), use_cover_page)
                 except Exception as error:
                     note_error(error)
-            return got_cover, tags, title, suggestion, page, about
+            if covers.steam_wait() and covers.allowed("Steam"):
+                self.steam_missed[path] = described
+            return got_cover, tags, title, guess, page, about
 
         state = {"alive": self.COVER_WORKERS}
 
@@ -2223,7 +2383,7 @@ class LibraryMixin:
         if job is None:
             return
         entry, want_cover, want_tags, want_name = job
-        got_cover, tags, title, suggestion, page, about = result
+        got_cover, tags, title, guess, page, about = result
         if path in self.cover_about:
             self.cover_about.discard(path)
             if about is not None and lib.store_about(entry, *about):
@@ -2235,28 +2395,37 @@ class LibraryMixin:
                 self.cover_stats["no_description"] = self.cover_stats.get("no_description", 0) + 1
         if got_cover:
             # The user may have picked or removed a cover meanwhile: never overwrite their choice.
-            if self.library.cover(entry["path"]) or entry.get("cover_user_set"):
+            old = (entry.get("cover_guess") or {}).get("url")
+            better = not guess and old and self.cover_better.get(path) == old
+            if self.library.cover(entry["path"]) and not better or entry.get("cover_user_set"):
                 got_cover = False
             else:
                 try:
                     lib.atomic_write(lib.cover_path(entry["path"]), got_cover)
                     got_cover = True
+                    entry.pop("cover_guess", None)
+                    entry.pop("cover_page", None)
+                    if guess:
+                        entry["cover_guess"] = guess
                     if page:
                         entry["cover_page"] = page   # Open the cover's page; the Overview reads it first
                 except OSError as error:
                     note_error(error, "cover save")
                     got_cover = False
+        self.cover_better.pop(path, None)
         now = time.time()
         st = self.cover_stats
         st["done"] += 1
         if want_cover:
             entry["cover_tried"] = now
-            st["covers"] += got_cover
-            if got_cover or self.library.cover(entry["path"]):
-                entry.pop("cover_suggestion", None)
-            elif suggestion:
-                entry["cover_suggestion"] = suggestion
-                st["suggested"] = st.get("suggested", 0) + 1
+            st["covers"] += bool(got_cover)
+            st["guessed"] = st.get("guessed", 0) + bool(got_cover and guess)
+            older = entry.get("cover_suggestion")
+            if older and (self.library.cover(entry["path"]) or entry.get("cover_user_set")
+                          or older.get("url") in entry.get("cover_rejected", [])):
+                del entry["cover_suggestion"]
+            elif older:
+                older["tried"] = True            # offline, or its site is off: again with the normal retry
         if tags is not None:
             entry["site_tags"] = tags
             entry["site_tags_fetched"] = now
@@ -2288,7 +2457,7 @@ class LibraryMixin:
             self.fill_game_combo_keep()
         if tags or renamed:
             self.refresh_library()            # tags/names can change grouping, filters and sorting
-        elif got_cover or (want_cover and suggestion):
+        elif got_cover:
             self.update_library_entry(entry, ("cover",))
             if self.game and entry["path"] == str(self.game):
                 self.update_game_cover()
@@ -2313,9 +2482,9 @@ class LibraryMixin:
         if st.get("described") or st.get("no_description"):
             parts.append(tr("descriptions for {get}/{value}"
                          ).format(get=st.get('described', 0), value=st.get('described', 0) + st.get('no_description', 0)))
-        if st.get("suggested"):
-            parts.append(tr("{suggested} cover suggestion{s} to check (right-click → Suggested cover…)"
-                         ).format(suggested=st['suggested'], s='s' * (st['suggested'] != 1)))
+        if st.get("guessed"):
+            parts.append(tr("{count} of them a close match (not right? right-click → Wrong cover)"
+                            ).format(count=st['guessed']))
         head = (tr("Fetch stopped after {done}/{total} games").format(done=st['done'], total=st['total']) if cancelled
                 else tr("Background fetch done"))
         complete = not cancelled and st["covers"] >= st["wanted_covers"]
@@ -2323,6 +2492,11 @@ class LibraryMixin:
                         + (". Missing covers: right-click → Find cover & name…"
                            if st["covers"] < st["wanted_covers"] else ""), "ok" if complete else "warn")
         self.refresh_library()
+        if not cancelled and getattr(self, "steam_missed", None):
+            missed, self.steam_missed = self.steam_missed, {}
+            if self.steam_rounds < 6:
+                self.steam_rounds += 1
+                QTimer.singleShot(int(covers.steam_wait() * 1000) + 5000, lambda: self.steam_again(missed))
         later = [self.library.get(path) for path in getattr(self, "cover_later", [])]
         self.cover_later = []
         if self.cover_restart:                 # adult sites switched on during the fetch
@@ -2333,6 +2507,24 @@ class LibraryMixin:
         elif not cancelled:
             QTimer.singleShot(3000, self.ai_names)
             QTimer.singleShot(4000, self.ai_words)          # if the names are busy, they call it when done
+
+    cover_better = {}              # {path: address of its guessed cover}, which an exact match may replace
+    steam_rounds = 0               # so a Steam that always refuses is not asked for ever
+
+    def steam_again(self, missed):
+        """Fetch again for the games looked up while Steam refused. Only a cover that was a guess is replaced."""
+        entries = [(self.library.get(path), described) for path, described in missed.items()]
+        self.cover_better = {e["path"]: e["cover_guess"]["url"] for e, _ in entries
+                             if e and e.get("cover_guess") and not e.get("cover_user_set")}
+        for wanted in (True, False):
+            some = [e for e, described in entries if e and described == wanted]
+            for e in some:
+                e.pop("cover_tried", None)
+                e.pop("site_name_tried", None)
+                if not e.get("site_tags"):
+                    e.pop("site_tags", None)
+            if some:
+                self.auto_covers(some, force=wanted)
 
     def stop_covers(self):
         if not self.cover_job:

@@ -54,7 +54,7 @@ def get_one(entry, appdata, backup_root, work_root, progress=lambda text: None, 
             search=None, download=None, locate=None, is_open=lambda: True):
     """Try to get and install the save of one library game; returns a Result. Never raises for a game's own
     problems (they become NEEDS_YOU with the reason)."""
-    search = search or saves.search
+    search = search or (lambda e, q, p: saves.patient_search(e, q, p, is_open))
     download = download or sv.download
     locate = locate or savepaths.locate
     exe = Path(entry["path"])
@@ -70,6 +70,8 @@ def get_one(entry, appdata, backup_root, work_root, progress=lambda text: None, 
         return Result(NEEDS_YOU, tr("search failed: {error}").format(error=error))
     hits = found["hits"]
     if not hits:
+        if not is_open() and (found.get("again") or found.get("stopped")):      # not every site has answered
+            return Result(NOT_TRIED)
         if found.get("errors"):       # a site that answered 429 / timed out is not the same as "no save exists"
             return Result(NEEDS_YOU, tr("a save site did not answer ({error}): try again later"
                                         ).format(error=found["errors"][0][:80]))
@@ -116,7 +118,8 @@ def run(jobs, backup_root, work_root, report, *, skip_existing=True, is_open=lam
     """jobs: [(entry, appdata)]. report(index, text) is called with a progress text while a game is worked on,
     and report(index, Result) when it is done. Returns the Results in order."""
     Path(work_root).mkdir(parents=True, exist_ok=True)
-    results = []
+    results, given_up = [], set()
+    steps.setdefault("search", lambda e, q, p: saves.patient_search(e, q, p, is_open, given_up=given_up))
     for n, (entry, appdata) in enumerate(jobs):
         if not is_open():
             results.append(Result(NOT_TRIED))

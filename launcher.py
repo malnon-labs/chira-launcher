@@ -96,6 +96,8 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.log_runs = {}          # log file -> the launch it belongs to
         self.play_now = {}           # exe path -> last time it was seen running
         self.play_saved = 0
+        self.windowless = {}         # exe path -> since when a running game has no window (look_for_windows)
+        self.stray_game = None
         self.prefix_ok = set()       # (prefix, runtime) pairs the user said "launch anyway" to this session
         self.launched = {}           # exe path -> {"key", "prefix", "sid"} of launches from here
         self.sessions = set()        # session ids of processes started from here (games, tools)
@@ -247,8 +249,6 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
             ui["vr_session_games"] = sorted(p for p in self.library.games if p not in self.profiles["games"])
             ui["vr_session_migrated"] = True
             write_json(PROFILES_FILE, self.profiles)
-        # Names the user never set follow the current name-cleaning rules.
-        changed = self.rederive_names() or changed
         if changed:
             self.library.save()
 
@@ -675,6 +675,8 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
                    tr("Find and install saves for every game; one folder: right-click its name in the library")),
             action("globe", tr("Sites searched…"), self.edit_sites,
                    tr("Which sites Find cover, the cover fetch and Find save game ask")),
+            action("shield", tr("Forum logins…"), self.forum_logins,
+                   tr("Your login for F95zone or ULMF, for covers and the game's forum thread")),
             action("tags", tr("Tag preferences…"), self.edit_tag_prefs,
                    tr("Liked ♥ and disliked ✕ tags (tint in the library, filter)")),
             action("replace", tr("Name cleanup rules…"), self.edit_name_rules,
@@ -740,7 +742,14 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.saves_chip.clicked.connect(self.show_save_job)
         self.saves_chip.hide()
         self.save_job = self.save_dialog = None
+        self.stray_chip = set_role(QPushButton(), "quiet")
+        set_icon(self.stray_chip, "circle-stop")
+        self.stray_chip.setToolTip(tr("This game's window is closed, but the game is still running in the background. "
+                                      "Click to end it"))
+        self.stray_chip.clicked.connect(self.stop_stray)
+        self.stray_chip.hide()
         row.addWidget(self.status, 1)
+        row.addWidget(self.stray_chip)
         row.addWidget(self.saves_chip)
         row.addWidget(self.run_label)
         root.addLayout(row)
