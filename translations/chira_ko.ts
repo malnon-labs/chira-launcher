@@ -1620,8 +1620,8 @@ Check your internet connection and try again.</source>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1548"/>
-        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Saves stay where they are.</source>
-        <translation>같은 게임이 여러 번 있는 것으로 보입니다. 원하지 않는 사본을 골라 제거하세요. 평점, 메모, 상태, 태그, 플레이 시간은 남기는 사본으로 옮겨집니다. 세이브는 그대로 둡니다.</translation>
+        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Chira offers to copy its saves too.</source>
+        <translation>같은 게임이 여러 번 있는 것으로 보입니다. 원하지 않는 사본을 골라 제거하세요. 평점, 메모, 상태, 태그, 플레이 시간은 남기는 사본으로 옮겨집니다. 세이브도 복사할지 물어봅니다.</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1554"/>
@@ -5724,11 +5724,11 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1974"/>
-        <source>{name} has {count} save files ({size} MB) that the copy you keep does not have, in:
+        <source>{name} has {count} save files ({size} MB) that are missing or differ in the copy you keep, in:
 {folder}
 
 Copy them to the copy you keep?</source>
-        <translation>{name}에는 남길 사본에 없는 세이브 파일이 {count}개({size} MB) 있습니다:
+        <translation>{name}에는 남길 사본에 없거나 내용이 다른 세이브 파일이 {count}개({size} MB) 있습니다:
 {folder}
 
 남길 사본으로 복사할까요?</translation>
@@ -5826,6 +5826,18 @@ Copy them to the copy you keep?</source>
         <location filename="../chira_ui_library.py" line="1977"/>
         <source>{name} was played since: the rating, notes and play time stay on it</source>
         <translation>{name}은(는) 그 뒤에 플레이되어 평점, 메모, 플레이 시간이 그대로 남습니다</translation>
+    </message>
+    <message>
+        <source>The replaced saves are in {folder}</source>
+        <translation>바뀐 이전 세이브는 {folder}에 있습니다</translation>
+    </message>
+    <message>
+        <source>The saves copied to {name} stay there; the earlier ones are in {folder}</source>
+        <translation>{name}(으)로 복사한 세이브는 그대로 남습니다. 이전 세이브는 {folder}에 있습니다</translation>
+    </message>
+    <message>
+        <source>If you delete the files too, saves Chira does not recognise go to the trash with them.</source>
+        <translation>파일도 삭제하면 Chira가 알아보지 못한 세이브도 함께 휴지통으로 이동합니다.</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1985"/>

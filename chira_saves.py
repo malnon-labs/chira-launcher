@@ -122,7 +122,7 @@ def _doujin(query):
         title = re.search(r"title\s*:\s*'((?:[^'\\]|\\.)*)'", block)
         date = re.search(r"date\s*:\s*'([^']*)'", block)
         if link and title:
-            hits.append({"site": "doujin-savedata", "title": html.unescape(title.group(1).replace("\\'", "'")),
+            hits.append({"site": "doujin-savedata", "title": covers.no_markup(html.unescape(title.group(1).replace("\\'", "'"))),
                          "url": link.group(1), "date": (date.group(1) if date else "")[:10]})
     return hits
 
@@ -137,7 +137,7 @@ def _wordpress(label, site, query, limit=6):
             continue
         if CONSOLE.search(title) and not re.search(r"\bPC\b", title):
             continue                                  # console saves are no use here
-        hits.append({"site": label, "title": title, "url": post["link"], "date": (post.get("date") or "")[:10]})
+        hits.append({"site": label, "title": covers.no_markup(title), "url": post["link"], "date": (post.get("date") or "")[:10]})
     return hits
 
 

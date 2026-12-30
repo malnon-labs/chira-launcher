@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from chira_settings import P, HOME, CONFIG_DIR, DATA_DIR
+from chira_settings import P, HOME, CONFIG_DIR, DATA_DIR, replace_file
 from chira_i18n import tr
 from chira_log import note_error
 
@@ -574,7 +574,7 @@ def atomic_write(path, data):
             handle.write(raw)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     finally:
         try:
             tmp.unlink()

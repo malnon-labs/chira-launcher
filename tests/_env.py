@@ -1,5 +1,7 @@
 """Import this first in every test module: a throwaway HOME before any chira_* module computes its paths."""
+import atexit
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -7,6 +9,7 @@ from pathlib import Path
 
 if "CHIRA_TEST_HOME" not in os.environ:
     os.environ["CHIRA_TEST_HOME"] = tempfile.mkdtemp(prefix="chira-test-home-")
+    atexit.register(shutil.rmtree, os.environ["CHIRA_TEST_HOME"], ignore_errors=True)
 HOME = Path(os.environ["CHIRA_TEST_HOME"])
 os.environ["HOME"] = str(HOME)
 os.environ.pop("XDG_CONFIG_HOME", None)

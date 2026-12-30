@@ -304,6 +304,7 @@ class GamePageMixin:
         self.hero_kicker.setFont(kf)
         self.hero_title = QLabel()
         self.hero_title.setWordWrap(True)
+        self.hero_title.setTextFormat(Qt.PlainText)
         tf = self.hero_title.font()
         tf.setLetterSpacing(QFont.PercentageSpacing, 97)
         self.hero_title.setFont(tf)

@@ -27,7 +27,7 @@ class WhatsNewDialog(QDialog):
         box = QVBoxLayout(self)
         box.addWidget(set_role(QLabel(tr("Chira was updated to {version}.").format(
             version=release.get("version", ""))), "title"))
-        self.notes = QTextBrowser()
+        self.notes = QuietBrowser()
         self.notes.setOpenExternalLinks(True)
         self.notes.setMarkdown(release.get("notes") or tr("This version has no notes."))
         box.addWidget(self.notes, 1)
@@ -84,7 +84,7 @@ class UpdateDialog(QDialog):
         set_role(self.state, "message")
         box.addWidget(self.state)
         box.addWidget(set_role(QLabel(tr("What’s new")), "section"))
-        self.notes = QTextBrowser()
+        self.notes = QuietBrowser()
         self.notes.setOpenExternalLinks(True)
         box.addWidget(self.notes, 1)
         self.bar = QProgressBar()

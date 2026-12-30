@@ -619,7 +619,10 @@ class LaunchMixin:
                 if state and not state["stray"]:
                     del self.windowless[path]
             elif shown & set(family):
-                self.windowless[path] = {"tally": None, "stray": False}         # it has a window
+                # it has a window, and these processes own it
+                self.windowless[path] = {"tally": None, "stray": False, "owners": shown & set(family)}
+            elif state and not state["stray"] and not state["owners"] & set(family):
+                del self.windowless[path]            # that was a launcher's: what runs now never showed a window here
             elif state and state["tally"] is None:
                 state["tally"] = {}                                             # it had one until now
 
@@ -826,7 +829,9 @@ class LaunchMixin:
                 return
         if (getattr(self, "watch", None) or {}).get("key") == key:
             self.watch = None                # stopped on purpose: not "closed after launch"
+        since = time.time()
         ws = prefix_wineserver(pids)
+        asked = {p for p in wine if self.exe_name(p) in programs}
         # 1) ask the programs to close (like clicking the window's X), using the game's own environment
         wine_bin = Path(ws).parent / "wine" if ws else None
         env = None
@@ -848,8 +853,13 @@ class LaunchMixin:
         self.set_status(tr("Stopping {short_path}…").format(short_path=short_path(prefix)), "warn")
         wine_env = {**child_env(), "WINEPREFIX": str(wine_dir(prefix))}
 
+        def again():
+            """A game was started in this prefix after Stop was pressed: it shares the wineserver with the old one."""
+            return any(r["key"] == key and r.get("t", 0) > since for r in self.launched.values())
+
         def remaining():
-            return [p for p in running_prefixes().get(key, set()) if is_wine_process(p, self.sessions)]
+            left = [p for p in running_prefixes().get(key, set()) if is_wine_process(p, self.sessions)]
+            return [p for p in left if p in asked] if again() else left
 
         def stopped():
             self.check_running()
@@ -861,7 +871,7 @@ class LaunchMixin:
             if not left:
                 stopped()
                 return
-            if ws and os.path.exists(ws):
+            if ws and os.path.exists(ws) and not again():
                 try:
                     track(subprocess.Popen([ws, "-k15"], env=wine_env, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, start_new_session=True))
@@ -1068,7 +1078,7 @@ class LaunchMixin:
         track(proc)
         key = str(prefix).rstrip("/")
         if not is_tool:
-            self.launched[str(exe)] = {"key": key, "prefix": prefix, "sid": proc.pid}
+            self.launched[str(exe)] = {"key": key, "prefix": prefix, "sid": proc.pid, "t": time.time()}
 
         if s["jp_locale"] and not is_tool and not WINDOWS and not self.jp_locale_ok():
             notes_pre = [tr("⚠ ja_JP.UTF-8 is not installed ({jp_locale_hint})"

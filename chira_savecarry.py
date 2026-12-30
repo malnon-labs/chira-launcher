@@ -71,7 +71,3 @@ def plan(gone, keep, gone_appdata=None, keep_appdata=None):
             if not (exists and filecmp.cmp(source, dest, shallow=False)):
                 result.append((source, dest, exists))
     return result
-
-
-def newest(paths):
-    return max((p.stat().st_mtime for p in paths), default=0)

@@ -390,8 +390,17 @@ class Window(Base):
 
     def test_the_post_view_loads_nothing(self):
         from PySide6.QtCore import QUrl
-        view = self.ui.PostView()
-        self.assertIsNone(view.loadResource(2, QUrl("file:///etc/hostname")))
+        view = self.ui.QuietBrowser()
+        self.assertIsNone(view.loadResource(3, QUrl("file:///etc/hostname")))
+        # an empty picture: for None, Qt opens the file by its name itself
+        self.assertEqual(view.loadResource(2, QUrl("file:///etc/hostname")).width(), 1)
+
+    def test_a_file_links_tooltip_is_text(self):
+        from PySide6.QtCore import Qt
+        dialog = self.ui.ForumDialog(None, {"name": "Moonlit Shrine", "path": "/g/Game.exe"})
+        self.addCleanup(dialog.deleteLater)
+        dialog.show_files([("a", "https://mega.nz/<img src='/x.png'>")])
+        self.assertNotIn("<img", dialog.files.itemData(0, Qt.ToolTipRole))
 
     def test_a_late_answer_stays_with_the_forum_it_was_asked_from(self):
         import threading

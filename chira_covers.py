@@ -13,6 +13,7 @@ import json
 import re
 import urllib.error
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -184,8 +185,13 @@ def has_japanese(text):
     return bool(JAPANESE.search(text or ""))
 
 
+def plain_digits(text):
+    """Full-width letters and digits, and Ⅱ as one character, written the usual way (NFKC would also turn ™ into TM)."""
+    return re.sub("[\uff01-\uff5e\u2160-\u217f]+", lambda m: unicodedata.normalize("NFKC", m.group(0)), text or "")
+
+
 def norm(text):
-    return re.sub(r"[^a-z0-9぀-ヿ㐀-鿿]+", "", (text or "").lower())
+    return re.sub(r"[^a-z0-9぀-ヿ㐀-鿿]+", "", plain_digits(text).lower())
 
 
 # ----------------------------------------------------------
@@ -241,8 +247,13 @@ def reading_key(text):
     return text.replace("syi", "si").replace("tyi", "ti")
 
 
+def no_markup(text):
+    """A title from a website, where "<img …>" can't become a tag in a label, tooltip or question of the app."""
+    return re.sub(r"<(?=\s*[A-Za-z/!?])", "‹", text or "")
+
+
 def _cand(source, title, url, **extra):
-    return {"source": source, "title": html.unescape(title or ""), "url": url, **extra}
+    return {"source": source, "title": no_markup(html.unescape(title or "")), "url": url, **extra}
 
 
 # ----------------------------------------------------------
@@ -706,6 +717,30 @@ def bare_title(title):
     return title.strip()
 
 
+def plain_name(text):
+    """A name as search words: no tags, codes or version, words written together taken apart."""
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", plain_digits(bare_title(text)))
+    text = re.sub(r"(?i)\bv(?:er)?\.?\s?\d[\w.]*|\b\d+(?:\.\d+)+\w*", " ", text.replace("_", " "))
+    return re.sub(r"[^\w']+", " ", text).strip()
+
+
+ROMAN = {"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"}
+
+
+def numbers(name):
+    """The numbers in a name, Roman ones too."""
+    alone = r"(?<![a-z0-9\u00c0-\u024f])(?:viii|vii|vi|v|iv|iii|ii|ix|x)(?![a-z0-9\u00c0-\u024f])"      # also in 月の庭園II
+    return [ROMAN.get(w, w) for w in re.findall(rf"\d+|{alone}", plain_name(name).lower())]
+
+
+NOT_A_PART = re.compile(r"(?i)(?:[23]d|dx\s?\d+|r-?18|\d+\s?bit)(?![a-z0-9])")
+
+
+def part_numbers(name):
+    """The numbers that make it another part of a series: not 3D, DX11, R18, 64bit or a year."""
+    return {n for n in numbers(NOT_A_PART.sub(" ", plain_digits(name))) if int(n) <= 30}
+
+
 def near_score(title, target):
     """How close a site title is to the search name when they are not equal (0 = not near): one or two
     letters off (a typo, a missing word ending), the name followed by a subtitle, or the name inside a
@@ -816,6 +851,8 @@ def confident(path, queries, near=None):
             key = reading_key(q)
             # "LISA" or "project3" (the exe's name) beside "LISA The Painful": many games are called that
             vague = q != queries[0] and " " not in q.strip() and " " in queries[0].strip() and q.isascii()
+            # "Garden" beside "Garden 2" (the folder, or the title in the files): part one is another game
+            vague = vague or any(part_numbers(other) - part_numbers(q) for other in queries[:2])
             for items in parallel(lambda f=func: f(q) for _, func in sources):
                 for c in items or []:
                     if is_ad(c.get("url")) or c.get("guess"):

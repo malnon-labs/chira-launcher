@@ -158,7 +158,8 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
 
     def startup_tasks(self):
         ui = self.profiles.setdefault("ui", {})
-        if not P.data["setup_done"] or self.profiles.get("ui", {}).get("setup_resume"):
+        # (settings that can't be read are no first start: the setup could not save its answers either)
+        if not P.unreadable and (not P.data["setup_done"] or ui.get("setup_resume")):
             self.run_setup()
         else:
             if "nsfw_sources" not in ui:
@@ -198,8 +199,13 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         else:
             self.set_status(tr("Adult sites off: only Steam, GOG, Epic, itch.io, Lutris and VNDB are used"), "info")
 
+    def find_duplicates(self):
+        dialog = DuplicatesDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
     def storage_warning(self):
-        bad, fixed = sorted(lib.UNREADABLE), sorted(lib.RECOVERED)
+        bad, fixed = sorted(lib.UNREADABLE | P.unreadable), sorted(lib.RECOVERED | P.recovered)
         if fixed:
             self.set_status(tr("Recovered {join} from its backup (.bak)"
                             ).format(join=', '.join(Path(p).name for p in fixed)), "warn")
@@ -449,7 +455,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         menu.addSeparator()
         self.undo_action = menu.addAction(menu_icon("undo-2"), tr("Undo remove"), self.undo_remove)
         self.undo_action.setEnabled(bool(self.library.undo))
-        menu.addAction(menu_icon("copy"), tr("Find duplicate games…"), lambda: DuplicatesDialog(self).exec())
+        menu.addAction(menu_icon("copy"), tr("Find duplicate games…"), self.find_duplicates)
         menu.addAction(menu_icon("file-down"), tr("Export library…"), self.export_library_dialog)
         menu.addAction(menu_icon("chart-column"), tr("Play report"), self.play_report)
         menu.addSeparator()
@@ -736,6 +742,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         # --- Always visible: status line + running indicator ---
         row = QHBoxLayout()
         self.status = WrapLabel(grey=True)
+        self.status.setTextFormat(Qt.PlainText)
         self.run_label = QLabel()
         self.saves_chip = set_role(QPushButton(), "quiet")        # Get saves for all games: click to look
         self.saves_chip.setToolTip(tr("Get saves for all games: click to see how it is going"))
@@ -1079,7 +1086,8 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         # the shared prefix follows the prefixes folder only while it is still the untouched default
         if P.data["shared_prefix"] == DEFAULTS_SETTINGS["shared_prefix"] and not P.shared_prefix.exists():
             P.set(shared_prefix=v["shared_prefix"])
-        P.save()
+        if not P.save():
+            self.storage_warning()
         # a folder of the user's own shows as "shared": kept unless the other choice was picked
         if current is None or v["new_game_prefix"] != ("auto" if current == "auto" else "shared"):
             self.profiles.setdefault("defaults", {})["prefix"] = v["new_game_prefix"]
@@ -1121,9 +1129,12 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         dialog = FoldersDialog(self)
         if dialog.exec() == QDialog.Accepted:
             P.set(**dialog.values())
-            P.save()
+            saved = P.save()
             self.settings_changed()
-            self.set_status(tr("Folders & tools saved"), "ok")
+            if saved:
+                self.set_status(tr("Folders & tools saved"), "ok")
+            else:
+                self.storage_warning()
         dialog.deleteLater()
 
     def settings_changed(self):

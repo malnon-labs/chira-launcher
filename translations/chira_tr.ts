@@ -1620,8 +1620,8 @@ Check your internet connection and try again.</source>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1548"/>
-        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Saves stay where they are.</source>
-        <translation>Bu oyunlar aynı oyunun birden fazla kopyası gibi görünüyor. İstemediğiniz kopyayı seçip kaldırın: puanı, notları, durumu, etiketleri ve oynama süresi tuttuğunuz kopyaya geçer. Kayıtlar yerinde kalır.</translation>
+        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Chira offers to copy its saves too.</source>
+        <translation>Bu oyunlar aynı oyunun birden fazla kopyası gibi görünüyor. İstemediğiniz kopyayı seçip kaldırın: puanı, notları, durumu, etiketleri ve oynama süresi tuttuğunuz kopyaya geçer. Chira kayıtlarını da kopyalamayı önerir.</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1554"/>
@@ -5724,11 +5724,11 @@ Bunların {kept} tanesinin puanı, notu veya oynama süresi var. Onlar Geçmiş&
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1974"/>
-        <source>{name} has {count} save files ({size} MB) that the copy you keep does not have, in:
+        <source>{name} has {count} save files ({size} MB) that are missing or differ in the copy you keep, in:
 {folder}
 
 Copy them to the copy you keep?</source>
-        <translation>{name} oyununda, tuttuğunuz kopyada olmayan {count} kayıt dosyası ({size} MB) var:
+        <translation>{name} oyununda, tuttuğunuz kopyada olmayan veya farklı olan {count} kayıt dosyası ({size} MB) var:
 {folder}
 
 Tuttuğunuz kopyaya kopyalansın mı?</translation>
@@ -5826,6 +5826,18 @@ Tuttuğunuz kopyaya kopyalansın mı?</translation>
         <location filename="../chira_ui_library.py" line="1977"/>
         <source>{name} was played since: the rating, notes and play time stay on it</source>
         <translation>{name} o zamandan beri oynandı: puan, notlar ve oynama süresi onda kalır</translation>
+    </message>
+    <message>
+        <source>The replaced saves are in {folder}</source>
+        <translation>Değiştirilen kayıtlar {folder} içinde</translation>
+    </message>
+    <message>
+        <source>The saves copied to {name} stay there; the earlier ones are in {folder}</source>
+        <translation>{name} içine kopyalanan kayıtlar orada kalır; öncekiler {folder} içinde</translation>
+    </message>
+    <message>
+        <source>If you delete the files too, saves Chira does not recognise go to the trash with them.</source>
+        <translation>Dosyaları da silerseniz, Chira&apos;nın tanımadığı kayıtlar da onlarla birlikte çöp kutusuna gider.</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1985"/>

@@ -1620,8 +1620,8 @@ Vérifiez votre connexion Internet et réessayez.</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1548"/>
-        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Saves stay where they are.</source>
-        <translation>Ces jeux semblent être le même jeu en plusieurs exemplaires. Choisissez la copie dont vous ne voulez pas et retirez-la : sa note, ses notes, son statut, ses tags et son temps de jeu passent à la copie conservée. Les sauvegardes restent où elles sont.</translation>
+        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Chira offers to copy its saves too.</source>
+        <translation>Ces jeux semblent être le même jeu en plusieurs exemplaires. Choisissez la copie dont vous ne voulez pas et retirez-la : sa note, ses notes, son statut, ses tags et son temps de jeu passent à la copie conservée. Chira propose de copier aussi ses sauvegardes.</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1554"/>
@@ -5724,11 +5724,11 @@ Les jeux qui ne sont plus dans la bibliothèque sont oubliés : note, commentair
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1974"/>
-        <source>{name} has {count} save files ({size} MB) that the copy you keep does not have, in:
+        <source>{name} has {count} save files ({size} MB) that are missing or differ in the copy you keep, in:
 {folder}
 
 Copy them to the copy you keep?</source>
-        <translation>{name} a {count} fichiers de sauvegarde ({size} Mo) que la copie conservée n&apos;a pas, dans :
+        <translation>{name} a {count} fichiers de sauvegarde ({size} Mo) absents ou différents dans la copie conservée, dans :
 {folder}
 
 Les copier dans la copie conservée ?</translation>
@@ -5826,6 +5826,18 @@ Les copier dans la copie conservée ?</translation>
         <location filename="../chira_ui_library.py" line="1977"/>
         <source>{name} was played since: the rating, notes and play time stay on it</source>
         <translation>{name} a été joué depuis : la note, les notes et le temps de jeu y restent</translation>
+    </message>
+    <message>
+        <source>The replaced saves are in {folder}</source>
+        <translation>Les sauvegardes remplacées sont dans {folder}</translation>
+    </message>
+    <message>
+        <source>The saves copied to {name} stay there; the earlier ones are in {folder}</source>
+        <translation>Les sauvegardes copiées dans {name} y restent ; les précédentes sont dans {folder}</translation>
+    </message>
+    <message>
+        <source>If you delete the files too, saves Chira does not recognise go to the trash with them.</source>
+        <translation>Si vous supprimez aussi les fichiers, les sauvegardes que Chira ne reconnaît pas partent avec eux à la corbeille.</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1985"/>

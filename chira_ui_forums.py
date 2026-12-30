@@ -2,7 +2,7 @@
 import html
 
 from PySide6.QtCore import QStandardPaths, QUrl
-from PySide6.QtWidgets import QSplitter, QTextBrowser
+from PySide6.QtWidgets import QSplitter
 
 import chira_forums as forums
 import chira_guides as guides
@@ -21,13 +21,6 @@ def forum_error(error):
     if isinstance(error, guides.NoAnswer):
         return str(error) + "\n\n" + tr("Open in browser") + " ↗"
     return tr("The site could not be read: {error}").format(error=error)
-
-
-class PostView(QTextBrowser):
-    """Shows a post's text; never loads anything a post names (a picture, a file, a network share)."""
-
-    def loadResource(self, kind, url):
-        return None
 
 
 class ForumLoginsDialog(QDialog):
@@ -56,6 +49,7 @@ class ForumLoginsDialog(QDialog):
             self.rows[forum] = (state, test, remove)
         box.addLayout(grid)
         self.status = set_role(QLabel(), "muted")
+        self.status.setTextFormat(Qt.PlainText)          # holds titles from websites
         self.status.setWordWrap(True)
         box.addWidget(self.status)
         note = set_role(QLabel(tr("A cookies file works like your password: anyone who has it can use your account. Chira keeps its "
@@ -188,6 +182,7 @@ class ForumDialog(SearchDialog):
         box.addLayout(row)
 
         self.status = set_role(QLabel(), "muted")
+        self.status.setTextFormat(Qt.PlainText)          # holds titles from websites
         self.status.setWordWrap(True)
         box.addWidget(self.status)
         split = QSplitter(Qt.Horizontal)
@@ -197,7 +192,7 @@ class ForumDialog(SearchDialog):
         right = QWidget()
         side = QVBoxLayout(right)
         side.setContentsMargins(0, 0, 0, 0)
-        self.post_view = PostView()
+        self.post_view = QuietBrowser()
         self.post_view.setOpenLinks(False)
         self.post_view.anchorClicked.connect(lambda url: self.open_page(url.toString()))
         self.files = QComboBox()
@@ -441,7 +436,7 @@ class ForumDialog(SearchDialog):
         self.files.clear()
         for name, url in files:
             self.files.addItem(name, url)
-            self.files.setItemData(self.files.count() - 1, url, Qt.ToolTipRole)
+            self.files.setItemData(self.files.count() - 1, plain_tip(url), Qt.ToolTipRole)
         if not files:
             self.files.addItem(tr("No files here"))
         self.files.setEnabled(bool(files))

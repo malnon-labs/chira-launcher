@@ -1619,7 +1619,7 @@ Check your internet connection and try again.</source>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1548"/>
-        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Saves stay where they are.</source>
+        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Chira offers to copy its saves too.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -5632,7 +5632,7 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1974"/>
-        <source>{name} has {count} save files ({size} MB) that the copy you keep does not have, in:
+        <source>{name} has {count} save files ({size} MB) that are missing or differ in the copy you keep, in:
 {folder}
 
 Copy them to the copy you keep?</source>
@@ -5728,6 +5728,18 @@ Copy them to the copy you keep?</source>
     <message>
         <location filename="../chira_ui_library.py" line="1977"/>
         <source>{name} was played since: the rating, notes and play time stay on it</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The replaced saves are in {folder}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The saves copied to {name} stay there; the earlier ones are in {folder}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>If you delete the files too, saves Chira does not recognise go to the trash with them.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

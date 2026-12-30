@@ -8,13 +8,15 @@ a restart. No Qt here.
 import json
 import os
 import shutil
+import time
+import uuid
 from pathlib import Path
 
 from chira_platform import WINDOWS
 
 APP_ID = "chira"                  # folder names under ~/.config, ~/.local/share, ~/.cache; desktop file chira.desktop
 APP_NAME = "Chira Launcher"
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.5.1"
 OLD_IDS = ()   # earlier folder ids, newest first, moved to APP_ID once at start-up (none since the public release)
 HOME = Path.home()
 
@@ -84,33 +86,78 @@ DEFAULTS = {
 }
 
 
+def replace_file(tmp, path):
+    """os.replace; on Windows tried again for a moment while a virus scanner or the search index holds the file."""
+    for wait in (0.05, 0.1, 0.2, 0.4) if WINDOWS else ():
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(tmp, path)
+
+
+def _write(path, text):
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:6]}")
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        replace_file(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 class Settings:
     """The settings file as attributes; paths come back as Path objects (None when unset)."""
 
     def __init__(self):
         self.data = dict(DEFAULTS)
+        self.recovered, self.unreadable = set(), set()          # damaged files: read from the .bak, or not at all
         self.load()
 
     def load(self, path=None):
         path = Path(path or SETTINGS_FILE)
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raw = {}
+        copy = path.with_name(path.name + ".bak")               # always the last settings that were saved
+        raw = self._read(path)
+        if raw is not None:
+            if not copy.exists():                               # settings from before 0.5.1
+                try:
+                    _write(copy, path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    pass
+        elif path.exists():
+            raw = self._read(copy)
+            (self.unreadable if raw is None else self.recovered).add(str(path))
+        raw = raw or {}
         self.data = dict(DEFAULTS)
-        if isinstance(raw, dict):
-            for key, default in DEFAULTS.items():
-                if key in raw and isinstance(raw[key], type(default)):
-                    self.data[key] = raw[key]
+        for key, default in DEFAULTS.items():
+            if key in raw and isinstance(raw[key], type(default)):
+                self.data[key] = raw[key]
         self.data["games_dirs"] = [d for d in self.data["games_dirs"] if isinstance(d, str) and d]
         return self
 
+    @staticmethod
+    def _read(path):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return raw if isinstance(raw, dict) else None
+
     def save(self, path=None):
+        """False for a file that could not be read this run: it is left as it is (the user was told at the start)."""
         path = Path(path or SETTINGS_FILE)
+        if str(path) in self.unreadable:
+            return False
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-        tmp.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
+        text = json.dumps(self.data, indent=2, ensure_ascii=False)
+        _write(path, text)
+        try:
+            _write(path.with_name(path.name + ".bak"), text)
+        except OSError:                                 # the settings themselves are saved
+            pass
+        return True
 
     def set(self, **values):
         for key, value in values.items():

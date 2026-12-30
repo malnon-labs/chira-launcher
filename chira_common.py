@@ -345,6 +345,22 @@ def private_flag(browser):
     return None
 
 
+def plain_tip(text):
+    """Tooltip text with parts from websites: shown as written, never as HTML (which could load a picture)."""
+    return f"<qt>{html_escape(text)}</qt>".replace("\n", "<br>") if "<" in text else text
+
+
+class QuietBrowser(QTextBrowser):
+    """Shows text from websites and models; never loads anything it names (a picture, a file, a network share)."""
+
+    def loadResource(self, kind, url):
+        if getattr(kind, "value", kind) != 2:              # QTextDocument.ImageResource
+            return None
+        empty = QImage(1, 1, QImage.Format_ARGB32)         # for None, Qt opens the file with that name itself
+        empty.fill(Qt.transparent)
+        return empty
+
+
 class WrapLabel(QLabel):
     """Label that wraps long paths instead of widening the window."""
 

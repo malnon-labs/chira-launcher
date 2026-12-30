@@ -259,16 +259,32 @@ def game_base(exe, dirs):
     return exe.parent
 
 
+ESCAPED = re.compile(r"\[([*?[])\]")              # what glob.escape makes of these characters
+
+
+def _pattern(text):
+    return any(c in ESCAPED.sub("", text) for c in "*?[")
+
+
+def without_pattern(path):
+    """The closest folder above any pattern. The drive (glob.escape leaves it alone) may hold those characters:
+    \\\\nas\\[Games], \\\\?\\C:."""
+    while _pattern(str(path)[len(path.drive):]) and path.parent != path:
+        path = path.parent
+    return path
+
+
 def expand(template, exe, appdata, dirs):
     """A manifest path as a folder on disk: (folder, exists). None when it needs something we don't have."""
     places = prefix_places(appdata)
     base = game_base(exe, dirs)
-    text = template.replace("<base>", str(base)).replace("<game>", dirs[0] if dirs else base.name)
+    real = lambda path: glob.escape(str(path))                 # noqa: E731  ("[Circle] Game" is a name, not a pattern)
+    text = template.replace("<base>", real(base)).replace("<game>", real(dirs[0] if dirs else base.name))
     text = text.replace("<storeUserId>", "*").replace("<storeGameId>", "*")
     if "<root>" in text:
         return None                             # Steam's own userdata (cloud) copy: not a place for a save
     for key, value in places.items():
-        text = text.replace(key, str(value))
+        text = text.replace(key, real(value))
     if "<" in text and ">" in text:
         return None                             # a placeholder for a place we don't know (other drive, registry)
     hits = sorted(glob.glob(text), key=lambda p: -_mtime(p))
@@ -277,10 +293,9 @@ def expand(template, exe, appdata, dirs):
         return (found if found.is_dir() else found.parent), True
     path = Path(text)
     # a file name or a pattern at the end: its folder is the target
-    if any(c in path.name for c in "*?[") or re.search(r"\.\w{1,8}$", path.name):
+    if _pattern(path.name) or re.search(r"\.\w{1,8}$", path.name):
         path = path.parent
-    while any(c in str(path) for c in "*?["):
-        path = path.parent
+    path = Path(ESCAPED.sub(r"\1", str(without_pattern(path))))
     return path, path.is_dir()
 
 

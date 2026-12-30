@@ -1,4 +1,5 @@
 """Save folders: Ludusavi manifest lines, engine rules from the game's files, the crawl, and the install plan."""
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -100,6 +101,25 @@ class Manifest(unittest.TestCase):
                 sp.index_file = saved[0]
                 sp._INDEX.clear()
                 sp._INDEX.update(saved[1])
+
+    def test_brackets_in_a_folder_name_are_not_a_pattern(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("[Circle] Celeste", "What* [v1]" if sys.platform != "win32" else "What [v1]"):
+                game = Path(tmp) / "Games" / name
+                game.mkdir(parents=True)
+                exe = game / "Game.exe"
+                for rule in ("<base>/Saves", "<base>/Saves/*.sav", "<base>/Saves/<storeUserId>/0.sav"):
+                    self.assertEqual(sp.expand(rule, exe, None, []), (game / "Saves", False), rule)
+                (game / "Saves").mkdir()
+                (game / "Saves" / "0.sav").write_text("x")
+                for rule in ("<base>/Saves", "<base>/Saves/*.sav"):
+                    self.assertEqual(sp.expand(rule, exe, None, []), (game / "Saves", True), rule)
+
+    def test_a_share_with_brackets_ends_the_climb(self):
+        from pathlib import PureWindowsPath
+        for text, want in ((r"\\nas\[Games]\Celeste\*\Saves", r"\\nas\[Games]\Celeste"), (r"\\?\C:\Games\*", r"\\?\C:\Games"),
+                           (r"\\nas\[Games]\*", "\\\\nas\\[Games]\\")):
+            self.assertEqual(sp.without_pattern(PureWindowsPath(text)), PureWindowsPath(want), text)
 
     def test_switched_off_manifest_is_not_fetched(self):
         saves.OFF.add(sp.MANIFEST_LABEL)

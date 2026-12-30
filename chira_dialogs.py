@@ -42,6 +42,13 @@ class SearchDialog(QDialog):
         super().keyPressEvent(event)
 
 
+class AnswerView(QuietBrowser):
+    """An AI's answer: only web links stay links, whichever model wrote it."""
+
+    def setMarkdown(self, text):
+        super().setMarkdown(localai.safe(text))
+
+
 class CoverPicker(SearchDialog):
 
     def __init__(self, parent, entry):
@@ -89,6 +96,7 @@ class CoverPicker(SearchDialog):
         box.addLayout(row)
 
         self.status = QLabel()
+        self.status.setTextFormat(Qt.PlainText)          # holds titles from websites
         set_role(self.status, "muted")
         box.addWidget(self.status)
 
@@ -288,7 +296,7 @@ class CoverPicker(SearchDialog):
         if icon is None:
             return
         item = QListWidgetItem(icon, f"{candidate['source']}: {candidate['title']}")
-        item.setToolTip(f"{candidate['title']}\n{candidate['source']} {candidate.get('id', '')}")
+        item.setToolTip(plain_tip(f"{candidate['title']}\n{candidate['source']} {candidate.get('id', '')}"))
         item.setData(Qt.UserRole, (data, candidate["title"], candidate))
         self.grid.addItem(item)
         if self.grid.count() == 1:
@@ -1719,7 +1727,7 @@ class DuplicatesDialog(QDialog):
         box = QVBoxLayout(self)
         intro = QLabel(tr("These games look like the same game more than once. Pick the copy you don't want and "
                           "remove it: its rating, notes, status, tags and play time move to the copy you keep. "
-                          "Saves stay where they are."))
+                          "Chira offers to copy its saves too."))
         intro.setWordWrap(True)
         box.addWidget(intro)
         self.tree = QTreeWidget()
@@ -1953,7 +1961,7 @@ class DiagnoseDialog(SearchDialog):
         self.summary.setOpenLinks(False)              # its only links are Apply (fix:N)
         self.summary.anchorClicked.connect(self.summary_link)
         self.summary.setHtml(tr("<i>Reading logs…</i>"))
-        self.answer = QTextBrowser()
+        self.answer = AnswerView()
         # answers hold text from models and websites: a click opens web pages only, never a file or another app
         self.answer.setOpenLinks(False)
         self.answer.anchorClicked.connect(
@@ -2299,7 +2307,7 @@ class DiagnoseDialog(SearchDialog):
             self.errors.addItem(item)
         for e in result["errors"]:
             item = QListWidgetItem(f"{e['count']}× {e['clean']}")
-            item.setToolTip(f"{e['source']}\n{e['line']}")
+            item.setToolTip(plain_tip(f"{e['source']}\n{e['line']}"))
             item.setData(Qt.UserRole, e["clean"])
             self.errors.addItem(item)
         if self.errors.count():
@@ -2680,6 +2688,7 @@ class SaveFinder(SearchDialog):
         box.addLayout(row)
 
         self.status = set_role(QLabel(), "muted")
+        self.status.setTextFormat(Qt.PlainText)          # holds titles from websites
         self.status.setWordWrap(True)
         box.addWidget(self.status)
         self.list = QListWidget()
@@ -2787,7 +2796,7 @@ class SaveFinder(SearchDialog):
                 continue
             item = QListWidgetItem(f"{h['site']} · {h['date'] or '?'}   —   {h['title']}")
             item.setData(Qt.UserRole, h["url"])
-            item.setToolTip(h["url"])
+            item.setToolTip(plain_tip(h["url"]))
             self.list.addItem(item)
         if self.list.count() and self.list.currentRow() < 0:
             self.list.setCurrentRow(0)
@@ -2874,6 +2883,7 @@ class SaveBulkDialog(QDialog):
         self.keep.setChecked(True)
         box.addWidget(self.keep)
         self.status = set_role(QLabel(), "muted")
+        self.status.setTextFormat(Qt.PlainText)          # holds titles from websites
         self.status.setWordWrap(True)
         box.addWidget(self.status)
         self.list = QListWidget()
@@ -3112,6 +3122,7 @@ class AboutPagePicker(SearchDialog):
         row.addWidget(go)
         box.addLayout(row)
         self.status = set_role(QLabel(), "muted")
+        self.status.setTextFormat(Qt.PlainText)          # holds titles from websites
         box.addWidget(self.status)
         self.results = QListWidget()
         self.results.itemDoubleClicked.connect(lambda *_: self.use())
@@ -3161,7 +3172,7 @@ class AboutPagePicker(SearchDialog):
             for c in found:
                 item = QListWidgetItem(f"{c['source']} · {c['title']}")
                 item.setData(Qt.UserRole, c)
-                item.setToolTip(c.get("link") or "")
+                item.setToolTip(plain_tip(c.get("link") or ""))
                 self.results.addItem(item)
             self.status.setText(tr("{count} pages. Double-click one, or paste a link below."
                                 ).format(count=len(found)) if found else
@@ -3291,6 +3302,7 @@ class SaveInstallDialog(QDialog):
         self.is_open = True
         box = QVBoxLayout(self)
         self.status = set_role(QLabel(tr("Working…")), "muted")
+        self.status.setTextFormat(Qt.PlainText)          # may name a file of the archive
         self.status.setWordWrap(True)
         self.status.setMinimumHeight(self.status.fontMetrics().lineSpacing() * 3)   # text changes never move rows
         self.status.setAlignment(Qt.AlignLeft | Qt.AlignTop)

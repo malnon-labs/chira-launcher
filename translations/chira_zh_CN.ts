@@ -1620,8 +1620,8 @@ Check your internet connection and try again.</source>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1548"/>
-        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Saves stay where they are.</source>
-        <translation>这些游戏看起来是同一个游戏的多个副本。选中不需要的副本并移除：它的评分、笔记、状态、标签和游戏时长会转到你保留的副本上。存档保持原样。</translation>
+        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Chira offers to copy its saves too.</source>
+        <translation>这些游戏看起来是同一个游戏的多个副本。选中不需要的副本并移除：它的评分、笔记、状态、标签和游戏时长会转到你保留的副本上。Chira 也会询问是否复制它的存档。</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1554"/>
@@ -5724,11 +5724,11 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1974"/>
-        <source>{name} has {count} save files ({size} MB) that the copy you keep does not have, in:
+        <source>{name} has {count} save files ({size} MB) that are missing or differ in the copy you keep, in:
 {folder}
 
 Copy them to the copy you keep?</source>
-        <translation>{name} 有 {count} 个存档文件（{size} MB）是保留的副本所没有的，位于：
+        <translation>{name} 有 {count} 个存档文件（{size} MB）在保留的副本中缺少或不同，位于：
 {folder}
 
 复制到保留的副本吗？</translation>
@@ -5826,6 +5826,18 @@ Copy them to the copy you keep?</source>
         <location filename="../chira_ui_library.py" line="1977"/>
         <source>{name} was played since: the rating, notes and play time stay on it</source>
         <translation>{name} 之后玩过：评分、笔记和游戏时长保留在它上面</translation>
+    </message>
+    <message>
+        <source>The replaced saves are in {folder}</source>
+        <translation>被替换的存档在 {folder}</translation>
+    </message>
+    <message>
+        <source>The saves copied to {name} stay there; the earlier ones are in {folder}</source>
+        <translation>已复制到 {name} 的存档保留在那里；之前的存档在 {folder}</translation>
+    </message>
+    <message>
+        <source>If you delete the files too, saves Chira does not recognise go to the trash with them.</source>
+        <translation>如果同时删除文件，Chira 无法识别的存档也会一起移到回收站。</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1985"/>

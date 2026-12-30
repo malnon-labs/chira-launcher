@@ -480,7 +480,7 @@ def install(plan_items, backup_root, label="save"):
     if not plan_items:
         return None
     backup.mkdir(parents=True)
-    manifest = {"replaced": [], "created": [], "installed": {}}
+    manifest = {"replaced": [], "created": [], "installed": {}, "from": {}}
     for _src, dest, _exists in plan_items:
         if dest.exists():
             keep = backup / f"{len(manifest['replaced'])}-{dest.name}"
@@ -490,6 +490,7 @@ def install(plan_items, backup_root, label="save"):
             manifest["created"].append(str(dest))
     for src, dest, _exists in plan_items:     # what was put there: undo keeps anything the game changed since
         manifest["installed"][str(dest)] = _digest(src)
+        manifest["from"][str(dest)] = str(src)
     (backup / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     try:
         for src, dest, _exists in plan_items:
@@ -547,6 +548,17 @@ def _revert(manifest, keep=None):
         except OSError:
             failed.append(dest)
     return failed
+
+
+def untouched(backup):
+    """True when every file of that install is still what was put there and still exists where it came from too, so
+    taking the install back loses nothing (and it was not undone yet)."""
+    try:
+        manifest = json.loads((Path(backup) / "manifest.json").read_text(encoding="utf-8"))
+        return all(digest and _digest(dest) == digest and _digest(manifest["from"][dest]) == digest
+                   for dest, digest in manifest["installed"].items())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def undo(backup):

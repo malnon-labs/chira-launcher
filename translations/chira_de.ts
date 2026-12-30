@@ -1620,8 +1620,8 @@ Prüfe deine Internetverbindung und versuche es erneut.</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1548"/>
-        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Saves stay where they are.</source>
-        <translation>Diese Spiele scheinen dasselbe Spiel mehrfach zu sein. Wähle die Kopie, die du nicht willst, und entferne sie: Ihre Bewertung, Notizen, ihr Status, ihre Tags und ihre Spielzeit gehen auf die Kopie über, die du behältst. Spielstände bleiben, wo sie sind.</translation>
+        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Chira offers to copy its saves too.</source>
+        <translation>Diese Spiele scheinen dasselbe Spiel mehrfach zu sein. Wähle die Kopie, die du nicht willst, und entferne sie: Ihre Bewertung, Notizen, ihr Status, ihre Tags und ihre Spielzeit gehen auf die Kopie über, die du behältst. Chira bietet an, auch ihre Spielstände zu kopieren.</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1554"/>
@@ -5724,11 +5724,11 @@ Spiele, die nicht mehr in der Bibliothek sind, werden vergessen: Wertung, Notize
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1974"/>
-        <source>{name} has {count} save files ({size} MB) that the copy you keep does not have, in:
+        <source>{name} has {count} save files ({size} MB) that are missing or differ in the copy you keep, in:
 {folder}
 
 Copy them to the copy you keep?</source>
-        <translation>{name} hat {count} Speicherdateien ({size} MB), die der Kopie fehlen, die du behältst, in:
+        <translation>{name} hat {count} Speicherdateien ({size} MB), die in der Kopie, die du behältst, fehlen oder anders sind, in:
 {folder}
 
 In die Kopie kopieren, die du behältst?</translation>
@@ -5826,6 +5826,18 @@ In die Kopie kopieren, die du behältst?</translation>
         <location filename="../chira_ui_library.py" line="1977"/>
         <source>{name} was played since: the rating, notes and play time stay on it</source>
         <translation>{name} wurde seitdem gespielt: Bewertung, Notizen und Spielzeit bleiben dort</translation>
+    </message>
+    <message>
+        <source>The replaced saves are in {folder}</source>
+        <translation>Die ersetzten Spielstände sind in {folder}</translation>
+    </message>
+    <message>
+        <source>The saves copied to {name} stay there; the earlier ones are in {folder}</source>
+        <translation>Die nach {name} kopierten Spielstände bleiben dort; die früheren sind in {folder}</translation>
+    </message>
+    <message>
+        <source>If you delete the files too, saves Chira does not recognise go to the trash with them.</source>
+        <translation>Wenn du auch die Dateien löschst, landen Spielstände, die Chira nicht erkennt, mit im Papierkorb.</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1985"/>

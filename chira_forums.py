@@ -243,7 +243,7 @@ def logged_in(forum):
 
 def _text(markup):
     markup = re.sub(r"</?em\b[^>]*>", "", markup)                 # the searched word, marked inside a longer one
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", markup))).strip()
+    return covers.no_markup(re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", markup))).strip())
 
 
 def _rows(page):
@@ -269,19 +269,7 @@ def thread_id(url):
     return found.group(1) if found else None
 
 
-def plain_name(text):
-    """A name as search words: no tags, codes or version, words written together taken apart."""
-    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", covers.bare_title(text))
-    text = re.sub(r"(?i)\bv(?:er)?\.?\s?\d[\w.]*|\b\d+(?:\.\d+)+\w*", " ", text.replace("_", " "))
-    return re.sub(r"[^\w']+", " ", text).strip()
-
-
-ROMAN = {"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"}
-
-
-def numbers(name):
-    """The numbers in a name, Roman ones too."""
-    return [ROMAN.get(w, w) for w in re.findall(r"\d+|\b(?:viii|vii|vi|v|iv|iii|ii|ix|x)\b", plain_name(name).lower())]
+plain_name, numbers = covers.plain_name, covers.numbers
 
 
 def nearness(title, name):

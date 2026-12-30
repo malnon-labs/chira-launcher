@@ -1000,6 +1000,171 @@ class LauncherFlows(unittest.TestCase):
         self.assertEqual((folders[1] / "save" / "file1.rpgsave").read_text(), "mine")
         self.assertTrue((folders[0] / "save" / "file1.rpgsave").exists())
 
+    def two_saves(self, gone_age, keep_age):
+        """Two copies with a different file1.rpgsave each, that many seconds old. Returns (a, b, a's save, b's save)."""
+        import shutil
+        a, b = self.two_copies()
+        files = []
+        for entry, text, age in ((a, "mine", gone_age), (b, "theirs", keep_age)):
+            www = Path(entry["path"]).parent / "www"
+            (www / "data").mkdir(parents=True)
+            self.addCleanup(shutil.rmtree, www)
+            (www / "save").mkdir()
+            files.append(www / "save" / "file1.rpgsave")
+            files[-1].write_text(text)
+            os.utime(files[-1], (time.time() - age,) * 2)
+        return a, b, *files
+
+    def default_answer(self, a, b):
+        v2.ask.answer = None
+        self.addCleanup(setattr, v2.ask, "answer", True)
+        seen = []
+
+        def press(box):
+            seen.append((box.defaultButton().text(), box.text()))
+            box.defaultButton().click()
+        with mock.patch.object(v2.QMessageBox, "exec", press):
+            self.assertTrue(self.w.carry_saves(a, b))
+        return seen[0]
+
+    def test_enter_never_replaces_newer_saves_with_older_ones(self):
+        a, b, _mine, theirs = self.two_saves(5000, 10)
+        button, _text = self.default_answer(a, b)
+        self.assertEqual(button, "Don't copy")
+        self.assertEqual(theirs.read_text(), "theirs")
+
+    def test_enter_copies_the_saves_when_they_are_the_newer_ones(self):
+        a, b, _mine, theirs = self.two_saves(10, 5000)
+        button, text = self.default_answer(a, b)
+        self.assertEqual((button, theirs.read_text()), ("Copy the saves", "mine"))
+        self.assertIn("differ", text)                          # it has them, only other ones
+
+    def remove_with_saves(self, a, b):
+        with mock.patch.object(self.w, "remove_entries", lambda entries, ask, before: (
+                before(), self.w.library.games.pop(entries[0]["path"]))):
+            self.assertTrue(self.w.remove_copy(a, [b], ask=True))
+        self.w.library.undo = json.loads(json.dumps(self.w.library.undo))        # as after a restart
+
+    def test_undo_remove_brings_the_replaced_saves_back(self):
+        a, b, _mine, theirs = self.two_saves(10, 5000)
+        self.remove_with_saves(a, b)
+        self.assertEqual(theirs.read_text(), "mine")
+        self.assertIn("save-backups", self.w.status.text())
+        self.w.undo_remove()
+        self.assertEqual(theirs.read_text(), "theirs")
+
+    def test_undo_remove_leaves_saves_the_game_wrote_since(self):
+        a, b, _mine, theirs = self.two_saves(10, 5000)
+        self.remove_with_saves(a, b)
+        theirs.write_text("played on")
+        self.w.undo_remove()
+        self.assertEqual(theirs.read_text(), "played on")
+        self.assertIn("stay there", self.w.status.text())
+
+    def test_undo_remove_keeps_the_copied_saves_when_the_other_files_are_gone(self):
+        a, b, _mine, theirs = self.two_saves(10, 5000)
+        self.remove_with_saves(a, b)
+        with mock.patch("chira_ui_library.os.path.isfile", return_value=False):
+            self.w.undo_remove()
+        self.assertEqual(theirs.read_text(), "mine")
+
+    def test_undo_remove_keeps_the_copied_saves_when_the_old_ones_are_gone(self):
+        a, b, mine, theirs = self.two_saves(10, 5000)
+        for change in (mine.unlink, lambda: mine.write_text("other")):
+            self.remove_with_saves(a, b)
+            change()
+            self.w.undo_remove()
+            self.assertEqual(theirs.read_text(), "mine")
+            self.assertIn("stay there", self.w.status.text())
+            a, b = self.w.library.get(GAME_A), self.w.library.get(GAME_B)
+            mine.write_text("mine")
+            theirs.write_text("theirs")
+
+    def test_folders_that_could_not_be_saved_are_not_called_saved(self):
+        import launcher
+        with mock.patch.object(launcher.FoldersDialog, "exec", return_value=v2.QDialog.Accepted), \
+                mock.patch.object(launcher.FoldersDialog, "values", return_value={}), \
+                mock.patch.object(launcher.P, "save", return_value=False), \
+                mock.patch.object(self.w, "storage_warning") as told:
+            self.w.set_status("before")
+            self.w.edit_folders()
+        told.assert_called_once()
+        self.assertNotIn("Folders & tools saved", self.w.status.text())
+
+    def test_the_duplicates_window_is_freed(self):
+        with mock.patch.object(v2.DuplicatesDialog, "exec", lambda dialog: 0):
+            self.w.find_duplicates()
+        app.sendPostedEvents(None, 52)
+        self.assertEqual(self.w.findChildren(v2.DuplicatesDialog), [])
+
+    def test_text_from_websites_is_never_a_picture(self):
+        import chira_common
+        import chira_dialogs
+        tip = chira_common.plain_tip('a <img src="//host/x.png">\nb')
+        self.assertNotIn("<img", tip)
+        self.assertIn("<br>", tip)
+        self.assertEqual(chira_common.plain_tip("a & b\nc"), "a & b\nc")
+        view = chira_dialogs.AnswerView()
+        self.addCleanup(view.deleteLater)
+        view.setMarkdown("[a](file:///etc/x) [b](https://x.org) ![c](//host/share/a.png)")
+        self.assertNotIn("file:", view.toHtml())
+        self.assertNotIn("//host", view.toHtml())
+        self.assertIn("https://x.org", view.toHtml())
+        picture = HOME / "red.png"
+        red = v2.QPixmap(60, 60)
+        red.fill(v2.QColor("#ff0000"))
+        red.save(str(picture))
+
+        def shows_red(widget):
+            widget.resize(300, 200)
+            image = widget.grab().toImage()
+            return any(image.pixelColor(x, y).name() == "#ff0000" for x in range(0, 300, 4) for y in range(0, 200, 4))
+        plain = v2.QTextBrowser()
+        self.addCleanup(plain.deleteLater)
+        link, name = picture.as_uri(), picture.as_posix()       # a plain name is no address on Windows
+        plain.setHtml(f'<img src="{link}">')
+        self.assertTrue(shows_red(plain))                       # the check can see a picture that does load
+        for text in (f"![x][1]\n\n[1]: {name}", f"![x][1]\n\n[1]: {link}", f"![a [b] c]({link})", f'<img src="{link}">'):
+            view.setMarkdown(text)
+            self.assertFalse(shows_red(view), text)
+        view.setHtml(f'<img src="{name}"><img src="{link}">')
+        self.assertFalse(shows_red(view))
+        dialog = chira_dialogs.SaveInstallDialog(self.w, self.w.library.get(GAME_A), ("file", str(HOME / "none.zip")))
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.status.textFormat(), v2.Qt.PlainText)
+
+    @linux_only
+    def test_stop_leaves_a_game_started_again_alone(self):
+        import chira_launch
+        key, killed, commands, later = "/pfx", [], [], []
+        now = {"pids": {10, 11}}                    # 10 the game, 11 its wineserver
+        self.w.launched[str(GAME_A)] = {"key": key, "prefix": Path(key), "sid": 1, "t": time.time() - 60}
+        names = {10: "Alpha.exe", 11: "", 20: "Alpha.exe"}
+        with mock.patch.object(chira_launch, "running_prefixes", lambda: {key: set(now["pids"])}), \
+                mock.patch.object(chira_launch, "is_wine_process", return_value=True), \
+                mock.patch.object(chira_launch, "prefix_wineserver", return_value="/bin/sh"), \
+                mock.patch.object(self.w, "exe_name", lambda pid: names[pid]), \
+                mock.patch.object(self.w, "check_running"), \
+                mock.patch.object(chira_launch.subprocess, "Popen", lambda cmd, **k: commands.append(cmd)), \
+                mock.patch.object(chira_launch, "track", lambda proc: proc), \
+                mock.patch.object(chira_launch.os, "kill", lambda pid, sig: killed.append(pid)), \
+                mock.patch.object(chira_launch.QTimer, "singleShot", lambda ms, f: later.append(f)):
+            self.w.select_game(GAME_A)
+            later.clear()
+            self.w.stop_game()
+            now["pids"] = {10, 11, 20}              # the old one hangs, the game was started again
+            self.w.launched[str(GAME_A)] = {"key": key, "prefix": Path(key), "sid": 2, "t": time.time() + 1}
+            while later:
+                later.pop(0)()
+        self.assertEqual(set(killed), {10})
+        self.assertFalse([c for c in commands if "-k15" in c])
+
+    def test_a_launchers_closed_window_does_not_end_the_games_time(self):
+        entry = self.w.library.get(GAME_A)
+        now = self.play({78}, 20, time.time())                      # the launcher's window…
+        self.play({5}, 400, now, pids={77, 79})                     # …its process ended, the game shows none here
+        self.assertGreater(entry["play_seconds"], 400)
+
     def test_games_steam_refused_are_fetched_again(self):
         entry = self.w.library.get(GAME_A)
         entry.update(cover_tried=time.time(), site_name_tried=time.time())
@@ -1086,7 +1251,7 @@ class LauncherFlows(unittest.TestCase):
             self.assertFalse(self.w.remove_copy(a, [b], ask=True))
         self.assertEqual(json.dumps([a, b], sort_keys=True), before)
 
-    def play(self, shown, seconds, start):
+    def play(self, shown, seconds, start, pids=(77, 78)):
         """Tracker ticks of 2 s with Alpha running as pid 77 and these window pids. Returns the clock after them."""
         import chira_launch
         cmd = {77: str(GAME_A).lower().replace("\\", "/")}         # as wine_cmdlines gives it, also on Windows
@@ -1095,7 +1260,7 @@ class LauncherFlows(unittest.TestCase):
             with mock.patch.object(chira_launch, "wine_cmdlines", return_value=cmd), \
                     mock.patch.object(chira_launch.windows, "window_pids", return_value=shown), \
                     mock.patch.object(chira_launch.time, "time", return_value=start):
-                self.w.running = {Path(GAME_A).parent: {77, 78}}       # Windows asks by the game's folder
+                self.w.running = {Path(GAME_A).parent: set(pids)}       # Windows asks by the game's folder
                 self.w.play_launch = None
                 self.w.track_play()
         return start

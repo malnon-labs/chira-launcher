@@ -706,10 +706,10 @@ class LibraryMixin:
         if entry.get("name_original") and entry.get("name_original") != entry["name"]:
             original = f"\n{entry['name_original']}"
         running = " · " + tr("● running") if self.play_now.get(entry["path"]) else ""
-        item.setToolTip(f"{entry['name']}{original}\n{lib.STATUS_NAMES[lib.status_of(entry)]} · "
+        item.setToolTip(plain_tip(f"{entry['name']}{original}\n{lib.STATUS_NAMES[lib.status_of(entry)]} · "
                         f"{(entry.get('engine') or '?').split(' · ')[0]} · "
                         f"{lib.ago(entry.get('last_played'))}{running}"
-                        + (f"\n{'★' * rating}{'☆' * (5 - rating)}" if rating else ""))
+                        + (f"\n{'★' * rating}{'☆' * (5 - rating)}" if rating else "")))
 
     def update_library_entry(self, entry, changed=()):
         """Refresh one game's row in place. Falls back to a full rebuild only when the change can move the
@@ -1835,9 +1835,11 @@ class LibraryMixin:
         if ask:
             kept = sum(1 for e in entries if e.get("rating") or (e.get("notes") or "").strip()
                        or e.get("play_seconds"))
-            names = "\n".join("• " + e["name"] for e in entries[:8]) + ("\n…" if len(entries) > 8 else "")
+            names = "\n".join("• " + covers.no_markup(e["name"]) for e in entries[:8]) + ("\n…" if len(entries) > 8 else "")
             extra = (tr("\n\n{kept} of them have a rating, notes or play time. Those stay in History and come "
                         "back if the game is added again.").format(kept=kept) if kept else "")
+            if before is not None:             # a copy of a game: only what surely is a save is offered for copying
+                extra += "\n\n" + tr("If you delete the files too, saves Chira does not recognise go to the trash with them.")
             box = QMessageBox(QMessageBox.Warning, tr("Remove from library"),
                               tr("Remove {count} game{s} from the library?\n\n{names}{extra}"
                               ).format(count=len(entries), s='s' * (len(entries) > 1), names=names, extra=extra), parent=self)
@@ -1942,7 +1944,8 @@ class LibraryMixin:
             """Once the user agreed: play time and covers may have changed while the question was open."""
             if ask and not self.carry_saves(gone, keep):
                 return False
-            merged.update(path=keep["path"], before=copy(keep), gone=copy(gone))
+            merged.update(path=keep["path"], before=copy(keep), gone=copy(gone),
+                          saves=str(self.saves_copied) if ask and self.saves_copied else None)
             dupes.merge_into(keep, gone)
             merged["after"] = copy({k: keep.get(k) for k in lib.KEPT_FIELDS})
         self.remove_entries([gone], ask=ask, before=merge)
@@ -1963,48 +1966,53 @@ class LibraryMixin:
             self.select_game(keep["path"])
         self.reload_review()                 # the kept copy may be the game shown: its notes editor takes the merge
         self.update_hero()
-        self.set_status(tr("{gone} removed; its play time, rating and notes are now on {keep}").format(
-            gone=gone["name"], keep=keep["name"]), "ok")
+        text = tr("{gone} removed; its play time, rating and notes are now on {keep}").format(gone=gone["name"], keep=keep["name"])
+        if merged["saves"] and self.saves_replaced:
+            text += " · " + tr("The replaced saves are in {folder}").format(folder=short_path(merged["saves"]))
+        self.set_status(text, "ok")
         return True
 
     def carry_saves(self, gone, keep):
         """Offer to copy the saves of the copy being removed to the one kept (what they replace is backed up).
         False when copying failed or the question was closed: then nothing may be removed."""
-        self.saves_copied = None                 # the backup of what was replaced, to take the copying back
+        self.saves_copied, self.saves_replaced = None, False     # the backup of what was replaced, to take the copying back
         try:
             items = savecarry.plan(gone, keep, self.game_appdata(gone), self.game_appdata(keep))
             if not items:
                 return True
             size = sum(source.stat().st_size for source, _, _ in items)
             replaced = [dest for _, dest, exists in items if exists]
-            text = tr("{name} has {count} save files ({size} MB) that the copy you keep does not have, in:\n{folder}\n\n"
+            text = tr("{name} has {count} save files ({size} MB) that are missing or differ in the copy you keep, in:\n{folder}\n\n"
                       "Copy them to the copy you keep?").format(
                           name=gone["name"], count=len(items), size=f"{max(size / 1e6, 0.1):.1f}",
                           folder="\n".join(sorted({short_path(source.parent) for source, _, _ in items})[:4]))
+            newer = any(dest.stat().st_mtime > source.stat().st_mtime for source, dest, exists in items if exists)
             if replaced:
                 text += "\n\n" + tr("{count} files there are replaced; they are backed up first.").format(count=len(replaced))
-                if savecarry.newest(replaced) > savecarry.newest([source for source, _, exists in items if exists]):
+                if newer:
                     text += " " + tr("The saves of the copy you keep are newer.")
-            answer = self.ask_saves(text)
+            answer = self.ask_saves(text, copy_first=not newer)      # Enter never replaces newer progress
             if answer is None:
                 return False
             if answer:
                 self.saves_copied = saveinstall.install(items, DATA_DIR / "save-backups", keep["name"])
+                self.saves_replaced = bool(replaced)
         except OSError as error:
             QMessageBox.warning(self, tr("Nothing was removed"),
                                 tr("The saves could not be copied, so both copies stay: {error}").format(error=error))
             return False
         return True
 
-    def ask_saves(self, text):
+    def ask_saves(self, text, copy_first=True):
         """True: copy, False: don't, None: Cancel, Esc or the window's X (the removal stops)."""
         if ask.answer is not None:
             return ask.answer
         box = QMessageBox(QMessageBox.Question, tr("Copy the saves too?"), text, parent=self)
-        copy = set_role(box.addButton(tr("Copy the saves"), QMessageBox.AcceptRole), "primary")
+        copy = box.addButton(tr("Copy the saves"), QMessageBox.AcceptRole)
         leave = box.addButton(tr("Don't copy"), QMessageBox.DestructiveRole)
+        first = set_role(copy if copy_first else leave, "primary")
         box.setEscapeButton(box.addButton(QMessageBox.Cancel))
-        box.setDefaultButton(copy)
+        box.setDefaultButton(first)
         box.exec()
         clicked = box.clickedButton()
         box.deleteLater()
@@ -2092,8 +2100,7 @@ class LibraryMixin:
             merged = e.pop("merged_into", None)      # removed by Find duplicate games: take back what moved
             if isinstance(merged, dict):
                 e, warning = self.unmerge(e, merged)
-                if warning:
-                    warnings.append(warning)
+                warnings += filter(None, (warning, self.saves_back(e, merged)))
             self.library.games[e["path"]] = e
             self.library.removed.discard(e["path"])
             restored.append(e["path"])
@@ -2108,6 +2115,21 @@ class LibraryMixin:
             self.set_status(" · ".join(warnings), "warn")
         else:
             self.set_status(tr("Restored {count} game{s}").format(count=len(back), s='s' * (len(back) > 1)), "ok")
+
+    def saves_back(self, entry, merged):
+        """Undo remove: take back the saves that were copied to the kept copy, unless the game wrote there since or
+        they are no longer in the removed copy (then the copied ones may be the only ones left). Returns a warning or None."""
+        if not merged.get("saves"):
+            return None
+        if os.path.isfile(entry["path"]) and saveinstall.untouched(merged["saves"]):
+            try:
+                saveinstall.undo(merged["saves"])
+                return None
+            except (OSError, ValueError) as error:
+                return str(error)
+        name = (self.library.games.get(merged.get("path")) or {}).get("name") or Path(merged.get("path") or "").stem
+        return tr("The saves copied to {name} stay there; the earlier ones are in {folder}").format(
+            name=name, folder=short_path(merged["saves"]))
 
     def unmerge(self, entry, merged):
         """Undo remove of a duplicate: when the kept copy is as the merge left it, both go back to before;

@@ -189,6 +189,33 @@ class Confident(unittest.TestCase):
         self.assertEqual([c["title"] for _, c in near], ["lisa"])
         self.assertEqual(len(covers.confident("/g/x/LISA.exe", ["LISA"])), 1)
 
+    def test_part_one_is_only_a_guess_for_its_sequel(self):
+        covers.steam_search = lambda q: [covers._cand("Steam", "Lantern Garden", "https://s/1.png")]
+        for queries in (["Lantern Garden 2", "Lantern Garden"], ["Lantern Garden", "Lantern Garden II"]):
+            near = []
+            self.assertEqual(covers.confident("/g/x/Lantern Garden.exe", queries, near), [], queries)
+            self.assertIn("Lantern Garden", [c["title"] for _, c in near])
+        for queries in (["Lantern Garden"], ["Lantern Garden v2", "Lantern Garden"], ["Lantern Garden 64bit", "Lantern Garden"],
+                        ["Lantern Garden", "LanternGarden3D"], ["Lantern Garden DX11", "Lantern Garden"], ["Lantern Garden R18", "Lantern Garden"]):
+            self.assertEqual(len(covers.confident("/g/x/Lantern Garden.exe", queries)), 1, queries)
+
+    def test_japanese_sequels_are_not_part_one(self):
+        covers.vndb_search = lambda q: [covers._cand("VNDB", "月の庭園", "https://s/1.png")]
+        for name in ("月の庭園Ⅱ", "月の庭園２", "月の庭園II", "月の庭園2"):
+            near = []
+            self.assertEqual(covers.confident("/g/x/Game.exe", [name], near), [], name)
+            self.assertEqual(covers.confident("/g/x/Game.exe", [name, "月の庭園"], near), [], name)
+        self.assertEqual(len(covers.confident("/g/x/Game.exe", ["月の庭園"])), 1)
+
+    def test_the_sequel_itself_is_still_exact(self):
+        covers.steam_search = lambda q: [covers._cand("Steam", "Lantern Garden 2", "https://s/2.png")]
+        found = covers.confident("/g/x/Lantern Garden.exe", ["Lantern Garden 2", "Lantern Garden"])
+        self.assertEqual([c["title"] for c in found], ["Lantern Garden 2"])
+
+    def test_a_title_cannot_carry_markup(self):
+        self.assertEqual(covers._cand("x", "a &lt;img src=\"//h/x.png\"&gt; I <3 it", "u")["title"],
+                         "a ‹img src=\"//h/x.png\"> I <3 it")
+
     def test_switched_off_site_is_not_asked(self):
         covers.OFF.add("Ryuugames")
         asked = []

@@ -43,6 +43,63 @@ class SettingsFile(unittest.TestCase):
         with self.assertRaises(KeyError):
             s.set(nope=1)
 
+    def test_a_damaged_file_comes_back_from_its_copy(self):
+        s = settings.Settings().load(self.file)
+        s.set(games_dirs=["/my/games"])
+        s.save(self.file)
+        text = self.file.read_text()
+        for broken in (text[:len(text) // 2], "", "[]"):
+            self.file.write_text(broken)
+            s = settings.Settings().load(self.file)
+            self.assertEqual(s.data["games_dirs"], ["/my/games"], broken)
+            self.assertEqual(s.recovered, {str(self.file)})
+
+    def test_a_damaged_file_without_a_copy_is_not_overwritten(self):
+        self.file.write_text('{"games_dirs": ["/my')
+        s = settings.Settings().load(self.file)
+        self.assertEqual(s.unreadable, {str(self.file)})
+        self.assertFalse(s.save(self.file))
+        self.assertEqual(self.file.read_text(), '{"games_dirs": ["/my')
+
+    def test_a_copy_that_cannot_be_written_does_not_fail_the_save(self):
+        from unittest import mock
+        s = settings.Settings().load(self.file)
+        s.set(games_dirs=["/g"])
+        real = settings._write
+
+        def locked(path, text):
+            if path.name.endswith(".bak"):
+                raise PermissionError(13, "in use")
+            real(path, text)
+        with mock.patch.object(settings, "_write", locked):
+            self.assertTrue(s.save(self.file))
+        self.assertEqual(json.loads(self.file.read_text())["games_dirs"], ["/g"])
+
+    def test_settings_of_an_older_version_get_their_copy_at_the_start(self):
+        self.file.write_text('{"games_dirs": ["/g"]}')
+        settings.Settings().load(self.file)
+        self.assertEqual(json.loads((Path(self.tmp.name) / "settings.json.bak").read_text()), {"games_dirs": ["/g"]})
+
+    def test_a_file_windows_holds_for_a_moment_is_tried_again(self):
+        from unittest import mock
+        target, new = Path(self.tmp.name) / "a", Path(self.tmp.name) / "b"
+        new.write_text("new")
+        real, calls = os.replace, []
+
+        def busy(a, b):
+            calls.append(a)
+            if len(calls) < 3:
+                raise PermissionError(13, "in use")
+            real(a, b)
+        with mock.patch.object(settings.os, "replace", busy), mock.patch.object(settings, "WINDOWS", True), \
+                mock.patch.object(settings.time, "sleep"):
+            settings.replace_file(new, target)
+        self.assertEqual(target.read_text(), "new")
+        with mock.patch.object(settings.os, "replace", side_effect=PermissionError(13, "no")) as tried, \
+                mock.patch.object(settings, "WINDOWS", False), self.assertRaises(PermissionError):
+            settings.replace_file(target, new)
+        self.assertEqual(tried.call_count, 1)
+
     @linux_only
     def test_optional_runtimes_only_when_present(self):
         rt = Path(self.tmp.name) / "xrizer"

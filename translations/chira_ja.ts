@@ -1620,8 +1620,8 @@ Check your internet connection and try again.</source>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1548"/>
-        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Saves stay where they are.</source>
-        <translation>これらは同じゲームが複数あるように見えます。不要なコピーを選んで削除してください。評価・メモ・状態・タグ・プレイ時間は残すコピーに移ります。セーブデータはそのままです。</translation>
+        <source>These games look like the same game more than once. Pick the copy you don&apos;t want and remove it: its rating, notes, status, tags and play time move to the copy you keep. Chira offers to copy its saves too.</source>
+        <translation>これらは同じゲームが複数あるように見えます。不要なコピーを選んで削除してください。評価・メモ・状態・タグ・プレイ時間は残すコピーに移ります。セーブデータもコピーするか確認します。</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="1554"/>
@@ -5724,11 +5724,11 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1974"/>
-        <source>{name} has {count} save files ({size} MB) that the copy you keep does not have, in:
+        <source>{name} has {count} save files ({size} MB) that are missing or differ in the copy you keep, in:
 {folder}
 
 Copy them to the copy you keep?</source>
-        <translation>{name} には、残すコピーにないセーブファイルが {count} 個（{size} MB）あります：
+        <translation>{name} には、残すコピーにない、または内容が違うセーブファイルが {count} 個（{size} MB）あります：
 {folder}
 
 残すコピーにコピーしますか？</translation>
@@ -5826,6 +5826,18 @@ Copy them to the copy you keep?</source>
         <location filename="../chira_ui_library.py" line="1977"/>
         <source>{name} was played since: the rating, notes and play time stay on it</source>
         <translation>{name} はその後プレイされたため、評価・メモ・プレイ時間はそのまま残ります</translation>
+    </message>
+    <message>
+        <source>The replaced saves are in {folder}</source>
+        <translation>置き換えたセーブデータは {folder} にあります</translation>
+    </message>
+    <message>
+        <source>The saves copied to {name} stay there; the earlier ones are in {folder}</source>
+        <translation>{name} にコピーしたセーブデータはそのまま残ります。以前のものは {folder} にあります</translation>
+    </message>
+    <message>
+        <source>If you delete the files too, saves Chira does not recognise go to the trash with them.</source>
+        <translation>ファイルも削除すると、Chira が認識できないセーブデータも一緒にゴミ箱へ移動します。</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="1985"/>
