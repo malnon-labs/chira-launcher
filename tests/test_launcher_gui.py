@@ -1089,13 +1089,13 @@ class LauncherFlows(unittest.TestCase):
     def play(self, shown, seconds, start):
         """Tracker ticks of 2 s with Alpha running as pid 77 and these window pids. Returns the clock after them."""
         import chira_launch
-        cmd = {77: str(GAME_A).lower()}
+        cmd = {77: str(GAME_A).lower().replace("\\", "/")}         # as wine_cmdlines gives it, also on Windows
         for tick in range(seconds // 2):
             start += 2
             with mock.patch.object(chira_launch, "wine_cmdlines", return_value=cmd), \
                     mock.patch.object(chira_launch.windows, "window_pids", return_value=shown), \
                     mock.patch.object(chira_launch.time, "time", return_value=start):
-                self.w.running = {"/p": {77, 78}}
+                self.w.running = {Path(GAME_A).parent: {77, 78}}       # Windows asks by the game's folder
                 self.w.play_launch = None
                 self.w.track_play()
         return start

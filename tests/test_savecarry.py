@@ -23,7 +23,7 @@ class Plan(unittest.TestCase):
         self.gone, self.keep = ({"path": str(r / "Game.exe"), "name": "Witch"} for r in (self.old, self.new))
 
     def pairs(self, *appdata):
-        return [(str(a.relative_to(self.tmp)), str(b.relative_to(self.tmp)), exists)
+        return [(a.relative_to(self.tmp).as_posix(), b.relative_to(self.tmp).as_posix(), exists)
                 for a, b, exists in carry.plan(self.gone, self.keep, *appdata)]
 
     def test_rpg_maker_saves_go_to_the_same_folder(self):
@@ -57,7 +57,8 @@ class Plan(unittest.TestCase):
         put(self.old / "UserData" / "global.sav")
         put(self.old / "UserData" / "Saves" / "slot1.json")
         put(self.old / "UserData" / "base.pak")
-        self.assertEqual([a for a, _, _ in self.pairs()], ["Witch v1.0/UserData/Saves/slot1.json", "Witch v1.0/UserData/global.sav"])
+        self.assertEqual(sorted(a for a, _, _ in self.pairs()),                 # Windows sorts paths without case
+                         ["Witch v1.0/UserData/Saves/slot1.json", "Witch v1.0/UserData/global.sav"])
 
     def test_saves_next_to_the_exe_and_numbered_folders_are_seen(self):
         put(self.old / "progress.sav")
