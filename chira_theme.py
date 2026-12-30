@@ -170,7 +170,7 @@ QPushButton[role="danger"]         { background: transparent; border-color: $dan
 QPushButton[role="danger"]:hover   { background: $danger_tint; color: $danger_text_on_tint; }
 QPushButton[role="danger"]:pressed { background: $danger_tint; border-width: 2px; padding: 2px 13px; }
 
-QPushButton[role="quiet"]         { background: transparent; border-color: transparent; color: $accent; }
+QPushButton[role="quiet"]         { background: transparent; border-color: transparent; color: $accent_label; }
 QPushButton[role="quiet"]:hover   { background: $hover_tint; border-color: transparent; }
 QPushButton[role="quiet"]:pressed { background: $pressed_tint; }
 
@@ -206,7 +206,7 @@ QLabel[role="status"]              { color: $text_muted; }
 QLabel[role="status"][kind="ok"]   { color: $success_text; }
 QLabel[role="status"][kind="warn"] { color: $warning_text; }
 QLabel[role="status"][kind="bad"]  { color: $danger_text; font-weight: 600; }
-QLabel[role="status"][kind="accent"] { color: $accent; font-weight: 600; }
+QLabel[role="status"][kind="accent"] { color: $accent_label; font-weight: 600; }
 
 /* focus: after hover so it wins; filled buttons get a ring in the text colour (contrasts with the fill) */
 QPushButton[role]:focus                    { border: 2px solid $accent; padding: 2px 13px; }
@@ -254,8 +254,9 @@ def _window_palette(base, window, text=None, panel=None, accent=None):
     if accent:      # Fusion's own selection / link colour is the system blue otherwise
         pal.setColor(QPalette.Highlight, QColor(accent))
         pal.setColor(QPalette.HighlightedText, QColor(_readable_on(accent)))
-        pal.setColor(QPalette.Link, QColor(accent))          # links in labels and text views (default: dark blue)
-        pal.setColor(QPalette.LinkVisited, QColor(accent))
+        link = QColor(_as_text(accent, text, win, pal.color(QPalette.Base)))   # in labels and text views (default: dark blue)
+        pal.setColor(QPalette.Link, link)
+        pal.setColor(QPalette.LinkVisited, link)
     pal.setColor(QPalette.Text, text)
     pal.setColor(QPalette.ButtonText, text)
     pal.setColor(QPalette.ToolTipBase, win)
@@ -271,16 +272,28 @@ def _window_palette(base, window, text=None, panel=None, accent=None):
     return pal
 
 
-def _readable_on(background):
-    """White or near-black text, whichever has more contrast on `background`."""
+def contrast(a, b):
+    """WCAG contrast of two colours, 1 to 21; text needs 4.5."""
     def lum(c):
         c = QColor(c)
         return sum(w * (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4)
                    for w, v in zip((0.2126, 0.7152, 0.0722), (c.redF(), c.greenF(), c.blueF())))
-    lb = lum(background)
-    white = 1.05 / (lb + 0.05)
-    dark = (lb + 0.05) / (lum("#111111") + 0.05)
-    return "#ffffff" if white >= dark else "#111111"
+    low, high = sorted((lum(a), lum(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def _readable_on(background):
+    """White or near-black text, whichever has more contrast on `background`."""
+    return "#ffffff" if contrast("#ffffff", background) >= contrast("#111111", background) else "#111111"
+
+
+def _as_text(accent, text, *backgrounds):
+    """The accent for words: moved towards the text colour until it reads on every one of these backgrounds."""
+    for step in range(11):
+        c = _mix(accent, text, step / 10)
+        if all(contrast(c, b) >= 4.6 for b in backgrounds):
+            break
+    return c
 
 
 def _set_indicator_palette(app, pal, plain=False):
@@ -356,6 +369,7 @@ def tokens():
                  accent_tint=_mix(t["surface_window"], accent, 0.22), accent_text=_mix(accent, t["text"], 0.45),
                  hover_tint=_mix(t["surface_window"], accent, 0.14), pressed_tint=_mix(t["surface_window"], accent, 0.22),
                  on_primary=_readable_on(accent))
+    t["accent_label"] = _as_text(t["accent"], t["text"], t["surface_window"], t["surface_card"], pal.color(QPalette.Base))
     launch = OVERRIDES.get("launch")
     if launch:
         c = QColor(launch)

@@ -23,7 +23,7 @@ import chira_win as win
 import chira_windiag as windiag
 from chira_i18n import QT_TR_NOOP  # noqa: E402
 from chira_platform import WINDOWS
-from chira_settings import APP_ID, CACHE_DIR, DATA_DIR  # noqa: E402,F401
+from chira_settings import APP_ID, CACHE_DIR, DATA_DIR, P  # noqa: E402,F401
 
 HOME = Path.home()
 LOG_DIR = CACHE_DIR / "logs"
@@ -303,6 +303,7 @@ def proton_log_dir(game_log):
 def _plain(name):
     """A program's or folder's name without spaces, signs, Unreal's build suffix or a version, for comparing."""
     name = re.sub(r"[-_ ](win(32|64)|shipping|x64|x86)\b.*", "", name, flags=re.I)
+    name = re.sub(r"[-_ ]+(v\d[\d.]*|\d+(\.\d+)+)\b.*", "", name, flags=re.I) or name
     return "".join(c for c in name.lower() if c.isalnum())
 
 
@@ -316,7 +317,7 @@ def own_logs(paths, data, exe):
     exe = Path(exe)
     names = {_plain(exe.stem)}
     for parent in list(exe.parents)[:4]:
-        if parent == HOME or parent == parent.parent or win._wide(parent):
+        if parent == HOME or parent == parent.parent or parent in P.games_dirs or win._wide(parent):
             break
         names.add(_plain(parent.name))
     try:
@@ -340,8 +341,20 @@ def own_logs(paths, data, exe):
     return out
 
 
-def find_logs(exe, prefix, game_log):
-    """[(label, path)] of logs written by the last launch."""
+def names_folder(log, exe):
+    """Does the head of the log name this game's folder? (Unity writes where it loads the game from.)"""
+    try:
+        with open(log, "rb") as f:
+            head = f.read(65536).decode("utf-8", errors="replace").replace("\\", "/")
+    except OSError:
+        return False
+    # right in a games folder: that one holds the other games too
+    below = f"/{exe.stem}_Data/" if exe.parent in P.games_dirs else "/"
+    return any(f.as_posix() + below in head for f in (exe.parent, exe.parent.resolve()))
+
+
+def find_logs(exe, prefix, game_log, shared=False):
+    """[(label, path)] of logs written by the last launch. shared: other games use this prefix too."""
     exe = Path(exe)
     since = launch_time(game_log) if game_log.is_file() else None
     logs = []
@@ -372,7 +385,7 @@ def find_logs(exe, prefix, game_log):
         logs.append(("Game log", p))
 
     # Logs inside the prefix: Unity Player.log, UE Saved/Logs + crash context, Godot.
-    found = []
+    found, mine = [], []
     for user in _users(prefix):
         data = user / "AppData"
         for pattern in ("LocalLow/*/*/Player.log", "LocalLow/*/*/output_log.txt",
@@ -381,8 +394,12 @@ def find_logs(exe, prefix, game_log):
             try:
                 paths = list(data.glob(pattern))
                 found.extend(own_logs(paths, data, exe) if WINDOWS else paths)
+                if not WINDOWS and shared:
+                    mine += [p for p in paths if names_folder(p, exe) or p in own_logs([p], data, exe)]
             except OSError:
                 pass
+    if not WINDOWS and shared:                # the other games' logs say nothing about this one
+        found = mine
     for p in _newer(found, since, 4):
         logs.append(("Engine log", p))
     return logs
@@ -592,11 +609,11 @@ def launcher_lines(text):
     return count
 
 
-def analyze(exe, prefix, engine="", game_log=None, windows=WINDOWS):
+def analyze(exe, prefix, engine="", game_log=None, windows=WINDOWS, shared=False):
     """Returns {"logs": [(label, path, size)], "findings": [...], "errors": [...], "notes": [...]}."""
     exe = Path(exe)
     game_log = Path(game_log) if game_log else None
-    logs = find_logs(exe, prefix, game_log or Path("/nonexistent"))
+    logs = find_logs(exe, prefix, game_log or Path("/nonexistent"), shared)
     findings, seen = [], set()
     errors = {}     # key -> dict(line, clean, source, count, order)
     order = 0

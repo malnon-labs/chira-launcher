@@ -22,7 +22,8 @@ CARD_PAD = CARD_MX    # kept for callers: the smallest card is the cover width +
 CARD_ROLE = Qt.UserRole + 1     # dict with what a card shows (title, sub, badges)
 ICON_ROLE = Qt.UserRole + 2     # (width, height, fill) of the row's cover, decoded when it is first painted
 FOLDER_ROLE = Qt.UserRole + 3   # a folder header's group (library sorted by folder)
-STATUS_COLOURS = {"playing": None, "completed": "#3fb36b", "dropped": "#8a8a8a"}
+# not the accent: Cherry's is the red of "Exe missing"
+STATUS_COLOURS = {"playing": "#4aa3df", "completed": "#3fb36b", "dropped": "#d08a3c"}
 HOVER_MS = 120
 
 
@@ -690,7 +691,7 @@ class LibraryMixin:
         item.setData(ICON_ROLE, (*spec, self.cover_stamp(entry)))      # painting then reads no disk
         item.setIcon(self.blank_icon(spec[0], spec[1]))         # keeps the row's room for the cover
         item.setData(Qt.UserRole, entry["path"])
-        fg = QColor(theme.color('danger_text')) if missing else self.palette().text().color()
+        fg = QColor(theme.color('danger_text')) if missing else QApplication.palette().text().color()
         if entry.get("hidden") or disliked:
             fg = QColor(fg)
             fg.setAlphaF(0.6)
@@ -939,7 +940,7 @@ class LibraryMixin:
                 if sort == "folder":
                     header.setData(FOLDER_ROLE, group)        # right-click: the folder's menu
                 header.setFont(bold)
-                header.setForeground(self.palette().highlight())
+                header.setForeground(QColor(theme.color("accent_label")))
                 if cards:                                  # a full-width row between the card rows
                     header.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
                     header.setSizeHint(QSize(self.header_width(), 28))
@@ -1484,10 +1485,10 @@ class LibraryMixin:
         if header is None or view.visualItemRect(header).top() >= 0:
             label.hide()
             return
-        win = QColor(self.palette().window().color())
+        win = QColor(QApplication.palette().window().color())
         win.setAlphaF(0.94)
         sheet = (("background: rgba({red},{green},{blue},{alphaF:.2f});color: {name}; font-weight: "
-                    "600;padding: 3px 6px; border-bottom: 1px solid {color};").format(red=win.red(), green=win.green(), blue=win.blue(), alphaF=win.alphaF(), name=self.palette().highlight().color().name(), color=theme.color('border_subtle')))
+                    "600;padding: 3px 6px; border-bottom: 1px solid {color};").format(red=win.red(), green=win.green(), blue=win.blue(), alphaF=win.alphaF(), name=theme.color("accent_label"), color=theme.color('border_subtle')))
         if label.styleSheet() != sheet:
             label.setStyleSheet(sheet)
         label.setText(header.text())
@@ -1836,7 +1837,7 @@ class LibraryMixin:
             kept = sum(1 for e in entries if e.get("rating") or (e.get("notes") or "").strip()
                        or e.get("play_seconds"))
             names = "\n".join("• " + covers.no_markup(e["name"]) for e in entries[:8]) + ("\n…" if len(entries) > 8 else "")
-            extra = (tr("\n\n{kept} of them have a rating, notes or play time. Those stay in History and come "
+            extra = (tr("\n\nWith a rating, notes or play time: {kept}. That stays in History and comes "
                         "back if the game is added again.").format(kept=kept) if kept else "")
             if before is not None:             # a copy of a game: only what surely is a save is offered for copying
                 extra += "\n\n" + tr("If you delete the files too, saves Chira does not recognise go to the trash with them.")

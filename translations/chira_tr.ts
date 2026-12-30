@@ -1730,6 +1730,11 @@ Check your internet connection and try again.</source>
         <translation>Silinemedi:</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2019"/>
+        <source>Error lines and web search</source>
+        <translation>Hata satırları ve web araması</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2006"/>
         <source>This fixed it…</source>
         <translation>Bu çözdü…</translation>
@@ -1862,13 +1867,6 @@ Listedeki tüm ücretsiz modeller isteği reddetti (ücretsiz kullanım sınır�
         <location filename="../chira_dialogs.py" line="2431"/>
         <source>Back up your own save folder before copying a downloaded save into it. Downloads come from third-party sites: scan archives, never run .exe files from them.</source>
         <translation>İndirilen bir kaydı içine kopyalamadan önce kendi kayıt klasörünü yedekle. İndirmeler üçüncü taraf sitelerden gelir: arşivleri tara, içlerindeki .exe dosyalarını asla çalıştırma.</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2433"/>
-        <source>
-Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library).</source>
-        <translation>
-Yetişkin siteleri kapalı, bu yüzden doujin-savedata.blog.jp (DLsite / FANZA oyunları) aranmıyor (Ayarlar → Kitaplık).</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="2441"/>
@@ -2209,6 +2207,13 @@ Ulaşılamayan: </translation>
         <translation>Klasörü aç</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2705"/>
+        <source>
+Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library &amp; web).</source>
+        <translation>
+Yetişkin siteleri kapalı, bu yüzden doujin-savedata.blog.jp (DLsite / FANZA oyunları) aranmıyor (Ayarlar → Kitaplık &amp; web).</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="3049"/>
         <source>Open page in browser</source>
         <translation>Sayfayı tarayıcıda aç</translation>
@@ -2333,11 +2338,6 @@ Oradaki dosyalar önce yedeklenir; Geri al geri getirir.</translation>
         <location filename="../chira_dialogs.py" line="3232"/>
         <source>Change folder</source>
         <translation>Klasörü değiştir</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3233"/>
-        <source>Don&apos;t ask me again (Settings → Library turns it back on)</source>
-        <translation>Bir daha sorma (Ayarlar → Kitaplık&apos;tan geri açılır)</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3250"/>
@@ -2721,11 +2721,6 @@ Oradaki dosyalar önce yedeklenir; Geri al geri getirir.</translation>
         <translation>Bir görünüm seç</translation>
     </message>
     <message>
-        <location filename="../chira_dialogs.py" line="3598"/>
-        <source>Choose how the launcher looks. You can change every colour later: Settings → Theme.</source>
-        <translation>Başlatıcının görünümünü seç. Her rengi sonra değiştirebilirsin: Ayarlar → Tema.</translation>
-    </message>
-    <message>
         <location filename="../chira_dialogs.py" line="3603"/>
         <source>Keep my current look</source>
         <translation>Şimdiki görünümümü koru</translation>
@@ -2734,11 +2729,6 @@ Oradaki dosyalar önce yedeklenir; Geri al geri getirir.</translation>
         <location filename="../chira_dialogs.py" line="3629"/>
         <source>Where are your games?</source>
         <translation>Oyunların nerede?</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3629"/>
-        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Browse…, or drop an .exe).</source>
-        <translation>Windows oyunlarının olduğu klasörleri seç. Kitaplık onları şimdi tarayabilir; tek tek oyunları sonra da ekleyebilirsin (Gözat… ya da bir .exe bırak).</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3634"/>
@@ -2886,6 +2876,21 @@ Oradaki dosyalar önce yedeklenir; Geri al geri getirir.</translation>
         <location filename="../chira_dialogs.py" line="3699"/>
         <source>All of this can be changed later on the Settings tab.</source>
         <translation>Bunların hepsi sonra Ayarlar sekmesinden değiştirilebilir.</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3546"/>
+        <source>Don&apos;t ask me again (Settings → Library &amp; web turns it back on)</source>
+        <translation>Bir daha sorma (Ayarlar → Kitaplık &amp; web bölümünden geri açılır)</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3928"/>
+        <source>Choose how the launcher looks. You can change every colour later: Settings → Look → Theme.</source>
+        <translation>Başlatıcının görünümünü seç. Her rengi sonra değiştirebilirsin: Ayarlar → Görünüm → Tema.</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3959"/>
+        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Library → ⋯ → Add a game&apos;s exe, or drop an .exe).</source>
+        <translation>Windows oyunlarının olduğu klasörleri seç. Kitaplık onları şimdi tarayabilir; tek tek oyunları sonra da ekleyebilirsin (Kitaplık → ⋯ → Bir oyunun exe&apos;sini ekle ya da bir .exe bırak).</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3703"/>
@@ -5675,15 +5680,6 @@ Artık kitaplıkta olmayan oyunlar unutulur: puan, notlar ve oynama süresi. Kit
         <translation>{name} için site başlığı aranıyor…</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="1831"/>
-        <source>
-
-{kept} of them have a rating, notes or play time. Those stay in History and come back if the game is added again.</source>
-        <translation>
-
-Bunların {kept} tanesinin puanı, notu veya oynama süresi var. Onlar Geçmiş&apos;te kalır ve oyun yeniden eklenirse geri gelir.</translation>
-    </message>
-    <message>
         <location filename="../chira_ui_library.py" line="1833"/>
         <source>Remove from library</source>
         <translation>Kitaplıktan kaldır</translation>
@@ -5858,6 +5854,15 @@ Tuttuğunuz kopyaya kopyalansın mı?</translation>
         <location filename="../chira_ui_library.py" line="2063"/>
         <source>The last fetch is still stopping, try again in a moment</source>
         <translation>Önceki alma hâlâ duruyor, birazdan tekrar dene</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1840"/>
+        <source>
+
+With a rating, notes or play time: {kept}. That stays in History and comes back if the game is added again.</source>
+        <translation>
+
+Puanı, notu veya oynama süresi olan: {kept}. Bunlar Geçmiş&apos;te kalır ve oyun yeniden eklenirse geri gelir.</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="2090"/>
@@ -7981,6 +7986,16 @@ Bunun yerine {suggestion} kullanılsın mı?</translation>
         <location filename="../chira_ui_forums.py" line="158"/>
         <source>Find game</source>
         <translation>Oyunu bul</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="165"/>
+        <source>Wrong game?</source>
+        <translation>Yanlış oyun mu?</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="166"/>
+        <source>Search for the game by another name</source>
+        <translation>Oyunu başka bir adla ara</translation>
     </message>
     <message>
         <location filename="../chira_ui_forums.py" line="174"/>

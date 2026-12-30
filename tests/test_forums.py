@@ -311,6 +311,33 @@ class Window(Base):
             self.assertIn("All berries · Ann", w.post_view.toPlainText())
             w.close()
 
+    def test_only_what_is_needed_shows(self):
+        thread = {"id": "11", "url": "u", "title": "Moonlit Shrine", "labels": []}
+        with mock.patch.object(self.ui.ForumDialog, "start"):
+            w = self.ui.ForumDialog(None, {"name": "Moonlit Shrine", "path": "/g/Game.exe"}, ui={})
+        self.addCleanup(w.deleteLater)
+        self.assertTrue(w.files_row.isHidden() and w.find_row.isHidden())
+        with mock.patch.object(w, "find_posts") as posts, mock.patch.object(w, "find_threads") as find:
+            w.show_threads([])                                       # not found: ask for another name
+            self.assertFalse(w.find_row.isHidden())
+            w.search_thread()                                        # the one Search button looks for the game then
+            self.assertEqual((find.call_count, posts.call_count), (1, 0))
+            w.show_threads([{**thread, "exact": True}])
+            self.assertTrue(w.find_row.isHidden())
+            w.search_thread()
+            self.assertEqual((find.call_count, posts.call_count), (1, 2))
+            w.wrong_game.click()
+            self.assertFalse(w.find_row.isHidden())
+            w.query.setText("Another Name")
+            w.search_thread()                                        # Search means the name just typed
+            self.assertEqual((find.call_count, posts.call_count), (2, 2))
+            w.show_threads([{**thread, "exact": False}])             # only other names: choose, or search again
+            self.assertFalse(w.find_row.isHidden())
+        w.show_files([("saves.zip", "https://f95zone.to/attachments/saves-zip.1/")])
+        self.assertFalse(w.files_row.isHidden())
+        w.show_files([])
+        self.assertTrue(w.files_row.isHidden())
+
     def test_the_save_window_opens_a_forum_whatever_was_used_last(self):
         with mock.patch.object(self.ui.ForumDialog, "start"):
             w = self.ui.ForumDialog(None, {"name": "X", "path": "/g/x.exe"}, ui={"forum": "PCGamingWiki"}, forum=True)

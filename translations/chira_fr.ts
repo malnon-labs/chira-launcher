@@ -1730,6 +1730,11 @@ Vérifiez votre connexion Internet et réessayez.</translation>
         <translation>Suppression impossible :</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2019"/>
+        <source>Error lines and web search</source>
+        <translation>Lignes d&apos;erreur et recherche web</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2006"/>
         <source>This fixed it…</source>
         <translation>Ceci a résolu le problème…</translation>
@@ -1862,13 +1867,6 @@ Tous les modèles gratuits de la liste ont refusé la demande (limite d&apos;uti
         <location filename="../chira_dialogs.py" line="2431"/>
         <source>Back up your own save folder before copying a downloaded save into it. Downloads come from third-party sites: scan archives, never run .exe files from them.</source>
         <translation>Sauvegardez votre propre dossier de sauvegardes avant d&apos;y copier une sauvegarde téléchargée. Les téléchargements viennent de sites tiers : analysez les archives et n&apos;exécutez jamais leurs .exe.</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2433"/>
-        <source>
-Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library).</source>
-        <translation>
-Les sites adultes sont désactivés, donc doujin-savedata.blog.jp (jeux DLsite / FANZA) n&apos;est pas interrogé (Paramètres → Bibliothèque).</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="2441"/>
@@ -2209,6 +2207,13 @@ Injoignables : </translation>
         <translation>Ouvrir le dossier</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2705"/>
+        <source>
+Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library &amp; web).</source>
+        <translation>
+Les sites adultes sont désactivés, donc doujin-savedata.blog.jp (jeux DLsite / FANZA) n&apos;est pas interrogé (Paramètres → Bibliothèque &amp; web).</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="3049"/>
         <source>Open page in browser</source>
         <translation>Ouvrir la page dans le navigateur</translation>
@@ -2333,11 +2338,6 @@ Les fichiers déjà présents sont d&apos;abord sauvegardés ; Annuler les remet
         <location filename="../chira_dialogs.py" line="3232"/>
         <source>Change folder</source>
         <translation>Changer de dossier</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3233"/>
-        <source>Don&apos;t ask me again (Settings → Library turns it back on)</source>
-        <translation>Ne plus demander (Paramètres → Bibliothèque le réactive)</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3250"/>
@@ -2721,11 +2721,6 @@ Les fichiers déjà présents sont d&apos;abord sauvegardés ; Annuler les remet
         <translation>Choisissez une apparence</translation>
     </message>
     <message>
-        <location filename="../chira_dialogs.py" line="3598"/>
-        <source>Choose how the launcher looks. You can change every colour later: Settings → Theme.</source>
-        <translation>Choisissez l&apos;aspect du lanceur. Vous pourrez ensuite changer chaque couleur : Paramètres → Thème.</translation>
-    </message>
-    <message>
         <location filename="../chira_dialogs.py" line="3603"/>
         <source>Keep my current look</source>
         <translation>Garder mon apparence actuelle</translation>
@@ -2734,11 +2729,6 @@ Les fichiers déjà présents sont d&apos;abord sauvegardés ; Annuler les remet
         <location filename="../chira_dialogs.py" line="3629"/>
         <source>Where are your games?</source>
         <translation>Où sont vos jeux ?</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3629"/>
-        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Browse…, or drop an .exe).</source>
-        <translation>Choisissez les dossiers qui contiennent vos jeux Windows. La bibliothèque peut les analyser maintenant ; vous pourrez toujours ajouter des jeux un par un (Parcourir…, ou déposez un .exe).</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3634"/>
@@ -2886,6 +2876,21 @@ Les fichiers déjà présents sont d&apos;abord sauvegardés ; Annuler les remet
         <location filename="../chira_dialogs.py" line="3699"/>
         <source>All of this can be changed later on the Settings tab.</source>
         <translation>Tout cela pourra être modifié plus tard dans l&apos;onglet Paramètres.</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3546"/>
+        <source>Don&apos;t ask me again (Settings → Library &amp; web turns it back on)</source>
+        <translation>Ne plus demander (Paramètres → Bibliothèque &amp; web le réactive)</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3928"/>
+        <source>Choose how the launcher looks. You can change every colour later: Settings → Look → Theme.</source>
+        <translation>Choisissez l&apos;aspect du lanceur. Vous pourrez ensuite changer chaque couleur : Paramètres → Apparence → Thème.</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3959"/>
+        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Library → ⋯ → Add a game&apos;s exe, or drop an .exe).</source>
+        <translation>Choisissez les dossiers qui contiennent vos jeux Windows. La bibliothèque peut les analyser maintenant ; vous pourrez toujours ajouter des jeux un par un (Bibliothèque → ⋯ → Ajouter l&apos;exe d&apos;un jeu, ou déposez un .exe).</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3703"/>
@@ -5675,15 +5680,6 @@ Les jeux qui ne sont plus dans la bibliothèque sont oubliés : note, commentair
         <translation>Recherche du titre de {name} sur les sites…</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="1831"/>
-        <source>
-
-{kept} of them have a rating, notes or play time. Those stay in History and come back if the game is added again.</source>
-        <translation>
-
-{kept} d&apos;entre eux ont une note, des commentaires ou du temps de jeu. Ils restent dans l&apos;Historique et reviennent si le jeu est rajouté.</translation>
-    </message>
-    <message>
         <location filename="../chira_ui_library.py" line="1833"/>
         <source>Remove from library</source>
         <translation>Retirer de la bibliothèque</translation>
@@ -5858,6 +5854,15 @@ Les copier dans la copie conservée ?</translation>
         <location filename="../chira_ui_library.py" line="2063"/>
         <source>The last fetch is still stopping, try again in a moment</source>
         <translation>La récupération précédente s&apos;arrête encore, réessayez dans un instant</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1840"/>
+        <source>
+
+With a rating, notes or play time: {kept}. That stays in History and comes back if the game is added again.</source>
+        <translation>
+
+Avec une note, des commentaires ou du temps de jeu : {kept}. Tout cela reste dans l&apos;Historique et revient si le jeu est rajouté.</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="2090"/>
@@ -7981,6 +7986,16 @@ Utiliser plutôt {suggestion} ?</translation>
         <location filename="../chira_ui_forums.py" line="158"/>
         <source>Find game</source>
         <translation>Trouver le jeu</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="165"/>
+        <source>Wrong game?</source>
+        <translation>Mauvais jeu ?</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="166"/>
+        <source>Search for the game by another name</source>
+        <translation>Chercher le jeu sous un autre nom</translation>
     </message>
     <message>
         <location filename="../chira_ui_forums.py" line="174"/>

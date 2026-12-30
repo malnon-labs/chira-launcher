@@ -1730,6 +1730,11 @@ Check your internet connection and try again.</source>
         <translation>削除できませんでした:</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2019"/>
+        <source>Error lines and web search</source>
+        <translation>エラー行とウェブ検索</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2006"/>
         <source>This fixed it…</source>
         <translation>これで直った…</translation>
@@ -1862,13 +1867,6 @@ Every free model in the list refused the request (free usage limit). Try again l
         <location filename="../chira_dialogs.py" line="2431"/>
         <source>Back up your own save folder before copying a downloaded save into it. Downloads come from third-party sites: scan archives, never run .exe files from them.</source>
         <translation>ダウンロードしたセーブをコピーする前に、自分のセーブフォルダーをバックアップしてください。第三者サイトからのダウンロードです。アーカイブはスキャンし、中の .exe は絶対に実行しないでください。</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2433"/>
-        <source>
-Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library).</source>
-        <translation>
-成人向けサイトがオフのため、doujin-savedata.blog.jp（DLsite / FANZA のゲーム）は検索しません（設定 → ライブラリ）。</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="2441"/>
@@ -2209,6 +2207,13 @@ Not reachable: </source>
         <translation>フォルダーを開く</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2705"/>
+        <source>
+Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library &amp; web).</source>
+        <translation>
+成人向けサイトがオフのため、doujin-savedata.blog.jp（DLsite / FANZA のゲーム）は検索しません（設定 → ライブラリ &amp; Web）。</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="3049"/>
         <source>Open page in browser</source>
         <translation>ブラウザーでページを開く</translation>
@@ -2333,11 +2338,6 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3232"/>
         <source>Change folder</source>
         <translation>フォルダーを変更</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3233"/>
-        <source>Don&apos;t ask me again (Settings → Library turns it back on)</source>
-        <translation>今後確認しない（設定 → ライブラリで再有効化）</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3250"/>
@@ -2721,11 +2721,6 @@ Files already there are backed up first; Undo puts them back.</source>
         <translation>見た目を選ぶ</translation>
     </message>
     <message>
-        <location filename="../chira_dialogs.py" line="3598"/>
-        <source>Choose how the launcher looks. You can change every colour later: Settings → Theme.</source>
-        <translation>ランチャーの見た目を選んでください。色は後で変更できます: 設定 → テーマ。</translation>
-    </message>
-    <message>
         <location filename="../chira_dialogs.py" line="3603"/>
         <source>Keep my current look</source>
         <translation>今の見た目のまま</translation>
@@ -2734,11 +2729,6 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3629"/>
         <source>Where are your games?</source>
         <translation>ゲームはどこにありますか？</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3629"/>
-        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Browse…, or drop an .exe).</source>
-        <translation>Windows ゲームのあるフォルダーを選んでください。今すぐスキャンできます。後から 1 本ずつ追加することもできます（参照…、または .exe をドロップ）。</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3634"/>
@@ -2886,6 +2876,21 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3699"/>
         <source>All of this can be changed later on the Settings tab.</source>
         <translation>これらはすべて後で「設定」タブで変更できます。</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3546"/>
+        <source>Don&apos;t ask me again (Settings → Library &amp; web turns it back on)</source>
+        <translation>今後確認しない（設定 → ライブラリ &amp; Webで再有効化）</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3928"/>
+        <source>Choose how the launcher looks. You can change every colour later: Settings → Look → Theme.</source>
+        <translation>ランチャーの見た目を選んでください。色は後で変更できます: 設定 → 外観 → テーマ。</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3959"/>
+        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Library → ⋯ → Add a game&apos;s exe, or drop an .exe).</source>
+        <translation>Windows ゲームのあるフォルダーを選んでください。今すぐスキャンできます。後から 1 本ずつ追加することもできます（ライブラリ → ⋯ → ゲームの exe を追加、または .exe をドロップ）。</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3703"/>
@@ -5675,15 +5680,6 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
         <translation>{name} のサイトタイトルを検索中…</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="1831"/>
-        <source>
-
-{kept} of them have a rating, notes or play time. Those stay in History and come back if the game is added again.</source>
-        <translation>
-
-うち {kept} 本には評価、メモ、プレイ時間があります。これらは履歴に残り、再追加すると戻ります。</translation>
-    </message>
-    <message>
         <location filename="../chira_ui_library.py" line="1833"/>
         <source>Remove from library</source>
         <translation>ライブラリから削除</translation>
@@ -5858,6 +5854,15 @@ Copy them to the copy you keep?</source>
         <location filename="../chira_ui_library.py" line="2063"/>
         <source>The last fetch is still stopping, try again in a moment</source>
         <translation>前回の取得を停止中です。少し待ってください</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1840"/>
+        <source>
+
+With a rating, notes or play time: {kept}. That stays in History and comes back if the game is added again.</source>
+        <translation>
+
+評価、メモ、プレイ時間があるゲーム: {kept} 本。これらは履歴に残り、再追加すると戻ります。</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="2090"/>
@@ -7981,6 +7986,16 @@ Use {suggestion} instead?</source>
         <location filename="../chira_ui_forums.py" line="158"/>
         <source>Find game</source>
         <translation>ゲームを探す</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="165"/>
+        <source>Wrong game?</source>
+        <translation>違うゲーム？</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="166"/>
+        <source>Search for the game by another name</source>
+        <translation>別の名前でゲームを検索</translation>
     </message>
     <message>
         <location filename="../chira_ui_forums.py" line="174"/>

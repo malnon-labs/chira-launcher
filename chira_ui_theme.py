@@ -548,8 +548,8 @@ class ThemeMixin:
         self.apply_panels()
         if hasattr(self, "library_list"):
             self.tint_selection(self.library_list)     # a stylesheet change re-polishes it: keep the accent
-        # library rows get their text colour when they are built: rebuild them when the text colour changed
-        text = QApplication.palette().text().color().name()
+        # library rows get their colours when they are built: rebuild them when one changed
+        text = (QApplication.palette().text().color().name(), theme.color("accent_label"))
         if text != getattr(self, "list_text_color", text) and hasattr(self, "library_list"):
             self.refresh_library()
         self.list_text_color = text
@@ -567,6 +567,7 @@ class ThemeMixin:
             self.fit_hero_card()
             self.style_hero_card()               # window / text colours may have changed
             self.style_hero_text()                 # font or style changed: the small buttons' widths
+        self.colours_seen = self.app_colours()
         self.bg_key = None
         self.update_game_cover()
         if c["bg_enabled"] and c["bg_parallax"] > 0:
@@ -632,8 +633,10 @@ class ThemeMixin:
         """Launcher-level stylesheet: see-through tab pane over the image, content panel, glass buttons."""
         c = self.theme_cfg
         rules = []
-        if not self.bg_source.isNull():
-            win = self.palette().window().color()
+        # Without a picture too, else the desktop's style paints its own, lighter page. Classic in the desktop's own
+        # colours keeps that page.
+        if not self.bg_source.isNull() or c.get("ui_style") != "classic" or theme.OVERRIDES.get("window"):
+            win = QApplication.palette().window().color()       # the window's own palette is one theme behind at start
             fill = (f"rgba({win.red()},{win.green()},{win.blue()},{c['panel_opacity'] / 100:.2f})"
                     if c["panel_opacity"] else "transparent")
             rules.append(f"QTabWidget#mainTabs::pane {{ background: {fill}; border: 1px solid "
@@ -667,10 +670,26 @@ class ThemeMixin:
             QTimer.singleShot(0, self.apply_panels)
 
     def changeEvent(self, event):
-        # KDE light/dark switch: rebuild the see-through palettes from the new colours
-        if event.type() == QEvent.ApplicationPaletteChange and hasattr(self, "library_list"):
-            QTimer.singleShot(0, self.apply_panels)
+        # KDE light/dark switch (a window with a stylesheet of its own only gets PaletteChange)
+        if event.type() in (QEvent.ApplicationPaletteChange, QEvent.PaletteChange) and hasattr(self, "colours_seen"):
+            QTimer.singleShot(0, self.follow_colours)
         super().changeEvent(event)
+
+    def app_colours(self):
+        pal = QApplication.palette()
+        return pal.window().color().name(), pal.text().color().name(), pal.base().color().name(), pal.button().color().name()
+
+    def follow_colours(self):
+        """The desktop's colours changed (not the theme: apply_theme has done all this already)."""
+        if self.colours_seen == self.app_colours():
+            return
+        self.colours_seen = self.app_colours()
+        self.apply_panels()
+        if hasattr(self, "hero"):
+            self.style_hero_card()
+            self.style_hero_text()
+            self.update_status_chip()
+        self.refresh_library()
 
     def background_path(self):
         c = self.theme_cfg

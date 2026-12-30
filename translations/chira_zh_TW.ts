@@ -1730,6 +1730,11 @@ Check your internet connection and try again.</source>
         <translation>無法刪除：</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2019"/>
+        <source>Error lines and web search</source>
+        <translation>錯誤行與網路搜尋</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2006"/>
         <source>This fixed it…</source>
         <translation>這樣解決了…</translation>
@@ -1862,13 +1867,6 @@ Every free model in the list refused the request (free usage limit). Try again l
         <location filename="../chira_dialogs.py" line="2431"/>
         <source>Back up your own save folder before copying a downloaded save into it. Downloads come from third-party sites: scan archives, never run .exe files from them.</source>
         <translation>把下載的存檔複製進去之前，先備份自己的存檔資料夾。下載來自第三方網站：請掃描壓縮檔，切勿執行其中的任何 .exe。</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2433"/>
-        <source>
-Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library).</source>
-        <translation>
-成人網站已關閉，因此不會搜尋 doujin-savedata.blog.jp（DLsite / FANZA 遊戲）（設定 → 收藏庫）。</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="2441"/>
@@ -2209,6 +2207,13 @@ Not reachable: </source>
         <translation>開啟資料夾</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2705"/>
+        <source>
+Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library &amp; web).</source>
+        <translation>
+成人網站已關閉，因此不會搜尋 doujin-savedata.blog.jp（DLsite / FANZA 遊戲）（設定 → 收藏庫 &amp; 網路）。</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="3049"/>
         <source>Open page in browser</source>
         <translation>在瀏覽器中開啟頁面</translation>
@@ -2333,11 +2338,6 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3232"/>
         <source>Change folder</source>
         <translation>更改資料夾</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3233"/>
-        <source>Don&apos;t ask me again (Settings → Library turns it back on)</source>
-        <translation>不再詢問（可在 設定 → 收藏庫 中重新開啟）</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3250"/>
@@ -2721,11 +2721,6 @@ Files already there are backed up first; Undo puts them back.</source>
         <translation>選擇外觀</translation>
     </message>
     <message>
-        <location filename="../chira_dialogs.py" line="3598"/>
-        <source>Choose how the launcher looks. You can change every colour later: Settings → Theme.</source>
-        <translation>選擇啟動器的外觀。之後可以修改任何顏色：設定 → 主題。</translation>
-    </message>
-    <message>
         <location filename="../chira_dialogs.py" line="3603"/>
         <source>Keep my current look</source>
         <translation>保持現在的外觀</translation>
@@ -2734,11 +2729,6 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3629"/>
         <source>Where are your games?</source>
         <translation>你的遊戲在哪裡？</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3629"/>
-        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Browse…, or drop an .exe).</source>
-        <translation>選擇存放 Windows 遊戲的資料夾。收藏庫現在就可以掃描；之後也能逐個新增遊戲（「瀏覽…」或拖入 .exe）。</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3634"/>
@@ -2886,6 +2876,21 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3699"/>
         <source>All of this can be changed later on the Settings tab.</source>
         <translation>以上內容之後都可以在「設定」分頁中修改。</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3546"/>
+        <source>Don&apos;t ask me again (Settings → Library &amp; web turns it back on)</source>
+        <translation>不再詢問（可在 設定 → 收藏庫 &amp; 網路 中重新開啟）</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3928"/>
+        <source>Choose how the launcher looks. You can change every colour later: Settings → Look → Theme.</source>
+        <translation>選擇啟動器的外觀。之後可以修改任何顏色：設定 → 外觀 → 主題。</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3959"/>
+        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Library → ⋯ → Add a game&apos;s exe, or drop an .exe).</source>
+        <translation>選擇存放 Windows 遊戲的資料夾。收藏庫現在就可以掃描；之後也能逐個新增遊戲（收藏庫 → ⋯ → 新增遊戲 exe，或拖入 .exe）。</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3703"/>
@@ -5675,15 +5680,6 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
         <translation>正在尋找 {name} 的網站標題…</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="1831"/>
-        <source>
-
-{kept} of them have a rating, notes or play time. Those stay in History and come back if the game is added again.</source>
-        <translation>
-
-其中 {kept} 個有評分、筆記或遊玩時間。它們保留在歷史中，重新新增遊戲後會恢復。</translation>
-    </message>
-    <message>
         <location filename="../chira_ui_library.py" line="1833"/>
         <source>Remove from library</source>
         <translation>從收藏庫中移除</translation>
@@ -5858,6 +5854,15 @@ Copy them to the copy you keep?</source>
         <location filename="../chira_ui_library.py" line="2063"/>
         <source>The last fetch is still stopping, try again in a moment</source>
         <translation>上一次取得仍在停止中，請稍後再試</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1840"/>
+        <source>
+
+With a rating, notes or play time: {kept}. That stays in History and comes back if the game is added again.</source>
+        <translation>
+
+有評分、筆記或遊玩時間的：{kept} 個。這些會保留在歷史中，重新新增遊戲後會恢復。</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="2090"/>
@@ -7981,6 +7986,16 @@ Use {suggestion} instead?</source>
         <location filename="../chira_ui_forums.py" line="158"/>
         <source>Find game</source>
         <translation>尋找遊戲</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="165"/>
+        <source>Wrong game?</source>
+        <translation>不是這個遊戲？</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="166"/>
+        <source>Search for the game by another name</source>
+        <translation>用其他名稱搜尋遊戲</translation>
     </message>
     <message>
         <location filename="../chira_ui_forums.py" line="174"/>

@@ -7,6 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+_early = sorted(m for m in sys.modules if m.startswith("chira_"))
+if _early:          # they already hold the paths of the real home: the tests would delete the user's own library
+    raise RuntimeError(f"import _env before {', '.join(_early)}")
 if "CHIRA_TEST_HOME" not in os.environ:
     os.environ["CHIRA_TEST_HOME"] = tempfile.mkdtemp(prefix="chira-test-home-")
     atexit.register(shutil.rmtree, os.environ["CHIRA_TEST_HOME"], ignore_errors=True)

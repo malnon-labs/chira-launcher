@@ -1729,6 +1729,11 @@ Check your internet connection and try again.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2019"/>
+        <source>Error lines and web search</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2006"/>
         <source>This fixed it…</source>
         <translation type="unfinished"></translation>
@@ -1858,12 +1863,6 @@ Every free model in the list refused the request (free usage limit). Try again l
     <message>
         <location filename="../chira_dialogs.py" line="2431"/>
         <source>Back up your own save folder before copying a downloaded save into it. Downloads come from third-party sites: scan archives, never run .exe files from them.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2433"/>
-        <source>
-Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library).</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -2204,6 +2203,12 @@ Not reachable: </source>
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2705"/>
+        <source>
+Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library &amp; web).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="3049"/>
         <source>Open page in browser</source>
         <translation type="unfinished"></translation>
@@ -2323,11 +2328,6 @@ Files already there are backed up first; Undo puts them back.</source>
     <message>
         <location filename="../chira_dialogs.py" line="3232"/>
         <source>Change folder</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3233"/>
-        <source>Don&apos;t ask me again (Settings → Library turns it back on)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -2711,11 +2711,6 @@ Files already there are backed up first; Undo puts them back.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../chira_dialogs.py" line="3598"/>
-        <source>Choose how the launcher looks. You can change every colour later: Settings → Theme.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <location filename="../chira_dialogs.py" line="3603"/>
         <source>Keep my current look</source>
         <translation type="unfinished"></translation>
@@ -2723,11 +2718,6 @@ Files already there are backed up first; Undo puts them back.</source>
     <message>
         <location filename="../chira_dialogs.py" line="3629"/>
         <source>Where are your games?</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3629"/>
-        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Browse…, or drop an .exe).</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -2875,6 +2865,21 @@ Files already there are backed up first; Undo puts them back.</source>
     <message>
         <location filename="../chira_dialogs.py" line="3699"/>
         <source>All of this can be changed later on the Settings tab.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3546"/>
+        <source>Don&apos;t ask me again (Settings → Library &amp; web turns it back on)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3928"/>
+        <source>Choose how the launcher looks. You can change every colour later: Settings → Look → Theme.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3959"/>
+        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Library → ⋯ → Add a game&apos;s exe, or drop an .exe).</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -5587,13 +5592,6 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="1831"/>
-        <source>
-
-{kept} of them have a rating, notes or play time. Those stay in History and come back if the game is added again.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <location filename="../chira_ui_library.py" line="1833"/>
         <source>Remove from library</source>
         <translation type="unfinished"></translation>
@@ -5760,6 +5758,13 @@ Copy them to the copy you keep?</source>
     <message>
         <location filename="../chira_ui_library.py" line="2063"/>
         <source>The last fetch is still stopping, try again in a moment</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1840"/>
+        <source>
+
+With a rating, notes or play time: {kept}. That stays in History and comes back if the game is added again.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -7838,6 +7843,16 @@ Use {suggestion} instead?</source>
     <message>
         <location filename="../chira_ui_forums.py" line="158"/>
         <source>Find game</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="165"/>
+        <source>Wrong game?</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="166"/>
+        <source>Search for the game by another name</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

@@ -1730,6 +1730,11 @@ Check your internet connection and try again.</source>
         <translation>삭제하지 못했습니다:</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2019"/>
+        <source>Error lines and web search</source>
+        <translation>오류 줄과 웹 검색</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="2006"/>
         <source>This fixed it…</source>
         <translation>이걸로 해결됨…</translation>
@@ -1862,13 +1867,6 @@ Every free model in the list refused the request (free usage limit). Try again l
         <location filename="../chira_dialogs.py" line="2431"/>
         <source>Back up your own save folder before copying a downloaded save into it. Downloads come from third-party sites: scan archives, never run .exe files from them.</source>
         <translation>다운로드한 저장 파일을 넣기 전에 자신의 저장 폴더를 백업하세요. 다운로드는 외부 사이트에서 옵니다. 압축 파일을 검사하고 그 안의 .exe는 절대 실행하지 마세요.</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="2433"/>
-        <source>
-Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library).</source>
-        <translation>
-성인 사이트가 꺼져 있어 doujin-savedata.blog.jp(DLsite / FANZA 게임)는 검색하지 않습니다(설정 → 라이브러리).</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="2441"/>
@@ -2209,6 +2207,13 @@ Not reachable: </source>
         <translation>폴더 열기</translation>
     </message>
     <message>
+        <location filename="../chira_dialogs.py" line="2705"/>
+        <source>
+Adult sites are off, so doujin-savedata.blog.jp (DLsite / FANZA games) is not searched (Settings → Library &amp; web).</source>
+        <translation>
+성인 사이트가 꺼져 있어 doujin-savedata.blog.jp(DLsite / FANZA 게임)는 검색하지 않습니다(설정 → 라이브러리 &amp; 웹).</translation>
+    </message>
+    <message>
         <location filename="../chira_dialogs.py" line="3049"/>
         <source>Open page in browser</source>
         <translation>브라우저에서 페이지 열기</translation>
@@ -2333,11 +2338,6 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3232"/>
         <source>Change folder</source>
         <translation>폴더 바꾸기</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3233"/>
-        <source>Don&apos;t ask me again (Settings → Library turns it back on)</source>
-        <translation>다시 묻지 않기 (설정 → 라이브러리에서 다시 켜기)</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3250"/>
@@ -2721,11 +2721,6 @@ Files already there are backed up first; Undo puts them back.</source>
         <translation>모양 선택</translation>
     </message>
     <message>
-        <location filename="../chira_dialogs.py" line="3598"/>
-        <source>Choose how the launcher looks. You can change every colour later: Settings → Theme.</source>
-        <translation>런처의 모양을 고르세요. 모든 색은 나중에 바꿀 수 있습니다: 설정 → 테마.</translation>
-    </message>
-    <message>
         <location filename="../chira_dialogs.py" line="3603"/>
         <source>Keep my current look</source>
         <translation>지금 모양 유지</translation>
@@ -2734,11 +2729,6 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3629"/>
         <source>Where are your games?</source>
         <translation>게임은 어디에 있나요?</translation>
-    </message>
-    <message>
-        <location filename="../chira_dialogs.py" line="3629"/>
-        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Browse…, or drop an .exe).</source>
-        <translation>Windows 게임이 있는 폴더를 고르세요. 지금 검색할 수 있고, 게임은 나중에 하나씩 추가할 수도 있습니다(찾아보기… 또는 .exe 끌어놓기).</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3634"/>
@@ -2886,6 +2876,21 @@ Files already there are backed up first; Undo puts them back.</source>
         <location filename="../chira_dialogs.py" line="3699"/>
         <source>All of this can be changed later on the Settings tab.</source>
         <translation>모두 나중에 설정 탭에서 바꿀 수 있습니다.</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3546"/>
+        <source>Don&apos;t ask me again (Settings → Library &amp; web turns it back on)</source>
+        <translation>다시 묻지 않기 (설정 → 라이브러리 &amp; 웹에서 다시 켜기)</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3928"/>
+        <source>Choose how the launcher looks. You can change every colour later: Settings → Look → Theme.</source>
+        <translation>런처의 모양을 고르세요. 모든 색은 나중에 바꿀 수 있습니다: 설정 → 모양 → 테마.</translation>
+    </message>
+    <message>
+        <location filename="../chira_dialogs.py" line="3959"/>
+        <source>Pick the folders that hold your Windows games. The library can scan them now; you can always add single games later (Library → ⋯ → Add a game&apos;s exe, or drop an .exe).</source>
+        <translation>Windows 게임이 있는 폴더를 고르세요. 지금 검색할 수 있고, 게임은 나중에 하나씩 추가할 수도 있습니다(라이브러리 → ⋯ → 게임 exe 추가 또는 .exe 끌어놓기).</translation>
     </message>
     <message>
         <location filename="../chira_dialogs.py" line="3703"/>
@@ -5675,15 +5680,6 @@ Games that are no longer in the library are forgotten: rating, notes and play ti
         <translation>{name}의 사이트 제목 찾는 중…</translation>
     </message>
     <message>
-        <location filename="../chira_ui_library.py" line="1831"/>
-        <source>
-
-{kept} of them have a rating, notes or play time. Those stay in History and come back if the game is added again.</source>
-        <translation>
-
-그중 {kept}개는 평점, 메모 또는 플레이 시간이 있습니다. 기록에 남으며 게임을 다시 추가하면 돌아옵니다.</translation>
-    </message>
-    <message>
         <location filename="../chira_ui_library.py" line="1833"/>
         <source>Remove from library</source>
         <translation>라이브러리에서 제거</translation>
@@ -5858,6 +5854,15 @@ Copy them to the copy you keep?</source>
         <location filename="../chira_ui_library.py" line="2063"/>
         <source>The last fetch is still stopping, try again in a moment</source>
         <translation>이전 가져오기를 아직 중지하는 중입니다. 잠시 후 다시 시도하세요</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_library.py" line="1840"/>
+        <source>
+
+With a rating, notes or play time: {kept}. That stays in History and comes back if the game is added again.</source>
+        <translation>
+
+평점, 메모 또는 플레이 시간이 있는 게임: {kept}개. 기록에 남으며 게임을 다시 추가하면 돌아옵니다.</translation>
     </message>
     <message>
         <location filename="../chira_ui_library.py" line="2090"/>
@@ -7981,6 +7986,16 @@ Use {suggestion} instead?</source>
         <location filename="../chira_ui_forums.py" line="158"/>
         <source>Find game</source>
         <translation>게임 찾기</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="165"/>
+        <source>Wrong game?</source>
+        <translation>다른 게임인가요?</translation>
+    </message>
+    <message>
+        <location filename="../chira_ui_forums.py" line="166"/>
+        <source>Search for the game by another name</source>
+        <translation>다른 이름으로 게임 검색</translation>
     </message>
     <message>
         <location filename="../chira_ui_forums.py" line="174"/>

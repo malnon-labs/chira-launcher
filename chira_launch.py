@@ -744,7 +744,7 @@ class LaunchMixin:
                                 engine, log_file(self.game), context, ui,
                                 options=(self.options_edit.text,
                                          lambda text, exe=self.game: self.set_options_of(exe, text)),
-                                game_running=lambda: bool(self.play_now))
+                                game_running=lambda: bool(self.play_now), shared=shared)
         result = dialog.exec()
         if dialog.result:
             self.last_diagnosis = dialog.report_text()    # offered in Settings → Help → Report a bug

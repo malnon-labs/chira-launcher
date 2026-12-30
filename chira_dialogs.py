@@ -136,7 +136,13 @@ class CoverPicker(SearchDialog):
         self.grid.currentItemChanged.connect(self.on_pick)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        web = buttons.addButton(tr("Search web ↗"), QDialogButtonBox.ActionRole)
+        set_role(buttons.button(QDialogButtonBox.Ok), "primary")
+        others = QHBoxLayout()                      # other ways to a picture: left, away from OK and Cancel
+        web, paste, file_button = (QPushButton(text) for text in (tr("Search web ↗"), tr("Paste image"), tr("Image file…")))
+        for b in (web, paste, file_button):
+            others.addWidget(b)
+        others.addStretch(1)
+        others.addWidget(buttons)
         web.setToolTip(tr("Opens an image search (filters off) in a private browser window. Copy an "
                           "image there, then press Paste image, or drag it onto this window."))
         web_menu = QMenu(web)
@@ -144,14 +150,12 @@ class CoverPicker(SearchDialog):
             web_menu.addAction(name, lambda t=template: open_private(
                 covers.web_search_url(t, self.query.text().strip())))
         web.setMenu(web_menu)
-        paste = buttons.addButton(tr("Paste image"), QDialogButtonBox.ActionRole)
         paste.setToolTip(tr("Use an image or image link from the clipboard"))
         paste.clicked.connect(self.paste_image)
-        file_button = buttons.addButton(tr("Image file…"), QDialogButtonBox.ActionRole)
         file_button.clicked.connect(self.pick_file)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        box.addWidget(buttons)
+        box.addLayout(others)
 
         self.search(first=True)
 
@@ -410,6 +414,7 @@ class TagDialog(QDialog):
         self.info = WrapLabel(grey=True)
         box.addWidget(self.info)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        set_role(buttons.button(QDialogButtonBox.Ok), "primary")
         tick = buttons.addButton(tr("Tick all site tags"), QDialogButtonBox.ActionRole)
         tick.clicked.connect(self.tick_site_tags)
         self.refetch = buttons.addButton(tr("Fetch from sites"), QDialogButtonBox.ActionRole)
@@ -585,7 +590,7 @@ class ScanDialog(QDialog):
         box.addWidget(self.list, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText(tr("Add ticked"))
+        set_role(buttons.button(QDialogButtonBox.Ok), "primary").setText(tr("Add ticked"))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         box.addWidget(buttons)
@@ -1938,9 +1943,10 @@ class DiagnoseDialog(SearchDialog):
               ("Yandex", "https://yandex.com/search/?text={}"))
 
     def __init__(self, parent, exe, prefix, name, engine, game_log, context="", ui=None, options=None,
-                 game_running=lambda: False):
+                 game_running=lambda: False, shared=False):
         """options: (get, set) of the game's launch options text, for Apply under a finding (None: no Apply).
-        game_running: whether any game runs right now; no local model is used then."""
+        game_running: whether any game runs right now; no local model is used then.
+        shared: other games use this prefix too."""
         super().__init__(parent)
         self.context = context
         self.options = options
@@ -2010,7 +2016,15 @@ class DiagnoseDialog(SearchDialog):
         self.tick.timeout.connect(self.ai_tick)
 
         row = QHBoxLayout()
-        row.addWidget(QLabel(tr("Error lines from the logs (pick one, edit the search, then search):")), 1)
+        self.more = QToolButton()                    # the rest is folded away: the advice above is what counts
+        self.more.setText(tr("Error lines and web search"))
+        self.more.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.more.setAutoRaise(True)
+        self.more.setCheckable(True)
+        self.more.toggled.connect(self.show_details)
+        self.more.clicked.connect(lambda on: self.ui.update(diag_details=on))        # the user's choice is remembered
+        row.addWidget(self.more)
+        row.addStretch(1)
         self.fixed_button = set_icon(set_role(QPushButton(tr("This fixed it…")), "secondary"), "check")
         self.fixed_button.setToolTip(tr("Write down what solved an error. When a similar one shows up in any game, Chira shows "
                                         "it here. It stays on your PC."))
@@ -2018,11 +2032,16 @@ class DiagnoseDialog(SearchDialog):
         self.fixed_button.setEnabled(False)
         row.addWidget(self.fixed_button)
         box.addLayout(row)
+        self.details = QWidget()
+        folded = QVBoxLayout(self.details)
+        folded.setContentsMargins(0, 0, 0, 0)
+        folded.addWidget(QLabel(tr("Error lines from the logs (pick one, edit the search, then search):")))
         self.errors = QListWidget()
         self.errors.currentItemChanged.connect(self.pick)
         self.errors.itemDoubleClicked.connect(lambda _: self.search(self.SEARCH[0][1]))
-        box.addWidget(self.errors, 2)
+        folded.addWidget(self.errors, 1)
         self.errors.setMinimumHeight(70)
+        box.addWidget(self.details, 3)
 
         row = QHBoxLayout()
         self.query = QLineEdit()
@@ -2050,7 +2069,7 @@ class DiagnoseDialog(SearchDialog):
         more.setPopupMode(QToolButton.InstantPopup)
         row.addWidget(search)
         row.addWidget(more)
-        box.addLayout(row)
+        folded.addLayout(row)
 
         row = QHBoxLayout()
         row.addWidget(QLabel(tr("Also gather (shown here and sent with Ask AI):")))
@@ -2077,17 +2096,19 @@ class DiagnoseDialog(SearchDialog):
             if box_.isChecked():
                 self.toggle_facts(key, True)
         row.addStretch(1)
-        box.addLayout(row)
+        copy = set_icon(QPushButton(tr("Copy report")), "copy")
+        copy.setToolTip(tr("Copies the findings and error lines, e.g. to paste into a forum post or an AI chat."))
+        copy.clicked.connect(self.copy_report)
+        row.addWidget(copy)
+        folded.addLayout(row)
+        self.more.setChecked(bool(self.ui.get("diag_details")))
+        self.show_details(self.more.isChecked())
 
         row = QHBoxLayout()
         self.logs_button = set_icon(QPushButton(tr("Open log")), "file-text")
         self.logs_menu = QMenu(self.logs_button)
         self.logs_button.setMenu(self.logs_menu)
         row.addWidget(self.logs_button)
-        copy = set_icon(QPushButton(tr("Copy report")), "copy")
-        copy.setToolTip(tr("Copies the findings and error lines, e.g. to paste into a forum post or an AI chat."))
-        copy.clicked.connect(self.copy_report)
-        row.addWidget(copy)
         self.ask = set_icon(QPushButton(tr("Ask AI")), "sparkles")
         set_role(self.ask, "primary")
         self.ask.setToolTip(tr("Runs opencode (web search only; shell and file access are blocked) with the "
@@ -2114,8 +2135,9 @@ class DiagnoseDialog(SearchDialog):
             bridge().run(self.free_models, self.fill_models)
             bridge().run(ocsetup.update_available, lambda tag: setattr(self, "update_to", tag)
                          if alive(self) and isinstance(tag, str) else None)
-        row.addWidget(self.ask)
-        row.addWidget(self.model)
+        self.model.lineEdit().setCursorPosition(0)           # else a long name shows without its first letters
+        self.model.currentTextChanged.connect(
+            lambda *_: self.model.lineEdit().hasFocus() or self.model.lineEdit().setCursorPosition(0))
         self.relaunch = set_icon(QPushButton(tr("Relaunch with Proton log")), "rotate-ccw")
         self.relaunch.setToolTip(tr("Launches once with PROTON_LOG=1 (detailed, can be large); "
                                     "your saved options are not changed."))
@@ -2123,12 +2145,18 @@ class DiagnoseDialog(SearchDialog):
         self.relaunch.setVisible(not WINDOWS)
         row.addWidget(self.relaunch)
         row.addStretch(1)
+        row.addWidget(self.model)
+        row.addWidget(self.ask)
         close = QPushButton(tr("Close"))
         close.clicked.connect(self.reject)
         row.addWidget(close)
         box.addLayout(row)
 
-        bridge().run(lambda: diag.analyze(exe, prefix, engine, game_log), self.show_result)
+        bridge().run(lambda: diag.analyze(exe, prefix, engine, game_log, shared=shared), self.show_result)
+
+    def show_details(self, on):
+        self.details.setVisible(on)
+        self.more.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
 
     def fix_links(self, advice, word):
         """Apply links for the launch options an advice quotes (none without a game to apply them to)."""
@@ -2261,13 +2289,15 @@ class DiagnoseDialog(SearchDialog):
                     f"→ {html_escape(tr(f['advice']))}<br>"
                     + self.fix_links(f["advice"], apply)
                     + f"<span style='color:#888'>{html_escape(f['source'])}: "
-                    f"{html_escape(f['line'][:160])}</span></p>")
+                    f"{html_escape(self.tidy(f['line'])[:160])}</span></p>")
         else:
+            if not getattr(self, "filled", False):       # then the error lines are all there is
+                self.more.setChecked(True)
             parts.append(f"<h3 style='color:{theme.color('accent')}'>{nothing}</h3><p>{below}</p>")
         for ev in result.get("events", []):
-            pre = (html_escape("\n".join(ev["before"][-12:]))
-                   + f"\n<span style='color:{theme.color('danger_text')}'><b>▶ {html_escape(ev['line'])}</b></span>\n"
-                   + html_escape("\n".join(ev["after"][:5])))
+            pre = (html_escape(self.tidy("\n".join(ev["before"][-12:])))
+                   + f"\n<span style='color:{theme.color('danger_text')}'><b>▶ {html_escape(self.tidy(ev['line']))}</b></span>\n"
+                   + html_escape(self.tidy("\n".join(ev["after"][:5]))))
             where = tr("{source}, line {line_no}").format(source=html_escape(ev['source']), line_no=ev['line_no'])
             parts.append(f"<h3 style='color:{theme.color('danger_text')}'>{first_fatal} "
                          f"<span style='color:#888;font-weight:normal'>({where})</span></h3>"
@@ -2300,22 +2330,27 @@ class DiagnoseDialog(SearchDialog):
         self.logs_menu.addSeparator()
         self.logs_menu.addAction(tr("Logs folder"), lambda: open_path(LOG_DIR))
         for ev in result.get("events", []):
-            item = QListWidgetItem(tr("▶ first fatal: {line}").format(line=ev['line']))
+            item = QListWidgetItem(tr("▶ first fatal: {line}").format(line=self.tidy(ev['line'])))
             item.setForeground(QColor(theme.color('danger_text')))
             item.setToolTip(f"{ev['source']}, line {ev['line_no']}")
             item.setData(Qt.UserRole, ev["line"])
             self.errors.addItem(item)
         for e in result["errors"]:
-            item = QListWidgetItem(f"{e['count']}× {e['clean']}")
+            item = QListWidgetItem(f"{e['count']}× {self.tidy(e['clean'])}")
             item.setToolTip(plain_tip(f"{e['source']}\n{e['line']}"))
             item.setData(Qt.UserRole, e["clean"])
             self.errors.addItem(item)
         if self.errors.count():
             self.errors.setCurrentRow(0)
 
+    @staticmethod
+    def tidy(line):
+        """Without the empty brackets a removed path leaves behind."""
+        return re.sub(r" ?\(which is needed by \)", "", line)
+
     def pick(self, item, _previous=None):
         if item:
-            self.query.setText(diag.search_query(item.data(Qt.UserRole), self.engine))
+            self.query.setText(diag.search_query(self.tidy(item.data(Qt.UserRole)), self.engine))
 
     def search(self, template):
         text = self.query.text().strip()
@@ -2699,7 +2734,7 @@ class SaveFinder(SearchDialog):
                                   "Downloads come from third-party sites: scan archives, never run .exe files "
                                   "from them.") + ("" if covers.NSFW else tr("\nAdult sites are off, so "
                                   "doujin-savedata.blog.jp (DLsite / FANZA games) is not searched "
-                                  "(Settings → Library)."))), "hint")
+                                  "(Settings → Library & web)."))), "hint")
         note.setWordWrap(True)
         box.addWidget(note)
 
@@ -2758,7 +2793,7 @@ class SaveFinder(SearchDialog):
                 menu.addAction(label, lambda u=url: open_private(u))
 
     def set_engine(self, name):
-        """Search engine for this window's browser searches (the default stays in Settings → Library)."""
+        """Search engine for this window's browser searches (the default stays in Settings → Library & web)."""
         self.engine_name = name
 
     def search(self, again=None):
@@ -2938,6 +2973,9 @@ class SaveBulkDialog(QDialog):
         self.keep.setVisible(idle)
         self.start_button.setVisible(idle or job.finished)
         self.start_button.setText(tr("Start") if idle else tr("Run again"))
+        role = "primary" if idle else "secondary"                     # then the games that need you come first
+        if self.start_button.property("role") != role:
+            set_role(self.start_button, role)
         self.stop_button.setVisible(job.running)
         self.stop_button.setEnabled(not job.cancelled)
         self.undo_button.setVisible(bool(counts[bulk.INSTALLED]) and not job.running)
@@ -3535,7 +3573,7 @@ class SaveInstallDialog(QDialog):
         box.setInformativeText(tr("Found by: {why}.\nFiles already there are backed up first; Undo puts them "
                                   "back.").format(why=why))
         install = yes_no_buttons(box, tr("Install"), tr("Change folder"))
-        never = QCheckBox(tr("Don't ask me again (Settings → Library turns it back on)"))
+        never = QCheckBox(tr("Don't ask me again (Settings → Library & web turns it back on)"))
         box.setCheckBox(never)
         box.exec()
         if box.clickedButton() is not install:
@@ -3745,6 +3783,10 @@ class ToolDialog(QDialog):
         box.addWidget(buttons)
         self.update_state()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        grow_to_fit(self)
+
     def update_state(self, *_):
         path = self.path.text()
         self.ok.setEnabled(bool(path))
@@ -3851,6 +3893,7 @@ class FoldersDialog(QDialog):
         note.setVisible(not WINDOWS)
         grid.addWidget(note, r, 0, 1, 2)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        set_role(buttons.button(QDialogButtonBox.Save), "primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         grid.addWidget(buttons, r + 1, 0, 1, 2)
@@ -3913,7 +3956,7 @@ class SetupWizard(QDialog):
         self.launcher = parent
         self.original_theme = dict(getattr(parent, "theme_cfg", {}) or {})
         v = page(tr("Pick a look"), tr("Choose how the launcher looks. You can change every colour later: "
-                    "Settings → Theme."))
+                    "Settings → Look → Theme."))
         self.look_group = QButtonGroup(self)
         self.looks = {}
         if P.data.get("setup_done"):      # "Run setup again": keeping the current look is the safe default
@@ -3944,7 +3987,7 @@ class SetupWizard(QDialog):
 
         # 3. games folders
         v = page(tr("Where are your games?"), tr("Pick the folders that hold your Windows games. The library can "
-                    "scan them now; you can always add single games later (Browse…, or drop an .exe)."))
+                    "scan them now; you can always add single games later (Library → ⋯ → Add a game's exe, or drop an .exe)."))
         suggested = [str(p) for p in (HOME / "Games",) if p.is_dir()]
         self.games = GamesDirsBox(P.data["games_dirs"] or suggested)
         v.addWidget(self.games)
@@ -4012,6 +4055,12 @@ class SetupWizard(QDialog):
             label = set_role(QLabel(text), kind)
             label.setWordWrap(True)
             return label
+        self.no_ai = QRadioButton(tr("Not now"))
+        v.addWidget(self.no_ai)
+        later = QVBoxLayout()
+        later.setContentsMargins(26, 0, 0, 8)
+        later.addWidget(note(tr("You can also turn it on later: Diagnose → Ask AI."), "muted"))
+        v.addLayout(later)
         self.use_opencode = QRadioButton(tr("Online, with opencode"))
         v.addWidget(self.use_opencode)
         online = QVBoxLayout()
@@ -4030,7 +4079,6 @@ class SetupWizard(QDialog):
             online.addWidget(ok)
         else:
             online.addWidget(self.ai)
-            online.addWidget(note(tr("You can also turn it on later: Diagnose → Ask AI."), "muted"))
         chosen = saved.get("ai_local_model") if saved.get("ai_use_local") else None
         self.use_gemma = QRadioButton(tr("With {name} on this computer").format(name=gemma.NAME))
         self.use_gemma.setEnabled(False)                 # until the graphics card was looked at
@@ -4066,9 +4114,14 @@ class SetupWizard(QDialog):
         self.use_local.setChecked(bool(self.active_local))
         for w in (self.use_local, self.local_models):
             w.setVisible(bool(self.active_local))        # the others once Ollama has answered
-        self.use_opencode.setChecked(not chosen)
+        self.use_opencode.setChecked(not chosen and bool(self.opencode))
+        self.no_ai.setChecked(not chosen and not self.opencode)
+        self.no_ai.setVisible(not self.opencode)
+        later.itemAt(0).widget().setVisible(not self.opencode)
         self.use_opencode.toggled.connect(self.ai.setEnabled)        # opencode is not needed for the other two
-        self.ai.setEnabled(not chosen)
+        if not self.opencode:
+            self.use_opencode.toggled.connect(self.ai.setChecked)    # picking it means setting it up
+        self.ai.setEnabled(self.use_opencode.isChecked())
         v.addStretch(1)
         v.addWidget(set_role(QLabel(tr("All of this can be changed later on the Settings tab.")), "muted"))
 

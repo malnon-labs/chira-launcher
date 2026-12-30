@@ -282,7 +282,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
 
     def style_about(self):
         """(Re)fill the About tab with the link colour of the current theme (the default is dark blue)."""
-        link = theme.color("accent")
+        link = theme.color("accent_label")
         self.about_title.setText(
             tr("<h2>{app_name}</h2>Version {app_version} · free software, GPL-3.0-or-later<br><a "
                "style='color:{link}' "
@@ -485,6 +485,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.size_slider.setValue(int(ui.get("size", 54)))
         self.size_slider.setToolTip(tr("Cover / card size"))
         self.size_slider.setMaximumWidth(140)
+        self.size_slider.setMinimumWidth(80)
         self.size_slider.valueChanged.connect(self.on_view_changed)
         row.addWidget(QLabel(tr("Size")))
         row.addWidget(self.size_slider)
@@ -497,6 +498,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.sort_combo.setToolTip(tr("Sort / group the library"))
         self.sort_combo.currentIndexChanged.connect(self.on_view_changed)
         self.sub_combo = QComboBox()
+        self.sub_combo.setMinimumWidth(145)                 # this and the tags give way in a small window
         for key, text in (("played", tr("then Last played")), ("name", tr("then Name")), ("added", tr("then Date")),
                           ("time", tr("then Most played")), ("rating", tr("then Rating"))):
             self.sub_combo.addItem(text, key)
@@ -508,6 +510,8 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         self.folder_order_button.setToolTip(tr("Drag the folders into the order you want"))
         self.folder_order_button.clicked.connect(self.edit_folder_order)
         self.tag_combo = QComboBox()
+        self.tag_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.tag_combo.setMinimumContentsLength(4)
         self.tag_combo.setToolTip(tr("Show only games with this tag"))
         self.tag_combo.currentIndexChanged.connect(self.on_view_changed)
         self.filter_button = QToolButton()
@@ -1290,7 +1294,7 @@ class Launcher(GamePageMixin, LibraryMixin, ThemeMixin, LaunchMixin, QWidget):
         if hasattr(self, "page_tabs"):      # VR on: the Launch settings tab says so (it's set there)
             self.page_tabs.setTabText(1, tr("Launch settings · VR") if vr_on else tr("Launch settings"))
             self.page_tabs.tabBar().setTabTextColor(1, QColor(theme.color("warning_text")) if vr_on
-                                                    else self.palette().windowText().color())
+                                                    else QApplication.palette().windowText().color())
         self.update_vr_note()
         prefix_now = self.effective_prefix(self.game)[0] if self.game else None
         entry = self.library.get(self.game) if self.game else None

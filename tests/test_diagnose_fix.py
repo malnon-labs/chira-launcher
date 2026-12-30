@@ -1,5 +1,7 @@
 """Diagnose → Apply: a launch option quoted in a finding's advice goes into the game's launch options."""
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from _env import HOME, linux_only
@@ -47,7 +49,80 @@ class Fixes(unittest.TestCase):
             core.merge_options("X='broken", "Y=2")
 
 
+class SharedPrefix(unittest.TestCase):
+    """A prefix many games share holds all their logs; Diagnose reads this game's."""
+
+    def found(self, logs, exe="Games/Quiet Orbit/Game.exe", shared=True):
+        with tempfile.TemporaryDirectory(dir=HOME) as tmp:
+            tmp = Path(tmp)
+            low = tmp / "prefix/pfx/drive_c/users/steamuser/AppData/LocalLow"
+            for name, text in logs.items():
+                (low / name).mkdir(parents=True)
+                (low / name / "Player.log").write_text(text.replace("TMP", tmp.as_posix()), encoding="utf-8")
+            (tmp / exe).parent.mkdir(parents=True)
+            (tmp / exe).touch()
+            with mock.patch.object(diag, "WINDOWS", False), mock.patch.dict(diag.P.data, games_dirs=[str(tmp / "Games")]):
+                return [p.parent.name for label, p in diag.find_logs(tmp / exe, tmp / "prefix", tmp / "none.log", shared)
+                        if label == "Engine log"]
+
+    def test_other_games_logs_are_left_out(self):
+        others = {"Ann/Tidebound": "x", "Bob/Paper Comet": "x"}
+        self.assertEqual(self.found(others), [])
+        self.assertEqual(self.found({**others, "Cy/Quiet Orbit": "x"}), ["Quiet Orbit"])
+
+    def test_a_log_that_names_the_games_folder_is_its_own(self):
+        self.assertEqual(self.found({"Ann/Tidebound": "Mono path[0] = 'Z:TMP/Games/Other/Game_Data/Managed'",
+                                     "Cy/静かな軌道": "Mono path[0] = 'Z:TMP/Games/Quiet Orbit/Game_Data/Managed'"}), ["静かな軌道"])
+
+    def test_in_a_prefix_of_its_own_every_log_is_kept(self):
+        self.assertEqual(sorted(self.found({"Cy/静かな軌道": "x", "Cy/Quiet Orbit": "x"}, shared=False)),
+                         ["Quiet Orbit", "静かな軌道"])
+
+    def test_a_version_in_the_folders_name_does_not_hide_the_log(self):
+        self.assertEqual(self.found({"Cy/Nova": "x", "Bob/Tidebound": "x"}, "Games/Nova v1.2/Game.exe"), ["Nova"])
+
+    def test_an_exe_right_in_the_games_folder(self):
+        logs = {"Bob/Tidebound": "Mono path[0] = 'Z:TMP/Games/Tidebound/Game_Data/Managed'",
+                "Cy/静かな軌道": "Mono path[0] = 'Z:TMP/Games/Orbit_Data/Managed'"}
+        self.assertEqual(self.found(logs, "Games/Orbit.exe"), ["静かな軌道"])
+
+
 class Dialog(unittest.TestCase):
+
+    def window(self, ui=None):
+        with mock.patch.object(d, "bridge"), mock.patch.object(d.ocsetup, "find", lambda: None):
+            w = d.DiagnoseDialog(None, HOME / "g.exe", HOME / "pfx", "Alpha", "Unity", HOME / "g.log", ui={} if ui is None else ui)
+        self.addCleanup(w.deleteLater)
+        return w
+
+    def test_the_error_lines_are_folded_away_unless_they_are_all_there_is(self):
+        line = "err:module:import_dll Library a.dll (which is needed by ) not found"
+        found = {"findings": [{"title": "T", "template": "T", "args": [], "advice": "Do this.", "certainty": "known",
+                               "source": "Launcher log", "line": line}], "notes": [], "logs": [], "loops": [],
+                 "events": [{"source": "Launcher log", "line": line, "line_no": 3, "before": [line], "after": [line]}],
+                 "errors": [{"count": 2, "clean": line, "source": "Launcher log", "line": line}]}
+        ui = {}
+        w = self.window(ui)
+        w.show_result(found)
+        self.assertTrue(w.details.isHidden())
+        self.assertNotIn("needed by )", w.summary.toPlainText() + w.errors.item(0).text() + w.query.text())
+        w.more.click()
+        self.assertFalse(w.details.isHidden())
+        self.assertFalse(self.window(ui).details.isHidden())                   # remembered
+        ui = {}
+        w = self.window(ui)
+        w.show_result({**found, "findings": []})
+        self.assertFalse(w.details.isHidden())
+        self.assertNotIn("diag_details", ui)                                   # opened by itself: not a choice to remember
+        w.more.click()
+        w.show_result({**found, "findings": []})                               # drawn again: stays folded
+        self.assertTrue(w.details.isHidden())
+
+    def test_the_models_name_shows_from_its_start(self):
+        w = self.window({"ai_model": "opencode/some-very-long-model-name-that-does-not-fit-the-box-at-all"})
+        self.assertEqual(w.model.lineEdit().cursorPosition(), 0)
+        w.model.setCurrentText("opencode/another-very-long-model-name-that-does-not-fit-the-box")
+        self.assertEqual(w.model.lineEdit().cursorPosition(), 0)
 
     def test_apply_and_undo_from_the_diagnose_window(self):
         result = {"findings": [{"title": "Old DirectX", "template": "Old DirectX", "args": [],

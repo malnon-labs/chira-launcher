@@ -4,15 +4,15 @@ Launch settings · Saves & tools · Notes & tags."""
 from chira_i18n import tr  # noqa: E402
 from chira_common import *  # noqa: F401,F403
 from chira_dialogs import *  # noqa: F401,F403
-from PySide6.QtCore import QEasingCurve, QRect, QVariantAnimation
-from PySide6.QtGui import QKeySequence, QLinearGradient, QPainterPath, QShortcut
+from PySide6.QtCore import QEasingCurve, QEvent, QRect, QVariantAnimation
+from PySide6.QtGui import QKeySequence, QLinearGradient, QPainterPath, QShortcut, QTextLayout
 from PySide6.QtWidgets import QSizePolicy
 from chira_ui_theme import blur_pixmap
 import chira_dupes as dupes
 from chira_icons import menu_icon, set_icon
 
 
-STATUS_DOT = {"not_started": "#8a8a8a", "playing": None, "completed": "#3fb36b", "dropped": "#8a8a8a"}
+STATUS_DOT = {"not_started": "#8a8a8a", "playing": "#4aa3df", "completed": "#3fb36b", "dropped": "#d08a3c"}
 
 
 HERO_RADIUS, HERO_CARD_RADIUS = 14, 12
@@ -23,6 +23,55 @@ def breakable(text):
     """Zero-width spaces after / _ - . and between a lower and an upper case letter, so a long name
     without spaces can wrap."""
     return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[/_\-.])", "\u200b", text or "")
+
+
+class TitleLabel(QLabel):
+    """A game's name on at most two lines; a longer one ends in … and is whole in the tooltip. text() is the whole."""
+
+    def __init__(self):
+        super().__init__()
+        self.full = ""
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.PlainText)
+
+    def setText(self, text):
+        self.full = text or ""
+        self.fit()
+
+    def text(self):
+        return self.full
+
+    def shown(self):
+        return super().text()
+
+    def fit(self):
+        self.ensurePolished()
+        width, fm = self.contentsRect().width(), self.fontMetrics()
+        layout = QTextLayout(self.full, self.font())
+        layout.beginLayout()
+        starts, wide = [], False
+        while len(starts) < 3 and (line := layout.createLine()).isValid():
+            line.setLineWidth(max(width, 1))
+            starts.append(line.textStart())
+            wide = wide or line.naturalTextWidth() > width + 1        # a word longer than the line
+        layout.endLayout()
+        text = self.full
+        if width > 40 and (len(starts) > 2 or wide):                  # narrower: not laid out yet
+            parts = [text[:starts[1]].rstrip(), text[starts[1]:]] if len(starts) > 1 else [text]
+            text = "\n".join(fm.elidedText(part, Qt.ElideRight, width) for part in parts)
+        if text != super().text():
+            super().setText(text)
+        self.setToolTip(plain_tip(self.full.replace("\u200b", "")) if text != self.full else "")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.fit()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self.fit()
 
 
 class HeroBanner(QWidget):
@@ -222,7 +271,8 @@ class GamePageMixin:
         f.setPointSizeF(f.pointSizeF() * 1.2)
         f.setBold(True)
         self.launch_button.setFont(f)
-        self.launch_button.clicked.connect(self.launch_game)
+        self.launch_button.clicked.connect(
+            lambda: self.launch_game() if self.game or self.library.games else self.add_folder())
         self.stop_button = set_icon(QPushButton(tr("Stop")), "square")
         self.stop_button.setEnabled(False)
         set_role(self.stop_button, "danger")
@@ -302,9 +352,7 @@ class GamePageMixin:
         kf.setCapitalization(QFont.AllUppercase)
         kf.setLetterSpacing(QFont.PercentageSpacing, 110)
         self.hero_kicker.setFont(kf)
-        self.hero_title = QLabel()
-        self.hero_title.setWordWrap(True)
-        self.hero_title.setTextFormat(Qt.PlainText)
+        self.hero_title = TitleLabel()
         tf = self.hero_title.font()
         tf.setLetterSpacing(QFont.PercentageSpacing, 97)
         self.hero_title.setFont(tf)
@@ -706,7 +754,7 @@ class GamePageMixin:
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(STATUS_DOT.get(key) or theme.color("accent")))
+        p.setBrush(QColor(STATUS_DOT[key]))
         p.drawEllipse(QRectF(2, 2, size - 4, size - 4))
         p.end()
         return QIcon(pm)
@@ -720,8 +768,8 @@ class GamePageMixin:
             self.stars.hide()
             return
         status = lib.status_of(entry) if entry else "not_started"
-        w = self.palette().window().color()
-        fg = self.palette().windowText().color().name()
+        pal = QApplication.palette()                     # as in style_hero_card
+        w, fg = pal.window().color(), pal.windowText().color().name()
         self.hero_status.setIcon(self.status_dot(status))
         self.hero_status.setText(f"{lib.STATUS_NAMES[status]}  ▾")
         if copies:
@@ -819,7 +867,7 @@ class GamePageMixin:
         """Launch card: the window colour, mostly opaque, with a faint light rim (follows the theme)."""
         if not hasattr(self, "hero_card_frame"):
             return
-        w = self.palette().window().color()
+        w = QApplication.palette().window().color()         # the window's own palette is one theme behind at start
         a = getattr(self, "theme_cfg", {}).get("card_opacity", 75) / 100
         self.hero_card_frame.setStyleSheet(
             f"QFrame#heroCard {{ background: rgba({w.red()},{w.green()},{w.blue()},{a:.2f}); border: 1px solid "
@@ -830,14 +878,14 @@ class GamePageMixin:
         reads on light and dark themes alike. "QLabel { }" selectors keep the right-click menu normal."""
         if not hasattr(self, "hero_title"):
             return
-        fg = self.palette().windowText().color()
+        fg = QApplication.palette().windowText().color()
         rgb = f"{fg.red()},{fg.green()},{fg.blue()}"
         size = getattr(self, "hero_font", 20)
         self.hero_title.setStyleSheet(f"QLabel {{ color: rgb({rgb}); background: transparent; "
                                       f"font-size: {size}pt; font-weight: 700; }}")
         self.hero_kicker.setStyleSheet(f"QLabel {{ color: rgba({rgb},0.70); background: transparent; }}")
         self.hero_facts.setStyleSheet(f"QLabel {{ color: rgba({rgb},0.82); background: transparent; }}")
-        self.hero_vr.setStyleSheet(f"QLabel {{ color: {theme.color('accent')}; background: transparent; "
+        self.hero_vr.setStyleSheet(f"QLabel {{ color: {theme.color('accent_label')}; background: transparent; "
                                    "font-weight: 600; }")
         self.hero.cache = None
         self.hero.update()
@@ -866,6 +914,13 @@ class GamePageMixin:
         entry = self.review_entry()
         game = self.game
         self.hero.set_cover(self.library.cover(game) if game else None)
+        empty = not game and not self.library.games          # nothing to launch: the main button fills the library
+        if empty != self.launch_button.property("addFolder"):
+            self.launch_button.setProperty("addFolder", empty)
+            self.launch_button.setText(tr("Add folder…") if empty else tr("Launch"))
+            set_role(self.launch_button, "primary" if empty else "launch")
+            set_icon(self.launch_button, "folder-plus" if empty else "play", 20)
+        self.diag_button.setEnabled(bool(game))
         if not game:
             self.hero_kicker.setText("")
             self.hero_title.setText(tr("No game yet"))

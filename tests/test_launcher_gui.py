@@ -816,6 +816,7 @@ class LauncherFlows(unittest.TestCase):
         self.assertIn("1 need you", dialog.status.text())
         self.assertTrue(dialog.list.item(1).text().startswith("⚠"))
         self.assertEqual(dialog.start_button.text(), "Run again")
+        self.assertEqual((dialog.start_button.property("role"), dialog.next_button.property("role")), ("secondary", "primary"))
         dialog.go_through()
         self.assertEqual([e["name"] for e in opened], ["Lost"])
         dialog.show()
@@ -2394,7 +2395,8 @@ class SetupWizardFlows(unittest.TestCase):
             for _ in range(d.pages.count() - 1):
                 d.next.click()
             self.assertFalse(d.ai.isHidden())
-            d.ai.setChecked(True)
+            d.use_opencode.click()
+            self.assertTrue(d.ai.isChecked())
             d.next.click()
         self.drive(steps)
         self.assertEqual(self.ai_setups, [[]])

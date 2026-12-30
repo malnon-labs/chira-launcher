@@ -16,7 +16,7 @@ from chira_platform import WINDOWS
 
 APP_ID = "chira"                  # folder names under ~/.config, ~/.local/share, ~/.cache; desktop file chira.desktop
 APP_NAME = "Chira Launcher"
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.5.2"
 OLD_IDS = ()   # earlier folder ids, newest first, moved to APP_ID once at start-up (none since the public release)
 HOME = Path.home()
 

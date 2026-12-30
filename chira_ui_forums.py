@@ -142,7 +142,6 @@ class ForumDialog(SearchDialog):
         self.resize(900, 600)
         box = QVBoxLayout(self)
 
-        row = QHBoxLayout()
         self.forum_box = QComboBox()
         for site in (*(forums.FORUMS if covers.NSFW else ()), *guides.SITES):      # both forums are adult sites
             self.forum_box.addItem(site.name, site)
@@ -152,16 +151,21 @@ class ForumDialog(SearchDialog):
             self.forum_box.setCurrentIndex(0)
         self.query = QLineEdit(entry.get("site_name") or entry["name"])
         self.query.setToolTip(tr("The game's name as the site writes it (mostly English)"))
+        self.looked_for = self.query.text().strip()
         self.query.returnPressed.connect(self.find_threads)
         find = set_icon(set_role(QPushButton(tr("Find game")), "secondary"), "search")
         find.clicked.connect(self.find_threads)
-        row.addWidget(self.forum_box)
+        self.find_row = QWidget()                # only while the right game is still to be found
+        row = QHBoxLayout(self.find_row)
+        row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.query, 1)
         row.addWidget(find)
-        box.addLayout(row)
+        self.find_row.hide()
         self.thread_box = QComboBox()
         self.thread_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        box.addWidget(self.thread_box)
+        self.wrong_game = set_role(QPushButton(tr("Wrong game?")), "quiet")
+        self.wrong_game.setToolTip(tr("Search for the game by another name"))
+        self.wrong_game.clicked.connect(self.toggle_find)
 
         row = QHBoxLayout()
         self.kind_box = QComboBox()
@@ -175,11 +179,17 @@ class ForumDialog(SearchDialog):
         self.newest = QCheckBox(tr("Newest first"))
         look = set_icon(set_role(QPushButton(tr("Search")), "primary"), "search")
         look.clicked.connect(self.search_thread)
+        row.addWidget(self.forum_box)
         row.addWidget(self.kind_box)
         row.addWidget(self.words, 1)
         row.addWidget(self.newest)
         row.addWidget(look)
         box.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(self.thread_box, 1)
+        row.addWidget(self.wrong_game)
+        box.addLayout(row)
+        box.addWidget(self.find_row)
 
         self.status = set_role(QLabel(), "muted")
         self.status.setTextFormat(Qt.PlainText)          # holds titles from websites
@@ -199,11 +209,13 @@ class ForumDialog(SearchDialog):
         self.files.currentIndexChanged.connect(self.show_action)
         self.get_button = set_role(QPushButton(tr("Get this save")), "primary")
         self.get_button.clicked.connect(self.get_file)
-        files_row = QHBoxLayout()
+        self.files_row = QWidget()               # shown when there are files
+        files_row = QHBoxLayout(self.files_row)
+        files_row.setContentsMargins(0, 0, 0, 0)
         files_row.addWidget(self.files, 1)
         files_row.addWidget(self.get_button)
         side.addWidget(self.post_view, 1)
-        side.addLayout(files_row)
+        side.addWidget(self.files_row)
         split.addWidget(self.list)
         split.addWidget(right)
         split.setSizes([380, 500])
@@ -299,6 +311,12 @@ class ForumDialog(SearchDialog):
         else:
             self.find_threads()
 
+    def toggle_find(self):
+        self.find_row.setVisible(self.find_row.isHidden())
+        if not self.find_row.isHidden():
+            self.query.setFocus()
+            self.query.selectAll()
+
     def forum_changed(self, *_):
         self.generation += 1                    # an answer on its way is the other forum's
         self.ui["forum"] = self.forum.name
@@ -307,7 +325,7 @@ class ForumDialog(SearchDialog):
         self.start()
 
     def find_threads(self):
-        words = self.query.text().strip()
+        words = self.looked_for = self.query.text().strip()
         if not words:
             return
         forum = self.forum
@@ -329,7 +347,9 @@ class ForumDialog(SearchDialog):
         self.list.clear()
         self.show_post(None)
         if quiet:
+            self.find_row.hide()
             return
+        self.find_row.setVisible(not threads or not (threads[0]["exact"] or threads[0].get("close")))
         if not threads:
             self.status.setText(tr("The game was not found. Try its English name, or a shorter one."))
         elif threads[0]["exact"]:
@@ -347,7 +367,11 @@ class ForumDialog(SearchDialog):
             self.find_posts()
 
     def search_thread(self):
-        """Search was pressed: the thread shown above is the user's choice."""
+        """Search was pressed: the thread shown above is the user's choice. None yet, or another name typed: the game is looked for."""
+        typed = not self.find_row.isHidden() and self.query.text().strip() != self.looked_for
+        if typed or not self.thread_box.currentData():
+            self.find_threads()
+            return
         self.guess = None
         self.find_posts()
 
@@ -440,6 +464,7 @@ class ForumDialog(SearchDialog):
         if not files:
             self.files.addItem(tr("No files here"))
         self.files.setEnabled(bool(files))
+        self.files_row.setVisible(bool(files))
         self.show_action()
 
     def is_save(self):

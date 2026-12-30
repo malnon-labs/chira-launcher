@@ -28,7 +28,7 @@ class Window(unittest.TestCase):
     def setUp(self):
         self.found = [{"title": "RTP guide", "url": "https://example.org/rtp", "text": "Install the RTP."}]
         for target, name, value in ((d, "bridge", lambda: Now()), (d.ocsetup, "find", lambda: None),
-                                    (d.diag, "analyze", lambda *a: RESULT),
+                                    (d.diag, "analyze", lambda *a, **k: RESULT),
                                     (d.localai, "models", lambda: ["ollama/gemma:2b"]),
                                     (d.localai, "search", lambda q: self.found)):
             patch = mock.patch.object(target, name, value)
@@ -372,7 +372,8 @@ class Setup(unittest.TestCase):
 
     def test_opencode_is_the_default_and_a_local_model_can_be_picked(self):
         w = self.wizard(["ollama/a:1b", "ollama/b:2b"])
-        self.assertTrue(w.use_opencode.isChecked())
+        self.assertTrue(w.no_ai.isChecked())
+        w.use_opencode.click()
         self.assertEqual(w.values()["local_model"], "")
         self.assertTrue(self.shown(w, w.local_models))
         self.assertFalse(self.shown(w, w.local_note))
@@ -395,7 +396,8 @@ class Setup(unittest.TestCase):
 
     def test_gemma_can_be_picked_with_a_good_card(self):
         w = self.wizard(gpu=GOOD)
-        self.assertTrue(w.use_opencode.isChecked())
+        self.assertTrue(w.no_ai.isChecked())
+        w.use_opencode.click()
         self.assertTrue(w.use_gemma.isEnabled())
         self.assertIn("Radeon RX 580, 8 GB", w.gemma_state.text())
         w.ai.setChecked(True)
