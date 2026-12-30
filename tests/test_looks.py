@@ -5,11 +5,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_launcher_gui import HOME, PROFILES, app, fresh, v2, write_profiles  # noqa: F401
+from test_launcher_gui import HOME, PROFILES, app, close_leftover_windows, fresh, v2, write_profiles  # noqa: F401
 
 
 class Looks(unittest.TestCase):
     def setUp(self):
+        close_leftover_windows()
         write_profiles()
         self.w = fresh()
 

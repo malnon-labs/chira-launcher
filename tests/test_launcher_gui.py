@@ -65,6 +65,19 @@ def fresh():
 
 
 
+def close_leftover_windows():
+    """Windows of earlier tests: every change of colours restyles them too, minutes when hundreds are left."""
+    from PySide6.QtCore import QEvent
+    old = [w for w in QApplication.topLevelWidgets() if w.parent() is None]
+    for w in old:
+        w.hide()
+    app.processEvents()                      # what they still have waiting (delayed redraws) while they exist
+    for w in old:
+        w.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.processEvents()
+
+
 def png_bytes_for_test():
     from PySide6.QtCore import QBuffer
     from PySide6.QtGui import QImage
@@ -2330,6 +2343,7 @@ class SetupWizardFlows(unittest.TestCase):
     """The first-run wizard driven through its own buttons; exec() is replaced so nothing blocks."""
 
     def setUp(self):
+        close_leftover_windows()
         write_profiles()
         self.saved = dict(v2.P.data)
         v2.P.data["setup_done"] = False
