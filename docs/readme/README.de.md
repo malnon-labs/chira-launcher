@@ -32,6 +32,7 @@ Chira ist für Spiele gemacht, die nur ein Ordner mit einer `.exe` darin sind. Z
 - **Cover, Titel und Spielstände.** Wähle Cover und Titel von Steam, GOG, itch.io, VNDB und mehr, und finde 100-%-Spielstände auf Tauschseiten.
 - **Startet mit Proton oder Wine,** jedes Spiel mit eigenen Einstellungen. Ohne Proton lädt Chira GE-Proton oder UMU-Proton für dich.
 - **Hilft, wenn ein Spiel nicht läuft.** Diagnose liest die Logs, zeigt den ersten echten Fehler und die bekannte Lösung. KI fragen ist optional.
+- **Anleitungen, Lösungen und Kopien.** „Anleitungen und Fehlerbehebungen“ zeigt Steam-Guides und PCGamingWiki direkt in Chira. Was geholfen hat, merkt sich Diagnose. Doppelte Spiele erscheinen als Kopien auf einer Karte.
 - **Deine eigenen Werkzeuge.** Füge Translator++, MTool, Textractor oder jedes andere Programm als Knopf hinzu.
 - **In deiner Sprache.** 13 Sprachen. Die Übersetzungen sind von einer KI und noch nicht von Muttersprachlern geprüft; [Korrekturen sind willkommen](../../translations/README.md).
 

@@ -49,6 +49,10 @@ proper titles, filters and sorting. Your folders stay where they are; Chira does
   download GE-Proton or UMU-Proton for you.
 - **Helps when a game won't run.** Diagnose reads the logs, shows the first real error and the known fix,
   and can search the web for it. An optional Ask AI can help too.
+- **Guides and fixes.** Steam's community guides and PCGamingWiki, read inside Chira; with 18+ sites on, also the
+  game's thread on F95zone or ULMF (an optional forum login shows more).
+- **Copies in one place.** A game you have twice says "2 copies" on its card. Switch between them or remove one: its play
+  time, rating and notes move over, and Chira offers to copy its saves too.
 - **Bring your own tools.** Add Translator++, MTool, Textractor or any program as a button
   (Settings → Tool buttons → Add); on Linux it runs in the game's prefix.
 - **In your language.** English, Español, Português (Brasil), Français, Deutsch, Italiano, Polski, Русский,
@@ -135,7 +139,10 @@ Add a folder and Chira does the rest:
   Unreal, RPG Maker, KiriKiri, Wolf RPG, Godot, Ren'Py and more.
 - Fetches a cover, a proper title and tags from Steam, GOG, Epic, itch.io, Lutris, VNDB and Bing. Japanese titles
   can be translated to your language.
-- Got the wrong match? Open the cover picker: pick another result, paste an image, or choose a file.
+- When no site has exactly the game's name, uses the closest match and marks it as a guess; the last resort is an image
+  search. Short names and initials such as FTL or DDLC are recognised too.
+- Got the wrong match? **Wrong cover** looks for the next one, or open the cover picker: pick another result, paste an image,
+  or choose a file.
 - Rate games with stars, keep notes, and export your library (or only your reviews) as CSV, HTML, Markdown, text, JSON or XML.
 
 <p align="center"><img src="screenshots/covers.png" alt="Picking a cover and a title" width="520"></p>
@@ -148,6 +155,7 @@ Most launchers just say "it crashed". Chira's **Diagnose** tells you why:
   error** with what led up to it.
 - Matches it against a table of known problems and shows the fix: a missing runtime, the wrong locale, a
   graphics or VR setting, and more.
+- Remembers what helped: note it under **This fixed it…**, and Diagnose shows your note when the same error comes up again.
 - Searches the web for the error lines in one click (Google, Bing, Yandex, ProtonDB), or relaunches the game
   with a full Proton log.
 - **Ask AI** is optional and off by default. It reads the report and searches the web for a fix, with a free

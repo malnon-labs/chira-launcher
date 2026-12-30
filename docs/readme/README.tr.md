@@ -32,6 +32,7 @@ Chira, içinde bir `.exe` olan bir klasörden ibaret oyunlar için yapıldı. Kl
 - **Kapaklar, başlıklar ve kayıtlar.** Steam, GOG, itch.io, VNDB ve daha fazlasından kapak ve başlık seç, kayıt paylaşım sitelerinde %100 kayıtlar bul.
 - **Proton veya Wine ile çalıştırır,** her oyun kendi ayarlarıyla. Proton'un yoksa Chira GE-Proton veya UMU-Proton indirebilir.
 - **Oyun çalışmadığında yardım eder.** Tanılama logları okur, ilk gerçek hatayı ve bilinen çözümü gösterir. Yapay zekâya sormak isteğe bağlı.
+- **Rehberler, düzeltmeler ve kopyalar.** “Rehberler ve düzeltmeler” Steam rehberlerini ve PCGamingWiki'yi Chira içinde gösterir. Tanılama, not ettiğin çözümü hatırlar. İki kez bulunan oyunlar tek kartta kopya olarak görünür.
 - **Kendi araçların.** Translator++, MTool, Textractor veya herhangi bir programı düğme olarak ekle.
 - **Kendi dilinde.** 13 dil. Çeviriler yapay zekâyla yapıldı ve henüz anadili konuşanlarca kontrol edilmedi; [düzeltmelere açığız](../../translations/README.md).
 

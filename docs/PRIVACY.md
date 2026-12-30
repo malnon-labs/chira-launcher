@@ -47,7 +47,7 @@ They are sent nowhere.
 **Forum logins** (optional, Settings → Library & web): you can add a cookies file exported from your browser, so Chira
 can use F95zone or ULMF as you. Such a file works like a password. Chira keeps only that forum's cookies from it, in
 `logins/` inside its settings folder (on Linux readable only by your user), sends them only to that forum and only
-over https, and never puts them in a bug report or an export. In the portable version they are on the stick, too. With
+over https, and never puts them in a bug report or an export. With
 an F95zone login the cover search for new games and the description of a game found there use it as well; everything else happens when you press a button.
 Chira never posts, and never follows F95zone's signed links to other sites: those open in your browser. Whether a
 forum allows such use is up to its rules. **Remove** deletes Chira's copy; logging out in the browser ends the login.

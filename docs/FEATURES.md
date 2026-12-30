@@ -16,14 +16,15 @@ DLLs its exe needs.
   the first fitting image of a Bing search. Not your game? Right-click → Wrong cover
   drops that image for good and looks for the next one; a cover you picked or removed is never replaced. Every site
   can be switched off (Settings → Library & web → Sites searched).
+- Short names (Ib) and initials (FTL, DDLC) find covers too, marked as guesses.
 - A folder like "build2" or "GCP" gets the game's real name from the title in its files or the exe's name.
 - The same game twice (another version or shop)? Its card says "2 copies"; the game page and the right-click menu list them
   with version, folder and play time, switch to another one, or remove one (its play time, rating and notes move over).
-- This fixed it… (Diagnose): note what solved an error; when a similar one shows up in any game, Diagnose shows your note.
-- Save sites that don't answer are asked again by themselves, with growing waits.
 - Guides and fixes…: Steam guides and PCGamingWiki (save folders, known issues, fixes) for any game, read in Chira. With
   18+ sites on it also finds the game's thread on F95zone or ULMF and its posts about saves, guides, fixes,
   translations or mods, shows them in Chira and gets their files (the name need not be exact); a save goes where the game keeps its saves.
+- Forum logins (Settings → Library & web, optional): add a cookies file from your browser and Chira reads F95zone or ULMF as
+  you. It is sent only to that forum. See [Privacy](PRIVACY.md).
 - Removing one of two copies offers to copy its saves to the one you keep (what they replace is backed up).
 - Play time stops when a game's window is gone, even if the game keeps running unseen, and Chira offers to stop it.
 - Cover & name window: a Names menu with every name the game has (files, folder, exe) to search with, and a
@@ -76,6 +77,7 @@ DLLs its exe needs.
   error with what led to it.
 - A table of known errors with the fix (missing runtimes, VR, locale, graphics…). When the fix is a launch
   option (e.g. `PROTON_USE_WINED3D=1`), **Apply** puts it into the game's launch options, with Undo.
+- This fixed it… (Diagnose): note what solved an error; when a similar one shows up in any game, Diagnose shows your note.
 - One-click web search of the error lines (Google, Bing, Yandex, ProtonDB).
 - **Ask AI** (optional, off by default), with a choice of model next to the button: a free online model that
   reads the report and searches the web for a fix, or a model on your own PC (Gemma, which Chira can download, on Linux for now, or one you run in Ollama), which reads web results
@@ -87,6 +89,7 @@ DLLs its exe needs.
   files in the game's save folder: you see them file by file before anything is written, any file it replaces
   is backed up first, and the install can be undone. Save folders are found from the engine (Unity, Ren'Py, RPG Maker) and the Ludusavi manifest, even
   before the game's first launch.
+- Save sites that don't answer are asked again by themselves, with growing waits.
 - Get saves for all games (Settings → Library & web): does the same for every game in the library in one go.
   For one folder only, sort the library by folder and right-click the folder's name → Get saves for this
   folder. A game with saves already is left alone (switch off in the window), the others are searched,

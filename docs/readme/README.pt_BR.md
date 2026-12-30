@@ -32,6 +32,7 @@ O Chira é feito para jogos que são só uma pasta com um `.exe` dentro. Aponte 
 - **Capas, títulos e saves.** Escolha capa e título da Steam, GOG, itch.io, VNDB e outros, e ache saves 100% em sites de compartilhamento.
 - **Roda com Proton ou Wine,** cada jogo com as suas configurações. Se você não tem Proton, o Chira baixa o GE-Proton ou o UMU-Proton.
 - **Ajuda quando um jogo não roda.** O Diagnóstico lê os logs, mostra o primeiro erro de verdade e a solução conhecida. Perguntar à IA é opcional.
+- **Guias, correções e cópias.** “Guias e correções” mostra guias da Steam e o PCGamingWiki dentro do Chira. O Diagnóstico lembra a solução que você anotou. Jogos repetidos aparecem como cópias em um só cartão.
 - **Traga suas ferramentas.** Adicione Translator++, MTool, Textractor ou qualquer programa como botão.
 - **No seu idioma.** 13 idiomas. As traduções foram feitas por IA e ainda não foram revisadas por falantes nativos; [correções são bem-vindas](../../translations/README.md).
 
